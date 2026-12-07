@@ -43,6 +43,7 @@ import { join } from "node:path";
 
 import { stampPackageJson, stampToml, tomlVersion } from "./release-tag.ts";
 import { stampDogrWorktreeRoute } from "./dogr-worktree-stamp.ts";
+import { stampDogrWorkspaceAdapter, stampDogrWorkspaceClient, stampDogrWorkspaceDecorators, stampDogrWorkspacesRoute } from "./dogr-workspaces-stamp.ts";
 
 /** `vX.Y.Z-dogr.N`: three plain numbers, then `-dogr.` and a counter with no leading zero. */
 const DOGR_TAG = /^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)-dogr\.([1-9]\d*)$/;
@@ -282,7 +283,19 @@ async function main(argv: readonly string[]): Promise<number> {
 			console.error(`✗ dogr-stamp: ${route.reason}`);
 			return 1;
 		}
-		const changed = new Map<string, string>([[serverFile, route.text]]);
+		// Validate every workspace insertion before any output is written; upstream drift fails closed.
+		const changed = new Map<string, string>();
+		try {
+			changed.set(serverFile, stampDogrWorkspacesRoute(route.text));
+			for (const [file, workspaceStamp] of [
+				["bridge/mux/herdr-core/client.ts", stampDogrWorkspaceClient],
+				["bridge/mux/herdr-core/adapter.ts", stampDogrWorkspaceAdapter],
+				["bridge/mux/types.ts", stampDogrWorkspaceDecorators],
+			] as const) changed.set(file, workspaceStamp(readFileSync(join(root, file), "utf8")));
+		} catch (error) {
+			console.error(`✗ dogr-stamp: ${String(error)}`);
+			return 1;
+		}
 		if (repo !== null) {
 			for (const spot of REPO_SPOTS) {
 				const path = join(root, spot.file);

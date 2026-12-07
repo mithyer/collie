@@ -210,6 +210,12 @@ function scratch(version: string): string {
 			: "";
 		writeFileSync(path, `// stand-in\n${spot.text}\n${worktreeAnchors}`);
 	}
+	// Workspace release stamping also checks the existing core client and adapter before writing.
+	const core = join(root, "bridge/mux/herdr-core");
+	mkdirSync(core, { recursive: true });
+	writeFileSync(join(core, "client.ts"), "  private call(method: string, params: JsonObject = {}, timeoutMs = this.timeoutMs): Promise<JsonValue> {\n");
+	writeFileSync(join(core, "adapter.ts"), 'import { randomUUID } from "node:crypto";\n  async snapshot(): Promise<MuxSnapshot> {\n');
+	writeFileSync(join(root, "bridge/mux/types.ts"), "// THE MUX PORT — everything Collie needs from a multiplexer, in Collie's words.\n  return methods;\n");
 	return root;
 }
 

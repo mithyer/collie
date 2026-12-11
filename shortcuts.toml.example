@@ -54,6 +54,10 @@
 # open_dashboard = "prefix+q"
 # new_space = "prefix+shift+n"
 
+# Open the next ask that waits for your answer, while Asks is on and one is open. It does what the
+# Answer button on the Asks page does.
+# answer_next_ask = "prefix+a"
+
 # Tabs of the space you are in: a new one, the one before, the one after, one by number.
 # new_tab = "prefix+c"
 # previous_tab = "prefix+p"
@@ -65,6 +69,7 @@
 # focus_pane_right = "prefix+l"
 # previous_space = "prefix+k"
 # next_space = "prefix+j"
+# open_space = "prefix+o"
 # cycle_pane_next = "prefix+tab"
 # cycle_pane_previous = "prefix+shift+tab"
 

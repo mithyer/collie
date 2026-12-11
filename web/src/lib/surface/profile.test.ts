@@ -87,7 +87,7 @@ describe("every profile file", () => {
     expect(claude.probe.status).toBe("verified");
     expect(claude.paste).toEqual({ bracketed: true, block: true, image: "\\[Image #\\d+\\]" });
     // M56 spec 08: an ask that left the screen is voided after this lifetime.
-    expect(claude.ask).toEqual({ lifetimeMs: 5000 });
+    expect(claude.ask).toEqual({ lifetimeMs: 5000, overflowRow: "^[↑↓]\\s*\\d+\\s+more\\s+lines?\\b" });
     expect(claude.hooks.PermissionRequest).toBe("ask");
     expect(claude.hooks.Stop).toBe("edge");
   });
@@ -860,7 +860,7 @@ describe("the frame schema of the interior walk (M56 spec 14)", () => {
 
   it("reads a scrolling box (`scroll`, omp gang 2026-10-25) and refuses a bad one", () => {
     expect(parseProfile(parseJsonObject(readFileSync(join(PROFILES_DIR, "omp.json"), "utf8"))!).idle.frame.scroll).toEqual({ keeps: "tail", rows: 17 });
-    expect(parseProfile(rawClaude()).idle.frame.scroll).toEqual({ keeps: "tail", rows: 100, marker: "^↑ \\d+ more$" });
+    expect(parseProfile(rawClaude()).idle.frame.scroll).toEqual({ keeps: "tail", rows: 100, marker: "^↑ \\d+ more(?:\\s+─+\\s+\\S.*)?$" });
     expect(failure(change(rawClaude(), ["idle", "frame", "scroll"], { keeps: "head", rows: 17 })).path).toBe("idle.frame.scroll.keeps");
     expect(failure(change(rawClaude(), ["idle", "frame", "scroll"], { keeps: "tail", rows: 0 })).path).toBe("idle.frame.scroll.rows");
     expect(failure(change(rawClaude(), ["idle", "frame", "scroll"], { keeps: "tail", rows: 999 })).path).toBe("idle.frame.scroll.rows");

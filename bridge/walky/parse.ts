@@ -3,14 +3,15 @@
 // garbage: there is no input for which one throws, and a field that fails its rule fails the record.
 
 import type { JsonObject, JsonValue } from "../json.ts";
-import { readMarkers } from "../beacon/parse.ts";
+import { AGENT_SESSION_ID, readMarkers } from "../beacon/parse.ts";
 import type { BeaconMarker } from "../beacon/types.ts";
 import { asJsonBoolean, asJsonNumber, asJsonObject, asJsonString } from "../../web/src/lib/json.ts";
 import { MEMBER_ID_RE } from "../crew/identity.ts";
-import { HILL_ID_RE, isHillCrewState, type HillCrewState } from "../../web/src/lib/hill/wire.ts";
+import { HILL_ASK_CANCEL_MAX, HILL_ID_RE, isHillCrewState, type HillCrewState } from "../../web/src/lib/hill/wire.ts";
+import type { AskRemindEvent } from "../hill/remind.ts";
 import { HILL_BAD_ID } from "../hill/parse.ts";
 import { isTrickId } from "../../web/src/lib/tricks/schema.ts";
-import { LOCAL_MEMBER, parseAddress } from "./address.ts";
+import { isClientAddress, LOCAL_MEMBER, parseAddress } from "./address.ts";
 import { bounded, withNames, type WalkyNames } from "./names.ts";
 import type { WalkySpace } from "./space.ts";
 import { BAD_ACK_IDS, BAD_MESSAGE_ID, BAD_REQUEST_LINE, bodyOverRaw, NO_ADDRESS, unknownOp, unreadAddress } from "./refusals.ts";
@@ -97,7 +98,9 @@ function readSender(value: JsonValue | undefined): WalkySender | null {
   const label = text(row, "label");
   const space = readSpace(row.space);
   if (memberId === undefined || address === undefined || harness === undefined || label === null || space === false) return null;
-  if (address !== null && parseAddress(address)?.kind !== "pane") return null;
+  // A pane's address, or a client's (M109 spec 04); which one fits the kind is `readMessage`'s check.
+  const at = address === null ? null : parseAddress(address);
+  if (address !== null && at?.kind !== "pane" && at?.kind !== "client") return null;
   if (harness !== null && !/^[a-z0-9][a-z0-9._-]{0,31}$/u.test(harness)) return null;
   const sender: WalkySender = { memberId, address, harness, label: label.slice(0, 200) };
   // Absent stays absent: a message from an older bridge has no space, and its canonical string no line.
@@ -110,7 +113,7 @@ export function readMessage(value: JsonValue | undefined): WalkyMessage | null {
   if (row === undefined || row.v !== 1) return null;
   const id = text(row, "id");
   const kindText = text(row, "kind");
-  const kind: WalkyKind | null = kindText === "agent" || kindText === "operator" ? kindText : null;
+  const kind: WalkyKind | null = kindText === "agent" || kindText === "operator" || kindText === "client" ? kindText : null;
   const from = readSender(row.from);
   const to = text(row, "to");
   const replyTo = textOrNull(row, "replyTo");
@@ -119,6 +122,12 @@ export function readMessage(value: JsonValue | undefined): WalkyMessage | null {
   const signer = textOrNull(row, "signer");
   const signature = textOrNull(row, "signature");
   if (!isWalkyId(id) || kind === null || from === null || to === null || parseAddress(to) === null) return null;
+  // A client's address only on a client's message, and every client's message names one, with no harness
+  // and no space (M109 spec 04). Anything else fails the record: a kind is what decides how it is typed.
+  if ((kind === "client") !== isClientAddress(from.address)) return null;
+  if (kind === "client" && (from.harness !== null || (from.space !== undefined && from.space !== null))) return null;
+  // A client's message never names a client as its target: a program writes to a session.
+  if (kind === "client" && parseAddress(to)?.kind !== "pane") return null;
   if (replyTo === undefined || (replyTo !== null && !isWalkyId(replyTo))) return null;
   if (at === undefined || !Number.isSafeInteger(at) || body === null || signer === undefined || signature === undefined) return null;
   const message: WalkyMessage = { v: 1, id, kind, from, to, replyTo, at, body, signer, signature };
@@ -128,7 +137,9 @@ export function readMessage(value: JsonValue | undefined): WalkyMessage | null {
   if (subject === null || (subject !== undefined && !isCleanSubject(subject))) return null;
   const woken: WalkyMessage = asJsonBoolean(row.wake) === true ? { ...message, wake: true } : message;
   const outside: WalkyMessage = asJsonBoolean(row.outside) === true ? { ...woken, outside: true } : woken;
-  return subject === undefined ? outside : { ...outside, subject };
+  // The inline form (M109 spec 04): only a literal true, and only on a client's message.
+  const inline: WalkyMessage = kind === "client" && row.inline === true ? { ...outside, inline: true } : outside;
+  return subject === undefined ? inline : { ...inline, subject };
 }
 
 const VERIFIED: readonly WalkyVerified[] = ["origin", "lead", "local", "none"];
@@ -172,7 +183,20 @@ export type WalkyOp = "send" | "inbox" | "who" | "status" | "ack" | "cancel" | "
 export const HILL_BAD_CREW_STATE = "bad request: the crew state is here, quiet or away";
 
 /** The hill's operations (M96), beside walky's own. Added, never a change to one of them. */
-export type HillOp = "hill.post" | "hill.status" | "hill.withdraw" | "hill.list" | "hill.clear" | "hill.state" | "hill.spoken.clear";
+export type HillOp = "hill.post" | "hill.status" | "hill.withdraw" | "hill.list" | "hill.clear" | "hill.state" | "hill.spoken.clear" | AskOp;
+
+/** The ops of `collie walky ask` (Asks, 2026-11-22), beside the hill's. Added, never a change to one of them. */
+export type AskOp = "ask.post" | "ask.list" | "ask.status" | "ask.cancel" | "ask.remind";
+
+/** What an `ask.cancel` whose `ids` is not a list of 1 to 5 ids is refused with. */
+export const ASK_BAD_CANCEL_IDS = `bad request: cancel names 1 to ${String(HILL_ASK_CANCEL_MAX)} ask ids`;
+/** What an `ask.remind` that names no event this bridge knows is refused with. */
+export const ASK_BAD_REMIND = "bad request: remind names a prompt or a start";
+/** The longest prompt hash and start source an `ask.remind` may carry. */
+const ASK_REMIND_FIELD_MAX = 128;
+
+/** What an `ask.cancel` with a reason that is no text is refused with. */
+export const ASK_BAD_BECAUSE = "bad request: --because is text";
 
 export type WalkyRequest =
   | {
@@ -205,6 +229,14 @@ export type WalkyRequest =
   // The crew state (1.29.0): a read with no `state`, a person's write with one. A new op, so a bridge
   // before it answers it as unknown and never takes a write it cannot read.
   | { readonly op: "hill.state"; readonly markers: readonly BeaconMarker[]; readonly state: HillCrewState | null }
+  // Asks (2026-11-22): a post's fields are read by bridge/hill/parse.ts, with its `ask` field required.
+  | { readonly op: "ask.post"; readonly markers: readonly BeaconMarker[]; readonly fields: JsonObject }
+  | { readonly op: "ask.list"; readonly markers: readonly BeaconMarker[] }
+  | { readonly op: "ask.status"; readonly markers: readonly BeaconMarker[]; readonly id: string }
+  // `ids` (1 to 5) from a CLI of Asks build 2; a single `id` from an older one, answered as before (`single`).
+  | { readonly op: "ask.cancel"; readonly markers: readonly BeaconMarker[]; readonly ids: readonly string[]; readonly single: boolean; readonly answered: boolean; readonly because: string | null }
+  // The reminder that rides on the prompt (.adr/0178), asked by `collie beacon asks`.
+  | { readonly op: "ask.remind"; readonly markers: readonly BeaconMarker[]; readonly event: AskRemindEvent }
   // A trick handed to the lead (crew slice 8): its fields are read by bridge/tricks/propose-wire.ts.
   | { readonly op: "trick.propose"; readonly markers: readonly BeaconMarker[]; readonly fields: JsonObject }
   // Agent views: every op names the trick (`trick`, a trick id) whose view it writes or reads. The
@@ -236,7 +268,35 @@ export function isViewOp(op: string | null): op is ViewOp {
 
 /** Whether a request is one of the hill's operations (M96). */
 export function isHillOp(op: string | null): op is HillOp {
-  return op === "hill.post" || op === "hill.status" || op === "hill.withdraw" || op === "hill.list" || op === "hill.clear" || op === "hill.state" || op === "hill.spoken.clear";
+  return op === "hill.post" || op === "hill.status" || op === "hill.withdraw" || op === "hill.list" || op === "hill.clear" || op === "hill.state" || op === "hill.spoken.clear" || isAskOp(op);
+}
+
+/**
+ * The event of an `ask.remind`: `{ event: "prompt", promptHash: <hex> | null, at: <ms> }` or
+ * `{ event: "start", source: <text> }`, each with an optional `sessionId`. Null when it is neither.
+ */
+function readRemindEvent(row: JsonObject): AskRemindEvent | null {
+  // The agent session the hook's payload named: optional, and one that is not the shape reads as none.
+  const raw = asJsonString(row.sessionId);
+  const sessionId = raw !== undefined && AGENT_SESSION_ID.test(raw) ? raw : null;
+  if (row.event === "prompt") {
+    const at = asJsonNumber(row.at);
+    if (at === undefined || !Number.isFinite(at)) return null;
+    const hash = row.promptHash === undefined || row.promptHash === null ? null : asJsonString(row.promptHash);
+    if (hash === undefined || (hash !== null && (hash === "" || hash.length > ASK_REMIND_FIELD_MAX))) return null;
+    return { kind: "prompt", hash, at, sessionId };
+  }
+  if (row.event === "start") {
+    const source = asJsonString(row.source);
+    if (source === undefined || source.length > ASK_REMIND_FIELD_MAX) return null;
+    return { kind: "start", source, sessionId };
+  }
+  return null;
+}
+
+/** Whether a request is one of the ask ops (Asks, 2026-11-22). */
+export function isAskOp(op: string | null): op is AskOp {
+  return op === "ask.post" || op === "ask.list" || op === "ask.status" || op === "ask.cancel" || op === "ask.remind";
 }
 
 /**
@@ -299,6 +359,34 @@ export function readWalkyRequest(line: string, max: number = WALKY_LINE_MAX): Wa
     const state = row.state ?? null;
     if (state !== null && !isHillCrewState(state)) return unread(HILL_BAD_CREW_STATE, markers);
     return done({ op, markers, state });
+  }
+  // Asks. A bridge built without them answers these as it answers any op it does not know.
+  if (op === "ask.post") return done({ op, markers, fields: row });
+  if (op === "ask.list") return done({ op, markers });
+  if (op === "ask.remind") {
+    const event = readRemindEvent(row);
+    return event === null ? unread(ASK_BAD_REMIND, markers) : done({ op, markers, event });
+  }
+  if (op === "ask.status") {
+    const id = text(row, "id");
+    return id === null || !HILL_ID_RE.test(id) ? unread(HILL_BAD_ID, markers) : done({ op, markers, id });
+  }
+  if (op === "ask.cancel") {
+    const single = row.ids === undefined;
+    let ids: string[];
+    if (single) {
+      const id = text(row, "id");
+      if (id === null || !HILL_ID_RE.test(id)) return unread(HILL_BAD_ID, markers);
+      ids = [id];
+    } else {
+      // `id` and `ids` together is no request a CLI writes: refused, so neither one is guessed.
+      if (row.id !== undefined || !Array.isArray(row.ids) || row.ids.length === 0 || row.ids.length > HILL_ASK_CANCEL_MAX) return unread(ASK_BAD_CANCEL_IDS, markers);
+      ids = row.ids.map((entry) => asJsonString(entry) ?? "");
+      if (!ids.every((id) => HILL_ID_RE.test(id))) return unread(HILL_BAD_ID, markers);
+    }
+    const because = row.because === undefined || row.because === null ? null : asJsonString(row.because);
+    if (because === undefined) return unread(ASK_BAD_BECAUSE, markers);
+    return done({ op, markers, ids, single, answered: asJsonBoolean(row.answered) === true, because });
   }
   if (op === "trick.propose") return done({ op, markers, fields: row });
   // Agent views. A bridge built without them answers these as it answers any op it does not know.

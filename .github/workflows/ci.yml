@@ -174,6 +174,8 @@ jobs:
         run: bun test ./cli
       - name: Test (scripts)
         run: bun test ./scripts
+      - name: Test (tree)
+        run: bun test ./tree
 
   # The durable example (M50 spec 10). Its own job: the example is a program with its own lockfile,
   # and Pi Durable never enters the root install. In `check`, bridge/mux/durable/example.test.ts
@@ -283,6 +285,12 @@ jobs:
       # service worker exists only in a real build.
       - name: E2E (tier 1, every spec but the swap server's)
         run: cd web && bun run e2e
+
+      # The size budget of the web app (scripts/size-budget.ts): first load gzip and the service worker's
+      # up-front cache, read from the `web/dist` the step above just built. `--no-bundle`: this job installs
+      # no root packages, and the own-bundle measures run in `check` through `bun test ./scripts`.
+      - name: Size budget (web first load, service worker cache)
+        run: bun scripts/check-size-budget.ts --no-bundle --web web/dist
 
       - name: Upload the failure artefacts
         if: failure()

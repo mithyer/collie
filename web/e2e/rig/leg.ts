@@ -77,7 +77,10 @@ export function record(row: LedgerRow): void {
 // ── model turns ──────────────────────────────────────────────────────────────────────────────────
 
 /** Model turns one full run may spend on one harness. */
-export const TURN_CAP = 26;
+// A clean solo run spends 32 Claude turns: 25 in the leg's own session, 2 for case 37 (queue-edit.spec.ts) and 5
+// for case 38, which runs a Claude session of its own (asks.spec.ts). The data run adds case 36 (33). The cap is
+// the clean run plus a margin of 3, so a re-armed turn does not leave the last case "not reached".
+export const TURN_CAP = 35;
 
 /**
  * Count one model turn (a prompt the agent answers with the model). Throws when the harness has no
@@ -346,7 +349,7 @@ export interface TapLog {
 }
 
 // `update/line` is the Release line control's one write (crew case 15): its receipt says `ok`.
-const WATCHED = /\/api\/(ask\/|send$|walky$|update\/line$|pane\/[^/]+\/(keys|reply|abort|clear)$)/;
+const WATCHED = /\/api\/(ask\/|send$|walky$|update\/line$|pane\/[^/]+\/(keys|reply|abort|clear|dequeue)$)/;
 
 /** Records the bridge's answer to every write the page makes, and the ask ids its snapshots carried. */
 export class TapRecorder {
@@ -418,13 +421,22 @@ export class TapRecorder {
       reason: leftOut ?? asJsonString(receipt.reason) ?? asJsonString(doc.error) ?? null,
       detail: (asJsonString(doc.detail) ?? asJsonString(receipt.detail) ?? (response.status() === 200 ? null : text.slice(0, 200))) || null,
       requestId,
-      receipt: text.slice(0, 2000),
+      receipt: path.endsWith("/dequeue") ? withoutTexts(doc) : text.slice(0, 2000),
     });
   }
 
   since(at: number): Answer[] {
     return this.answers.filter((answer) => answer.at >= at);
   }
+}
+
+/**
+ * A take-back's receipt as the trail keeps it (ADR 0122, the 2026-11-22 addendum): its `texts` are the person's
+ * own words that came back, so the trail holds how many came back and never the words.
+ */
+function withoutTexts(doc: JsonObject): string {
+  const { texts, ...rest } = doc;
+  return JSON.stringify(Array.isArray(texts) ? { ...rest, texts: texts.length } : rest).slice(0, 2000);
 }
 
 /** The walky talky states of a message the bridge took (lib/walky.ts wasTaken). */
@@ -441,11 +453,13 @@ export function accepted(answer: Answer): boolean {
   if (answer.path.endsWith("/abort")) return answer.outcome === "stopped";
   // A Clear (ADR 0116) is taken when its receipt says `cleared`: every refusal leaves the box as it was.
   if (answer.path.endsWith("/clear")) return answer.outcome === "cleared";
+  // A take-back (Edit on the waiting card) is taken when its receipt says `taken`: every other end left the text where it was.
+  if (answer.path.endsWith("/dequeue")) return answer.outcome === "taken";
   return answer.outcome === "ok";
 }
 
 export function answerWords(answer: Answer): string {
-  const where = answer.path.startsWith("/api/ask/") ? "ask" : answer.path.startsWith("/api/send") ? "send" : answer.path === "/api/walky" ? "walky" : answer.path.endsWith("/keys") ? "keys" : answer.path.endsWith("/abort") ? "stop" : answer.path.endsWith("/clear") ? "clear" : "reply";
+  const where = answer.path.startsWith("/api/ask/") ? "ask" : answer.path.startsWith("/api/send") ? "send" : answer.path === "/api/walky" ? "walky" : answer.path.endsWith("/keys") ? "keys" : answer.path.endsWith("/abort") ? "stop" : answer.path.endsWith("/clear") ? "clear" : answer.path.endsWith("/dequeue") ? "edit" : "reply";
   return `${where} ${String(answer.status)} ${answer.outcome ?? "-"}${answer.reason === null ? "" : ` (${answer.reason})`}`;
 }
 
@@ -715,16 +729,26 @@ function staleRecordingNotes(caseId: string, title: string): string[] {
   });
 }
 
-/** The stub's cassette mismatches in one case, as one note each. */
+/**
+ * The stub's cassette mismatches in one case, as one note each, and its refused recordings: the recorder
+ * refused to write the case's recording (a guard found a value that must not be stored), so the case fails
+ * with the refusal's note (the guard and the kind of value, never the value).
+ */
 async function stubMismatches(port: number | null, caseId: string): Promise<string[]> {
   if (port === null) return [];
   const stats = await fetch(`http://127.0.0.1:${String(port)}/_rig/stats`)
     .then(async (r) => asJsonObject(parseJson(await r.text())))
     .catch(() => undefined);
-  return jsonRows(stats?.mismatches).flatMap((m) => (m.case === caseId ? [`${String(m.harness)}: ${String(m.message)}`] : []));
+  const refused = jsonRows(stats?.refused).flatMap((r) => (r.case === caseId ? [String(r.message)] : []));
+  return [...refused, ...jsonRows(stats?.mismatches).flatMap((m) => (m.case === caseId ? [`${String(m.harness)}: ${String(m.message)}`] : []))];
 }
 
-export async function runScenario(harness: HarnessId, id: ScenarioId, session: Session, body: (paneId: string, trail: Trail) => Promise<ScenarioResult>): Promise<void> {
+/**
+ * `open` starts the case's own pane once the stub files the calls under this case, so a session that boots
+ * inside the case (case 38's own Claude) has its first calls in the case's recording. Its pane id stands for
+ * `session.paneId`, and a NotReached from it is the case's "not reached".
+ */
+export async function runScenario(harness: HarnessId, id: ScenarioId, session: Session, body: (paneId: string, trail: Trail) => Promise<ScenarioResult>, open?: () => Promise<string>): Promise<void> {
   const caseId = `${harness}.${id}`;
   const stubPort = await stubCase(caseId);
   // Every end of the case writes its row and tells the stub the verdict (M67).
@@ -733,7 +757,7 @@ export async function runScenario(harness: HarnessId, id: ScenarioId, session: S
     record(stale.length === 0 ? r : { ...r, note: [...stale, r.note].join("; ") });
     await stubVerdict(stubPort, caseId, r.verdict);
   };
-  if (session.paneId === null) {
+  if (session.paneId === null && open === undefined) {
     await settle({ harness, scenario: id, verdict: "not reached", taps: null, note: `no session: ${session.startNote}` });
     test.skip(true, session.startNote);
     return;
@@ -743,9 +767,11 @@ export async function runScenario(harness: HarnessId, id: ScenarioId, session: S
   try {
     // A gap the start went ahead without (pi's example extensions) shows in the row of a case that stops.
     if (session.startNote !== "") trail.notes.push(session.startNote);
-    const reset = await resetBox(new Rig(), session.paneId, session.host);
+    const paneId = open === undefined ? session.paneId : await open();
+    if (paneId === null) throw new NotReached(session.startNote);
+    const reset = await resetBox(new Rig(), paneId, session.host);
     if (reset !== null) trail.notes.push(reset);
-    row = await body(session.paneId, trail);
+    row = await body(paneId, trail);
   } catch (err) {
     // A cassette mismatch is the cause whatever the case saw after it: say so first, and fail.
     const mismatch = await stubMismatches(stubPort, caseId);

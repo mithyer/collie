@@ -22,7 +22,16 @@ import {
 import { CREW_MACHINE_FIELD } from "../machine-stats.ts";
 import type { MachineSample } from "../types.ts";
 import { LEAD_LINE_HEADER, LEAD_RELEASE_HEADER, UPDATE_TURN_HEADER } from "./follow.ts";
-import { apiPathFor } from "./forward.ts";
+import { LEAD_READS_HEADER, parseLeadReads } from "./lead-reads.ts";
+import type { ClientRecord } from "../client-mark.ts";
+import { LAUNCH_PLACE_VERSION } from "../launch-place.ts";
+import { SUGGESTIONS_VERSION } from "../suggestions.ts";
+import { MENTION_VERSION } from "../mention.ts";
+import { PANE_SEEN_VERSION } from "../pane-seen.ts";
+import { ORDER_VERSION } from "../order-store.ts";
+import { leadReadsRelations, paneRelationServed, withoutRelationFields } from "../pane-relation.ts";
+import { leadReadsPaneSignals, withoutLeadUnsafeSignals } from "../pane-signals-wire.ts";
+import { apiPathFor, CLIENT_FORWARD_VERSION, CLIENT_ROUTE_PREFIX, LEAD_CLIENT_HEADER, parseLeadClient } from "./forward.ts";
 import { leadLabel } from "./merge.ts";
 import { HOST_PARAM } from "./registry.ts";
 import {
@@ -135,6 +144,36 @@ export const CREW_STATUS_HOST_FIELD = "host";
  * "a build that computes no Surface"**, never version 0, and it refuses nothing.
  */
 export const CREW_SURFACE_FIELD = "surfaceVersion";
+
+/**
+ * The OPTIONAL field a `hello` answer announces the client path on (M109 spec 04b): one small integer,
+ * `CLIENT_FORWARD_VERSION` (bridge/crew/forward.ts). **Absent means "an older build"**: the lead then refuses
+ * a client token's write to this member before any dial (`owner.member_too_old`).
+ */
+export const CREW_CLIENT_FORWARD_FIELD = "clientForward";
+
+/**
+ * The OPTIONAL field a `hello` answer announces the placement grammar on (M110): one small integer,
+ * `LAUNCH_PLACE_VERSION` (bridge/launch-place.ts), the `place` object of `POST /api/launch` this build reads.
+ * **Absent means "an older build"**: the lead then refuses a launch whose body holds `place` before any dial
+ * (`launch.member_too_old`), so an older member never reads a wanted split as a new tab or a new space.
+ * Every later addition inside `place` raises the number.
+ */
+export const CREW_LAUNCH_PLACE_FIELD = "launchPlace";
+
+/**
+ * The OPTIONAL field a `hello` answer announces the suggested-prompts list on (ADR 0200): one small integer,
+ * `SUGGESTIONS_VERSION` (bridge/suggestions.ts). **Absent means "an older build"**: that member sends no
+ * `suggestions` on its panes, and the lead publishes no `suggestions` for it in `/api/config?host=`.
+ */
+export const CREW_SUGGESTIONS_FIELD = "suggestions";
+
+/**
+ * The OPTIONAL field a `hello` answer announces the file mention on (ADR 0203): one small integer,
+ * `MENTION_VERSION` (bridge/mention.ts). **Absent means "an older build"**: that member sends no `mention` on
+ * its panes and no `cwdDir` on its Files listing, and the lead publishes no `mention` for it in `/api/config?host=`.
+ */
+export const CREW_MENTION_FIELD = "mention";
 
 /**
  * The lead's REQUEST for a fresh preflight on the snapshot it is about to read (§19).
@@ -545,7 +584,7 @@ export type SnapshotSource = (view: SnapshotView) => SnapshotResponse | undefine
  * very block the browser routes dispatch through, so "the peer runs the same handler" is a fact about
  * the wiring rather than a claim about two implementations.
  */
-export type ApiDispatch = (req: Request, url: URL, from: string) => Promise<Response>;
+export type ApiDispatch = (req: Request, url: URL, from: string, client?: ClientRecord) => Promise<Response>;
 
 /**
  * This collie's own multiplexer block, exactly as its `/api/config` publishes it, or `null` when it
@@ -571,6 +610,17 @@ export interface CrewSurface {
   readonly sessions?: SessionCardSource;
   /** This collie's Surface reader version, for `hello` (M56 spec 09). Absent on a build that computes no Surface. */
   readonly surfaceVersion?: number | undefined;
+  /**
+   * Whether `POST /api/order` can be served here, the one predicate bridge/server.ts also answers `/api/config`'s `order`
+   * with (ADR 0202). `false` ⇒ `hello` carries no `order`. Absent ⇒ served whenever `dispatch` is, as before.
+   */
+  readonly orderServed?: boolean | undefined;
+  /**
+   * Whether `POST /api/pane/<id>/parent` can be served here (ADR 0205), the one predicate bridge/server.ts also
+   * answers `/api/config`'s `paneRelation` with. `false` ⇒ `hello` carries `paneRelation: 1`. Absent ⇒ served
+   * whenever `dispatch` is.
+   */
+  readonly parentsServed?: boolean | undefined;
   /** The agent panes this machine serves, for its `snapshot` answer (M76 spec 04). See {@link CrewRouterDeps.panes}. */
   readonly panes?: () => number | null;
   /** This machine's own host name, for its `snapshot` answer (M77 spec 01). See {@link CrewRouterDeps.host}. */
@@ -651,6 +701,10 @@ export interface CrewRouterDeps {
   readonly sessions?: SessionCardSource;
   /** Absent ⇒ `hello` carries no `surfaceVersion` (M56 spec 09). */
   readonly surfaceVersion?: number | undefined;
+  /** `false` ⇒ `hello` carries no `order`: the machine has no order store, so the route cannot serve it (ADR 0202). */
+  readonly orderServed?: boolean | undefined;
+  /** `false` ⇒ `hello` carries `paneRelation: 1`: the machine keeps no parents, so the route cannot serve it (ADR 0205). */
+  readonly parentsServed?: boolean | undefined;
   /**
    * Whether the listener this handler is mounted on was built pin-enforcing
    * (`bridge/crew/transport.ts`). **Defaults to `false`, which admits nothing but a signed request.**
@@ -954,6 +1008,20 @@ type HelloBody = {
   sessions?: SessionCard[];
   /** This peer's Surface reader version (M56 spec 09). See {@link CREW_SURFACE_FIELD}. */
   surfaceVersion?: number;
+  /** The client path's version this peer takes (M109 spec 04b). See {@link CREW_CLIENT_FORWARD_FIELD}. */
+  clientForward?: number;
+  /** The `place` grammar this peer's launch route reads (M110). See {@link CREW_LAUNCH_PLACE_FIELD}. */
+  launchPlace?: number;
+  /** The suggested-prompts list this peer sends on its panes (ADR 0200). See {@link CREW_SUGGESTIONS_FIELD}. */
+  suggestions?: number;
+  /** The file mention this peer serves (ADR 0203). See {@link CREW_MENTION_FIELD}. */
+  mention?: number;
+  /** The seen route's number this peer reads (ADR 0201, `bridge/pane-seen.ts`). */
+  paneSeen?: number;
+  /** The order route's number this peer reads (ADR 0202, `bridge/order-store.ts`). */
+  order?: number;
+  /** The relation contract's number this peer serves (ADR 0204, `bridge/pane-relation.ts`). */
+  paneRelation?: number;
 };
 
 /**
@@ -1404,6 +1472,25 @@ export function createCrewRouter(deps: CrewRouterDeps): CrewHandler {
       // M56 spec 09: the reader version, one integer, so a lead can show a member's. Absent on a build
       // that computes no Surface; a number names no secret and is admissible for `version`'s reason.
       if (deps.surfaceVersion !== undefined) hello.surfaceVersion = deps.surfaceVersion;
+      // M109 spec 04b: this build takes a client token's write on the client path, whenever it serves the
+      // 1:1 routes at all. One integer, no secret.
+      if (deps.dispatch !== undefined) hello.clientForward = CLIENT_FORWARD_VERSION;
+      // M110: the `place` grammar this build's launch route reads, whenever it serves the 1:1 routes at all.
+      // One integer, no secret.
+      if (deps.dispatch !== undefined) hello.launchPlace = LAUNCH_PLACE_VERSION;
+      // ADR 0200: this build sends `suggestions` on its panes, whenever it serves the 1:1 routes at all. One
+      // integer, no secret.
+      if (deps.dispatch !== undefined) hello.suggestions = SUGGESTIONS_VERSION;
+      // ADR 0203: this build sends `mention` on its panes, by the same rule. One integer, no secret.
+      if (deps.dispatch !== undefined) hello.mention = MENTION_VERSION;
+      // ADR 0201: the seen route's number, on the same terms. One integer, no secret.
+      if (deps.dispatch !== undefined) hello.paneSeen = PANE_SEEN_VERSION;
+      // ADR 0202: the order route's number, on the same terms, and only where the route can serve it (a machine with
+      // no order store answers `order.unavailable`, so it must not announce it). One integer, no secret.
+      if (deps.dispatch !== undefined && deps.orderServed !== false) hello.order = ORDER_VERSION;
+      // ADR 0204: the relation contract's number, on the same terms. One integer, no secret. `2` only where the
+      // person's route can serve it (ADR 0205): a machine with no store answers `relation.unavailable`.
+      if (deps.dispatch !== undefined) hello.paneRelation = paneRelationServed(deps.parentsServed !== false);
       return new Response(JSON.stringify(hello), {
         status: 200,
         headers: crewResponseHeaders(verdict.self),
@@ -1537,13 +1624,22 @@ export function createCrewRouter(deps: CrewRouterDeps): CrewHandler {
       // **WIDENING NEVER TRAVELS AS A HOST.** It is a second dimension of one machine, so a widened
       // ask says `sessions=all` and never a `host=`, and the refusal below still stands for the
       // dispatched routes.
-      const body = deps.snapshot(selectView(url));
-      if (body === undefined) {
+      const answer = deps.snapshot(selectView(url));
+      if (answer === undefined) {
         return new Response(JSON.stringify({ error: "unknown session" }), {
           status: 404,
           headers: crewResponseHeaders(verdict.self),
         });
       }
+      // ADR 0204: the raw relation claims and this member's own resolution go only to a lead that reads
+      // them, known by the numbers its sweep states (`X-Crew-Lead-Reads`). An older lead would pass them
+      // through to its phone and a read token unmasked; it sends no such header and gets rows with no
+      // trace of the feature.
+      const leadReads = parseLeadReads(headerValue(req, LEAD_READS_HEADER));
+      const related = leadReadsRelations(leadReads) ? answer : withoutRelationFields(answer);
+      // ADR 0206: a copy mark and a port link go only to a lead that reads the pane signals again; an older lead
+      // would pass them to its phone and its client tokens as the member wrote them.
+      const body = leadReadsPaneSignals(leadReads) ? related : withoutLeadUnsafeSignals(related);
       // No `etag` and no conditional handling: the lead re-serialises this body into its merged
       // snapshot, so a 304 here would save a transfer the lead cannot pass on and would leave it
       // with nothing to merge. Proxied reads (§9.1, M4/05) are the opposite case and keep theirs.
@@ -1646,7 +1742,28 @@ export function createCrewRouter(deps: CrewRouterDeps): CrewHandler {
     //   3. The dispatched response is stamped with the crew headers §6 requires. That is not
     //      cosmetic: the lead checks the version before it reads a byte (§7), and an unstamped
     //      response would read as a version skew.
-    const route = pathname.slice(CREW_PREFIX.length);
+    // The client path (M109 spec 04b, bridge/crew/forward.ts `CLIENT_ROUTE_PREFIX`): a client token's write
+    // that the lead's rights table allowed, with the client the lead names. Only here, behind this dial's
+    // admission, does the label mean anything; a label that does not read is refused before any dispatch.
+    const full = pathname.slice(CREW_PREFIX.length);
+    const lent = full.startsWith(CLIENT_ROUTE_PREFIX);
+    const route = lent ? full.slice(CLIENT_ROUTE_PREFIX.length) : full;
+    // Only from THIS machine's own lead. Admission already admits no one else here (a lead's listener pins nothing,
+    // and a signature is read on SIGNABLE_PATHS only; a member's listener pins its lead and at most the deputy,
+    // which `deputyAnswer` stops above), and this line says so on its own: any other admitted caller is a 403.
+    if (lent && (data === null || data.lead === null || verdict.member.memberId !== data.lead.memberId)) {
+      return new Response(JSON.stringify({ error: "the client path is taken only from this machine's own lead" }), {
+        status: 403,
+        headers: crewResponseHeaders(verdict.self),
+      });
+    }
+    const client = lent ? parseLeadClient(req.headers.get(LEAD_CLIENT_HEADER)) : null;
+    if (lent && client === null) {
+      return new Response(JSON.stringify({ error: "a client request names no client its lead vouched for" }), {
+        status: 400,
+        headers: crewResponseHeaders(verdict.self),
+      });
+    }
     const apiPath = apiPathFor(route, req.method);
     if (apiPath !== null && deps.dispatch !== undefined) {
       if (url.searchParams.has(HOST_PARAM)) {
@@ -1657,7 +1774,7 @@ export function createCrewRouter(deps: CrewRouterDeps): CrewHandler {
       }
       const local = new URL(url.toString());
       local.pathname = apiPath;
-      const answer = await deps.dispatch(req, local, verdict.member.memberId);
+      const answer = client === null ? await deps.dispatch(req, local, verdict.member.memberId) : await deps.dispatch(req, local, verdict.member.memberId, client);
       const headers = new Headers(answer.headers);
       headers.set(PROTOCOL_HEADER, String(CREW_PROTOCOL_VERSION));
       headers.set(MEMBER_HEADER, verdict.self);

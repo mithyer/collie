@@ -103,14 +103,55 @@ export type PushDecision =
  *  browsers that support it honour it (it needs a tag). */
 export type PushOptions = NotificationOptions & { renotify?: boolean };
 
-/**
- * The options `showNotification` gets for a push to show. The icon is the page's square copy of the pane's
- * project picture when one was found (lib/project-picture-push.ts), else Collie's mark. The badge is always
- * Collie's, and no push sets `image`: Android draws it full width, far larger than a picture needs.
- */
-export function pushOptions(decision: Extract<PushDecision, { kind: "show" }>, art: { icon: string; badge: string }, picture: string | null): PushOptions {
-  const options: PushOptions = {
-    body: decision.body,
+// ── A SHOWN PUSH IS THREE PARTS, AND EACH HAS ONE BUILDER (bridge/push-parts.ts) ─────────────────
+// WORDS (`pushWordsOf`): the title and the body, the only part an agent's or a program's words may
+// change. ROUTE (`pushRouteOf`): the slot, the buzz and the tap's data. PICTURES (`pushPicturesOf`):
+// the icon and the badge glyph, drawn from the project picture the worker looked up by the route's
+// `paneId` and `host` alone (`pictureKeyOf`), and never `image`. So two pushes with the same route
+// show the same pictures, whatever they say. `bridge/push-words-web-contract.test.ts` pins it.
+
+/** The payload fields that are words. The same list as `PUSH_WORD_FIELDS` in bridge/push-parts.ts. */
+export const PUSH_WORD_FIELDS = ["title", "titleCode", "titleDetail", "body"] as const;
+
+/** The route fields a picture is looked up by. The same list as `PUSH_PICTURE_INPUTS` in bridge/push-parts.ts. */
+export const PUSH_PICTURE_INPUTS = ["paneId", "host"] as const;
+
+type ShownPush = Extract<PushDecision, { kind: "show" }>;
+
+/** What a shown push says. */
+export interface ShownPushWords {
+  /** The first argument of `showNotification`. */
+  title: string;
+  body: string;
+}
+
+/** Where a shown push sits and what a tap works from. */
+export interface ShownPushRoute {
+  data: NotifData;
+  tag: string;
+  renotify: boolean;
+}
+
+/** What a push's project picture is looked up by. */
+export interface PushPictureKey {
+  paneId: string | undefined;
+  host: string | undefined;
+}
+
+/** The pictures of a shown push. There is no `image`, on purpose. */
+export interface ShownPushPictures {
+  icon: string;
+  badge: string;
+}
+
+/** What a shown push says: its title (the first argument of `showNotification`) and its body. */
+export function pushWordsOf(decision: ShownPush): ShownPushWords {
+  return { title: decision.title, body: decision.body };
+}
+
+/** The slot, the buzz and what a tap works from. Built from no word of the push. */
+export function pushRouteOf(decision: ShownPush): ShownPushRoute {
+  return {
     data: {
       paneId: decision.paneId,
       session: decision.session,
@@ -119,10 +160,36 @@ export function pushOptions(decision: Extract<PushDecision, { kind: "show" }>, a
       machine: decision.machine,
       decision: decision.decision,
     } satisfies NotifData,
-    icon: picture ?? art.icon,
-    badge: art.badge,
     tag: decision.tag,
     renotify: decision.renotify,
+  };
+}
+
+/** What the worker looks a push's project picture up by: the route's pane and machine, nothing else. */
+export function pictureKeyOf(decision: ShownPush): PushPictureKey {
+  return { paneId: decision.paneId, host: decision.host };
+}
+
+/**
+ * The pictures of a shown push. The icon is the page's square copy of the pane's project picture when
+ * one was found (lib/project-picture-push.ts), else Collie's mark. The badge is always Collie's, and no
+ * push sets `image`: Android draws it full width, far larger than a picture needs.
+ */
+export function pushPicturesOf(art: ShownPushPictures, picture: string | null): ShownPushPictures {
+  return { icon: picture ?? art.icon, badge: art.badge };
+}
+
+/** The options `showNotification` gets for a push to show, put together from the three parts above. */
+export function pushOptions(decision: ShownPush, art: { icon: string; badge: string }, picture: string | null): PushOptions {
+  const route = pushRouteOf(decision);
+  const pictures = pushPicturesOf(art, picture);
+  const options: PushOptions = {
+    body: pushWordsOf(decision).body,
+    data: route.data,
+    icon: pictures.icon,
+    badge: pictures.badge,
+    tag: route.tag,
+    renotify: route.renotify,
   };
   return options;
 }
@@ -139,8 +206,8 @@ export function pushOptions(decision: Extract<PushDecision, { kind: "show" }>, a
  */
 export const HOST_TAG_SEP = "@";
 
-/** A Decision id as the bridge mints it (`HILL_ID_RE` in lib/hill/wire.ts, restated so the worker stays small). */
-const HILL_DECISION_ID = /^dc_[a-z0-9]{12}$/;
+/** An ask id as the bridge mints it (`HILL_ID_RE` in lib/hill/wire.ts, restated so the worker stays small). */
+const HILL_DECISION_ID = /^ak_[a-z0-9]{12}$/;
 
 /**
  * Qualify a notification slot with the host that owns it. `host === undefined` (solo, or the lead's
@@ -253,9 +320,10 @@ export function notificationPath(data: NotifData = {}): string {
   // names where a pane lives, and a machine alert has no pane. A push without a machine has nowhere
   // better to go than Machines itself. The paths are nav.ts's own (kept in machine-paths.ts for the worker), unscoped: the page is the lead's.
   if (data.target === "machine") return data.machine ? machinePath(data.machine) : machinesPath();
-  // A `now` Decision (bridge/hill/push.ts) opens the Hill at its card, named by the hash the route scrolls
-  // to (routes/hill.tsx). The Hill is the lead's, so unscoped. An id of any other shape opens the Hill.
-  if (data.target === "hill") return data.decision !== undefined && HILL_DECISION_ID.test(data.decision) ? `/hill#${data.decision}` : "/hill";
+  // A `now` ask (bridge/hill/push.ts) opens Asks at its card, named by the hash the route scrolls to
+  // (routes/hill.tsx). Asks is the lead's, so unscoped. An id of any other shape opens the board. The
+  // payload's `target: "hill"` is the bridge's own wire and stays (ADR 0179); the address is `/asks`.
+  if (data.target === "hill") return data.decision !== undefined && HILL_DECISION_ID.test(data.decision) ? `/asks#${data.decision}` : "/asks";
   const base = data.paneId && data.paneId !== "test" ? `/pane/${encodeURIComponent(data.paneId)}` : "/";
   return `${base}${scopeSearch({ host: data.host, session: data.session })}`;
 }

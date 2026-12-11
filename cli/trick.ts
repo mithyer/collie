@@ -70,6 +70,7 @@ import {
 import { readTricksFeature } from "../bridge/tricks/feature-switch.ts";
 import { readEnvMarkers } from "./beacon.ts";
 import { namedPictureWarnings, readTrickFolder } from "./trick-folder.ts";
+import { framedSkillLines } from "./trick-view-help.ts";
 import { paneNotProvenShell, type PaneKind } from "./walky.ts";
 import type { CliContext } from "./context.ts";
 import { hillWordingWarnings } from "./hill-rules.ts";
@@ -211,7 +212,7 @@ async function bridgeTricks(deps: Pick<TrickDeps, "ctx" | "files" | "fetch">): P
   return out;
 }
 
-/** The line `trick list` prints on a machine whose crew's lead runs the tricks (Settings → Tricks and the Hill says the same). */
+/** The line `trick list` prints on a machine whose crew's lead runs the tricks (Settings → Tricks says the same). */
 export function runsOnText(runsOn: TricksRunsOn): string {
   const lead = runsOn.lead === undefined ? "" : ` (${runsOn.lead})`;
   return `Tricks run on the lead of this crew${lead}. This machine runs none.`;
@@ -309,7 +310,7 @@ function officialStateText(row: { state: OfficialState; changed?: true; unlisted
  * `collie trick list --official`: the official list this binary carries (bridge/tricks/official.ts), each
  * entry's state on this machine. Read-only: it reads the list from the binary and the tricks folder, and
  * asks the running bridge only whether its crew's lead runs the tricks. It fetches nothing; an add from the
- * list is a tap on the phone (Settings, Tricks and the Hill, Official tricks), never a verb here.
+ * list is a tap on the phone (Settings, Tricks, Official tricks), never a verb here.
  */
 async function cmdTrickListOfficial(deps: TrickDeps, json: boolean): Promise<number> {
   const list = shippedOfficialList();
@@ -339,7 +340,7 @@ async function cmdTrickListOfficial(deps: TrickDeps, json: boolean): Promise<num
   const lines = table([["ID", "NAME", "COMMIT", "STATE", "WHAT IT DOES"], ...rows.map((r) => [r.id, r.name, r.commit.slice(0, 7), officialStateText(r), r.description])]);
   for (const line of lines) deps.io.out(line);
   if (runsOn !== undefined) deps.io.out(runsOnText(runsOn));
-  deps.io.out(`From ${originRepoName(list.entries[0]?.repo ?? "")}, at the commits this Collie release names. Add one on the phone: Settings, Tricks and the Hill, Official tricks.`);
+  deps.io.out(`From ${originRepoName(list.entries[0]?.repo ?? "")}, at the commits this Collie release names. Add one on the phone: Settings, Tricks, Official tricks.`);
   return EXIT.OK;
 }
 
@@ -364,7 +365,7 @@ export async function cmdTrickList(deps: TrickDeps, args: readonly string[]): Pr
   if (runsOn !== undefined) deps.io.out(runsOnText(runsOn));
   // Each SWITCH above is the trick's own; while tricks as a whole are off, none of them runs.
   if (!readTricksFeature(deps.ctx.stateDir).on) deps.io.out(TRICKS_OFF_LINE);
-  if (rows.some((r) => r.pending)) deps.io.out("NEW: a new version waits for your yes. Approve it in Settings, Tricks and the Hill, on the phone, or with collie trick on <id>.");
+  if (rows.some((r) => r.pending)) deps.io.out("NEW: a new version waits for your yes. Approve it in Settings, Tricks, on the phone, or with collie trick on <id>.");
   if (!bridge) deps.io.out("(the bridge did not answer: state and last run are from the files only)");
   if (rows.some((r) => r.skill && r.on)) deps.io.out("An agent reads what a trick asks of it with: collie trick skill <id>");
   return EXIT.OK;
@@ -389,7 +390,7 @@ export const TRICK_WRITE_BRIEF = [
   "  4. Fix what it reports, and run it again until it is clean.",
   "The draft lives in your own work folder. Nothing is added to this machine's tricks before the person's yes.",
   "Never switch it on yourself: `collie trick on <id>` is the person's approval of the code, and it refuses inside an agent's pane.",
-  "To hand it to the person, run `collie trick propose ./<id>`: they see your code on a card in this session on the phone and in Settings, Tricks and the Hill, and nothing runs before their yes. `collie trick guide` says more.",
+  "To hand it to the person, run `collie trick propose ./<id>`: they see your code on a card in this session on the phone and in Settings, Tricks, and nothing runs before their yes. `collie trick guide` says more.",
   "To teach other agents what the trick asks of them, add a SKILL.md to the folder. `collie trick skill <id>` prints it while the trick is on. SKILL.md is part of the trick's code: the trick runs the copy a person approved, so an edit waits for their yes before agents read it.",
 ] as const;
 
@@ -437,7 +438,8 @@ export async function cmdTrickSkill(deps: TrickDeps, args: readonly string[]): P
   if (bytes === null) return skillRefusal(deps, `${id} has a ${SKILL_FILE} that cannot be read`);
   if (bytes.length > SKILL_BYTES_MAX) return skillRefusal(deps, `${id} has a ${SKILL_FILE} larger than ${String(SKILL_BYTES_MAX / 1024)} KiB, so it is not read`);
   if (looksBinary(new TextDecoder().decode(bytes))) return skillRefusal(deps, `${id} has a ${SKILL_FILE} that is not text`);
-  deps.io.out(redactText(new TextDecoder().decode(bytes)).replace(/\n+$/u, ""));
+  // Framed like a view's rules (cli/trick-view-help.ts): the skill is a third party's text, and an agent sees where it ends.
+  for (const line of framedSkillLines(id, redactText(new TextDecoder().decode(bytes)).replace(/\n+$/u, ""))) deps.io.out(line);
   return EXIT.OK;
 }
 
@@ -456,7 +458,7 @@ export function agentPaneRefusal(id: string): string[] {
   return [
     "error: collie trick on is a person's yes to the code, and this runs in a pane where an agent works.",
     `An agent does not approve its own trick. Tell your operator that ${id} is ready to switch on.`,
-    `A person approves it on the phone (Settings, Tricks and the Hill), or runs collie trick on ${id} in a shell pane or a terminal.`,
+    `A person approves it on the phone (Settings, Tricks), or runs collie trick on ${id} in a shell pane or a terminal.`,
   ];
 }
 
@@ -831,7 +833,7 @@ export async function runAgainstFixture(manifest: TrickManifest, folder: string,
     const problem = outcomeProblem(outcome, 400);
     if (problem !== null || outcome.kind !== "exited") return { outcome, problem, stdoutBytes: 0, parsed: null, decisionsListed: false };
     const parsed = parseTrickDocumentText(outcome.stdout, { declared: manifest.places, contract: manifest.contract, decidesReply: manifest.decides === "reply", draftsSession: manifest.drafts === "session" });
-    const decisionsListed = asJsonObject(parseJson(outcome.stdout))?.decisions !== undefined;
+    const decisionsListed = asJsonObject(parseJson(outcome.stdout))?.asks !== undefined;
     return { outcome, problem, stdoutBytes: new TextEncoder().encode(outcome.stdout).length, parsed, decisionsListed };
   } finally {
     if (!kept) await rm(state, { recursive: true, force: true });
@@ -916,7 +918,7 @@ function printReport(deps: Pick<TrickDeps, "io">, report: TrickCheckReport): voi
       io.out(`          ${AGENT_VIEW_TAP_WORDS}`);
     }
     if (m.rules !== undefined) io.out(`  rules:  ${m.rules}. ${RULES_WORDS}`);
-    if (m.decides === "reply") io.out(`  decides: reply. ${DECIDES_REPLY_WORDS}`);
+    if (m.decides === "reply") io.out(`  asks: reply. ${DECIDES_REPLY_WORDS}`);
     if (m.drafts === "session") io.out(`  drafts: session. ${DRAFTS_SESSION_LINE}`);
     if (m.access !== undefined) io.out(`  access: ${m.access}. ${ACCESS_LINES[m.access]}`);
   }
@@ -953,7 +955,7 @@ function printReport(deps: Pick<TrickDeps, "io">, report: TrickCheckReport): voi
     // Notes never fail the check: a node or a part this Collie leaves out, a key it ignores.
     for (const n of run.notes) io.out(`  note: output ${n.path === "" ? "" : `${n.path} `}${n.reason}`);
     // Soft too: how a Decision is worded is the author's call (HILL_WRITING).
-    for (const w of run.wording) io.out(`  warn: decision ${w.key}: ${w.text}`);
+    for (const w of run.wording) io.out(`  warn: ask ${w.key}: ${w.text}`);
     for (const line of run.pictures) io.out(`  warn: ${line}`);
     if (run.tapNote !== undefined) io.out(`  note: ${run.tapNote}`);
     if (run.problem !== null && run.stderr.trim() !== "") {
@@ -1074,8 +1076,8 @@ run((t) => {
     view: [v.list(sessions.slice(0, rows).map((s) => v.row((s.name ?? s.paneId).slice(0, 60), { end: s.status })))],
   });
 
-  // Ask the person on the Hill. The answer comes back as a tap: t.tap.decision is the key, t.tap.intent the option.
-  // t.decide({
+  // Ask the person, in Asks. The answer comes back as a tap: t.tap.ask is the key, t.tap.intent the option.
+  // t.ask({
   //   key: "tidy",
   //   title: "Close the idle sessions?",
   //   summary: \`\${sessions.length - busy} sessions are idle.\`,

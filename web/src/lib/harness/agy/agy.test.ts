@@ -48,6 +48,17 @@ const NEUTRAL = new Set([
   // Derived from agy--permission-bash.txt (not captured): the same rail under a permission dialog. The
   // option reader does not lift it through the rail, so it stays raw and the card offers Escape.
   "agy--v1412-subagent-band-permission.txt",
+  // 1.5.24, the file mention proofs (ADR 0208): the @ list under a live box, or the box after it closed. Not a dialog.
+  "agy--v1-5-24-at-popup--w120.txt",
+  "agy--v1-5-24-at-popup--w60.txt",
+  "agy--v1-5-24-at-picked--w120.txt",
+  "agy--v1-5-24-at-picked-spaced--w120.txt",
+  "agy--v1-5-24-at-ends-on-form--w120.txt",
+  "agy--v1-5-24-at-ends-on-form-space--w120.txt",
+  "agy--v1-5-24-at-start--w120.txt",
+  "agy--v1-5-24-at-start-space--w120.txt",
+  // 1.5.26: an idle box over a rail of a swarm, two background tasks and `↓ 1 more`. Nothing to lift.
+  "agy--v1526-rail-swarm-idle--w130.txt",
 ]);
 
 // Claude captures agy's grammar still claims, by name. `isAlienBuffer` (markers.ts) keeps agy off a
@@ -70,6 +81,10 @@ const KNOWN_FOREIGN_CLAIMS = new Set([
   "codex--v0167-hooks-review--w120.txt",
   "codex--v0167-hooks-review--w80.txt",
   "codex--v0167-hooks-review-moved--w80.txt",
+  // Codex 0.172.0's `/model` (list top) and `/permissions` pickers (2026-11-30): numbered rows with the pointer
+  // under a footer, the banner with the Codex name trimmed from the fixture. The same reasoning as above.
+  "codex--v0172-picker-model-top.txt",
+  "codex--v0172-picker-permissions.txt",
 ]);
 
 const ownFixtures = allAgyFixtures.filter((f) => !NEUTRAL.has(f));

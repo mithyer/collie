@@ -7,6 +7,7 @@ import {
   fixtureLaunchersWithAgents,
   fixtureSnapshot,
 } from "@/test/handlers";
+import { askDecision } from "@/test/asks-fixtures";
 import { collieCard } from "@/test/hill-fixtures";
 import { partKey, type MenuRow, type WireTrickInfo, type WireTrickPart } from "@/lib/tricks/schema";
 
@@ -46,7 +47,7 @@ export async function installScreenStubs(page: Page): Promise<void> {
   await page.route("**/api/diag/composer", (route) => route.fulfill({ status: 204 }));
   await page.route("**/api/folders", (route) => json(route, { recent: ["/home/you/webapp", "/home/you/collie"], favourites: ["/home/you/docs"], home: "/home/you" }));
   await page.route("**/api/stt/host", (route) =>
-    json(route, { provider: "whistle", available: true, configuredBy: "file", codexBin: "/usr/bin/codex", switchable: { whistle: { ok: true }, codex: { ok: true }, off: { ok: true } } }),
+    json(route, { provider: "whistle", available: true, configuredBy: "file", switchable: { whistle: { ok: true }, off: { ok: true } } }),
   );
   await page.route("**/api/worktree/folder", (route) => json(route, { ok: true, dir: null, fallback: "/home/you/worktrees" }));
   await page.route("**/api/notifications/cache-watch/list", (route) => json(route, { entries: [] }));
@@ -481,8 +482,25 @@ export const SETUPS = {
   /** The decision a card of Collie's own asks about. */
   hillCard: async (page, screen) => {
     await installWorld(page);
-    const card = collieCard("proposal", "legs", { id: "dc_screens0001" });
+    const card = collieCard("proposal", "legs", { id: "ak_screens0001" });
     await page.route("**/api/hill", (route) => json(route, { rev: 1, open: [card], closed: [] }));
+    await visit(page, screen);
+  },
+  /** An ask on the board: one ask with its background, a file and a recommendation, from a session the stub knows. */
+  askScreen: async (page, screen) => {
+    await installWorld(page);
+    const ask = askDecision({
+      id: "ak_screens00001",
+      address: "local/w1:p1",
+      title: "Keep the old answer route beside the new Send?",
+      summary: "The phone can send all answers of a session at once now.",
+      body: "The single answer route is used by every phone bundle.\n\nIf we drop it, an old bundle gets a 404.",
+      recommend: "keep",
+      why: "A phone that did not reload would lose an answer.",
+      files: [{ path: "docs/plan.md", heading: "Plan" }],
+      root: "w1:p1",
+    });
+    await page.route("**/api/hill", (route) => json(route, { v: 1, rev: 1, open: [ask], closed: [] }));
     await visit(page, screen);
   },
   /** Accounts: the list, the add form and one account. */

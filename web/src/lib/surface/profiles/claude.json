@@ -3,7 +3,8 @@
   "identity": {
     "binary": "claude",
     "versionCommand": ["claude", "--version"],
-    "versionRegex": "\\d+\\.\\d+\\.\\d+"
+    "versionRegex": "\\d+\\.\\d+\\.\\d+",
+    "viewerInFront": { "hostFlag": "--spawned-by" }
   },
   "versions": [
     {
@@ -21,7 +22,7 @@
       "continuationIndent": 2,
       "maxDraftRows": 100,
       "maxTailRows": 60,
-      "scroll": { "keeps": "tail", "rows": 100, "marker": "^↑ \\d+ more$" }
+      "scroll": { "keeps": "tail", "rows": 100, "marker": "^↑ \\d+ more(?:\\s+─+\\s+\\S.*)?$" }
     },
     "frameAlternates": [
       {
@@ -75,6 +76,8 @@
       "below": {
         "maxRows": 8,
         "footerMaxRows": 8,
+        "losesRows": true,
+        "losesRowsNote": "Lab 2026-11-25, Claude Code 2.1.332 over tmux at 40, 56, 80 and 120 columns, and in every permission mode at 56: in a pane under 16 rows Claude gives the rows under its box to a draft that needs them, last row first, and draws them again once the box is empty. With a statusline (two rows under the box), at 14 and 15 rows the mode row goes when the box holds three rows; at 12 and 13 rows it goes at two and the statusline at three. With no statusline, the mode row goes at three rows in a 12 or 13 row pane. Live from the phone over Herdr on 1.30.1, a 218-character message into a 54 x 14 pane and a 67-character one (two rows, no scrolled box) into a 54 x 12 pane both ended typed_not_submitted (changed), keys probe, Backspace; with this rule both were sent. The statusline is the person's own text, so no hint pattern can name it. Fixtures bridge/surface/fixtures/claude--v2332-short-pane-*.",
         "hints": ["^\\s*You(?:'|’)ve used \\d+% of your (?:[\\w-]+ )*limit\\b.*$", "^\\s*tmux focus-events off\\b.*$", "^\\s*/rc(?: (?:active|connecting…|reconnecting|failed))?$"],
         "hintsNote": "Live check 2026-10-30, Claude Code 2.1.312 over tmux, 120 columns: a fresh pane draws `You've used 75% of your weekly limit · resets Nov 4, 2am (…) · /usage-credits to keep using Claude Code` under the footer, and drops it once the box grows to two rows. The rows under the box went from 2 to 1 and the send ended typed_not_submitted (changed). The pattern covers any percentage and any limit name (`weekly`, `5-hour`, `Opus weekly`); the tail after `limit` is free. Fixture claude--v2312-weekly-limit-row--w120. Lab 2026-11-01, Claude Code 2.1.316 over tmux (focus-events off, the tmux default), 100 columns: while a turn runs, Claude draws `tmux focus-events off · add 'set -g focus-events on' to ~/.tmux.conf and reattach for focus tracking` under the footer, and drops it once the box holds a draft of two paragraphs (the footer turns to `ctrl+g to edit in nano`). The rows under the box went from 2 to 1 and a two-paragraph send into the turn ended typed_not_submitted (changed); the same send with focus-events on, on an idle box, and over Herdr was sent. Fixtures bridge/surface/fixtures/claude--v2316-two-paragraphs-*--w100. Remote Control (2.1.319, issue 767, a field report, not a capture): Claude draws `/rc`, `/rc active`, `/rc connecting…`, `/rc reconnecting` or `/rc failed` as a row of its own under the footer and may draw or drop it while Collie types; the pattern matches that whole row and nothing longer, so the focused `/rc · enter to view` and a pointed `❯ /rc` still count. Fixture claude--v2319-rc-footer-idle--w100 (built). Live check 2026-11-13, Claude Code 2.1.323 over tmux, 100 columns, `claude --remote-control`: the pill is right-aligned in the footer, `/rc active` (`/rc` after five sightings), and shares the mode row when it fits or takes a row of its own under a full-width notice, so the rows under the box move between one and three on their own; the pattern is right for the own-row form, spaces and all. Dialogs draw no footer, so no pill stands under one. Fixtures claude--v2323-rc-on-*.",
         "footerRowsNote": "Field case 2026-11-13, Claude Code 2.1.323 over Herdr, lane 8788: a send went into a running turn while the session resumed a background agent (SendMessage, 17:38:02.055Z, inside the 2.5 s S1 window that began at about 17:38:02.0Z). The agents panel under the box gained a `◯` row, the rows under the box no longer matched S0's count, and the send ended typed_not_submitted (changed) with the text in the box. The panel's rows (`chrome: true`) add, drop and redraw on their own while the box keeps the keys, so the Send Protocol leaves them out of its count, but only inside a panel the frame walk accepted: a blank row over `● main`, then only panel rows to the bottom. The mode row's `↓ to view` hint (tasks-view-hint) is no chrome. Repro bridge/surface/protocol.test.ts, \"the agents panel under the box is chrome\".",
@@ -85,9 +88,17 @@
           { "name": "agents-panel-manage-hint", "pattern": "^\\s*↓ to manage$", "chrome": true },
           { "name": "tasks-view-hint", "pattern": "^\\s*(?:⏵⏵|⏸|\\?)\\s.*\\s·\\s↓ to view(?:\\s·\\s|$)" }
         ],
+        "edgeGap": {
+          "rows": 1,
+          "statusRow": "^\\s*(?:(?:⏵⏵|⏸) (?:manual mode|auto mode|plan mode|accept edits|bypass permissions) on(?: \\(shift\\+tab to cycle\\))?|\\? for shortcuts)(?: · (?:\\? for shortcuts|↓ to (?:manage|view)|← (?:\\d+ agents?|for agents)|\\d+ (?:shells?|background tasks?)|/tasks to see subagents|esc to interrupt))*$"
+        },
+        "edgeGapNote": "Issue 885: a statusLine that prints an empty line, or has not printed yet, leaves one blank row under the box over the mode row and the agents panel; the gap holds only when the mode row alone stands under it. Evidence: web/src/fixtures/panes/README.md (Claude Code 2.1.333 agents panel) and ADR 0048, addendum 2026-12-01.",
         "otherScreens": [
-          { "name": "agents screen", "pattern": "^\\s*enter to return(?:\\s·\\s|$)" }
+          { "name": "agents screen", "pattern": "^\\s*enter to return(?:\\s·\\s|$)" },
+          { "name": "agent view", "pattern": "^\\s*(?:❯\\s+)?◯\\s+main$" },
+        { "name": "agents panel", "pattern": "^\\s*enter to view · x to stop(?: · ctrl\\+x ctrl\\+k to stop all agents)?$" }
         ],
+        "otherScreensNote": "agent view: Claude Code 2.1.333 (lab 2026-12-01, issue 879). Enter on an agents panel row opens that agent's own full-screen view with a box of its own; its panel draws the main session hollow (`◯ main`), where the conversation's panel draws `● main`. Fixtures claude--v2-1-333-agent-view-*. agents panel: the mode row with an agent picked in the conversation's panel (two Downs from the box); Enter opens that agent's view and x stops it, so the keys do not reach the box. Fixture claude--v2-1-333-agents-panel-agent-picked--w120.",
         "commandList": {
           "pointer": "^ {1,4}❯ (?<command>[/…]\\S+)(?: +\\S.*)?$",
           "entry": "^ {2,6}(?<command>[/…]\\S+)(?: +\\S.*)?$",
@@ -151,7 +162,9 @@
     "blockNote": "Lab 2026-10-20, Claude Code 2.1.304 over herdr: one bracketed paste of the whole text folds to `[Pasted text #N +M lines]`, M the line breaks (60 lines: +59; 30 short lines: +29); 3 short lines land literally; a 700-word line folds to `[Pasted text #N]`."
   },
   "ask": {
-    "lifetimeMs": 5000
+    "lifetimeMs": 5000,
+    "overflowRow": "^[↑↓]\\s*\\d+\\s+more\\s+lines?\\b",
+    "overflowRowNote": "The row a permission dialog taller than the screen shows under its last option (`↑ 20 more lines`, field report 2026-11-25). Claude Code's exact words are not confirmed by a capture, so this matches the shape loosely: an up or down arrow, a number, `more line` or `more lines`. A row of another shape stays part of the option's label."
   },
   "hooks": {
     "SessionStart": "edge",
@@ -208,5 +221,12 @@
     "decidedLine": "Allowed by PermissionRequest hook",
     "deniedLine": "(?:Denied by PermissionRequest hook|Interrupted · What should Claude do instead\\?)",
     "denyMessage": "The person denied this from Collie."
+  },
+  "mention": {
+    "lead": "@",
+    "opens": "@",
+    "quote": "double",
+    "end": "space",
+    "note": "Recorded on Claude Code 2.1.336 with scripts/mention-proof.ts (ADR 0208), no model turn. Form: Tab on Claude's own @ list writes @path relative to the project folder (claude--v2-1-336-at-picked--w120.txt) and @\"path\" for a name with white space (claude--v2-1-336-at-picked-spaced--w120.txt). End: a text that ends on the form, written as one bracketed paste, leaves the list open (claude--v2-1-336-at-ends-on-form--w120.txt, claude--v2-1-336-at-ends-on-form-spaced--w120.txt), and one space closes it and leaves the text as it was (claude--v2-1-336-at-ends-on-form-space--w120.txt, claude--v2-1-336-at-ends-on-form-spaced-space--w120.txt). Start: @ at the start opens the same list (claude--v2-1-336-at-start--w120.txt, claude--v2-1-336-at-start-space--w120.txt); reservedLeads keeps @, so such a text goes as a command, and the space goes in for a command too. The list: claude--v2-1-336-at-popup--w120.txt and claude--v2-1-336-at-popup--w60.txt. 2.1.336 is above the verified range."
   }
 }

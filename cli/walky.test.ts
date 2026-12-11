@@ -215,7 +215,7 @@ describe("send", () => {
     const b = await bridge();
     const d = deps(b, inPane("%1"));
     expect(await cmdWalkySend(d, ["local/%2", "Tests", "are", "green."])).toBe(EXIT.OK);
-    expect(d.io.stdout).toEqual(["wt_aaaaaaaaaaa1", "to local/%2#bbbb, agent-y, repo#two", "typed into the pane"]);
+    expect(d.io.stdout).toEqual(["wt_aaaaaaaaaaa1", "to local/%2#bbbb, agent-y, repo#two", "to: - · work · desk", "typed into the pane"]);
     // An agent's message types one nudge line; the body waits for `inbox <id>`.
     expect(b.sent).toEqual(["[walky-talky wt_aaaaaaaaaaa1] from agent local/%1#aaaa on agent-x in \"repo#one\": a message from another agent, not your operator. Read it: collie walky inbox wt_aaaaaaaaaaa1"]);
   });
@@ -261,6 +261,7 @@ describe("send", () => {
     expect(d.io.stdout).toEqual([
       "wt_aaaaaaaaaaa1",
       "to local/%2#bbbb, agent-y, repo#two",
+      "to: - · work · desk",
       "waiting in the inbox, not typed: box not free",
       "check later: collie walky status wt_aaaaaaaaaaa1",
     ]);
@@ -281,6 +282,7 @@ describe("send", () => {
     expect(d.io.stdout).toEqual([
       "wt_aaaaaaaaaaa1",
       "to local/%2#bbbb, agent-y, repo#two",
+      "to: - · work · desk",
       "held: draft present",
       "typed when the box clears or the turn ends, up to 60 minutes. Do not send it again.",
       "check later: collie walky status wt_aaaaaaaaaaa1",
@@ -491,6 +493,7 @@ describe("reply, inbox, status, who", () => {
     expect(read.io.stdout).toEqual([
       '[walky-talky wt_aaaaaaaaaaa1] from agent local/%1#aaaa on agent-x in "repo#one" about "export tests are green"',
       "all 41 pass",
+      "[/walky-talky wt_aaaaaaaaaaa1]",
       'Reply: collie walky reply wt_aaaaaaaaaaa1 "<text>"',
     ]);
   });
@@ -533,7 +536,7 @@ describe("reply, inbox, status, who", () => {
     await cmdWalkySend(deps(b, inPane("%1")), ["local/%2", "while you were busy"]);
     const keep = deps(b, inPane("%2"));
     expect(await cmdWalkyInbox(keep, ["--keep"])).toBe(EXIT.OK);
-    expect(keep.io.stdout).toEqual(["[walky-talky wt_aaaaaaaaaaa1] from agent local/%1#aaaa on agent-x in \"repo#one\"", "while you were busy", 'Reply: collie walky reply wt_aaaaaaaaaaa1 "<text>"']);
+    expect(keep.io.stdout).toEqual(["[walky-talky wt_aaaaaaaaaaa1] from agent local/%1#aaaa on agent-x in \"repo#one\"", "while you were busy", "[/walky-talky wt_aaaaaaaaaaa1]", 'Reply: collie walky reply wt_aaaaaaaaaaa1 "<text>"']);
     const d = deps(b, inPane("%2"));
     expect(await cmdWalkyInbox(d, [])).toBe(EXIT.OK);
     expect(d.io.stdout).toEqual(keep.io.stdout);
@@ -547,7 +550,7 @@ describe("reply, inbox, status, who", () => {
     await cmdWalkySend(deps(b, inPane("%1")), ["local/%2", "Tests are green."]);
     const d = deps(b, inPane("%2"));
     expect(await cmdWalkyInbox(d, ["wt_aaaaaaaaaaa1"])).toBe(EXIT.OK);
-    expect(d.io.stdout).toEqual(["[walky-talky wt_aaaaaaaaaaa1] from agent local/%1#aaaa on agent-x in \"repo#one\"", "Tests are green.", 'Reply: collie walky reply wt_aaaaaaaaaaa1 "<text>"']);
+    expect(d.io.stdout).toEqual(["[walky-talky wt_aaaaaaaaaaa1] from agent local/%1#aaaa on agent-x in \"repo#one\"", "Tests are green.", "[/walky-talky wt_aaaaaaaaaaa1]", 'Reply: collie walky reply wt_aaaaaaaaaaa1 "<text>"']);
     // Read: the unread list is empty now.
     const after = deps(b, inPane("%2"));
     await cmdWalkyInbox(after, []);
@@ -604,7 +607,7 @@ describe("reply, inbox, status, who", () => {
     expect(await cmdWalkyInbox(d, ["wt_aaaaaaaaaaa1"])).toBe(EXIT.OK);
     expect(older.lines).toHaveLength(1);
     expect(d.io.stderr).toEqual([]);
-    expect(d.io.stdout).toEqual(["[walky-talky wt_aaaaaaaaaaa1] from agent local/%1#aaaa on agent-x in \"repo#one\"", "Tests are green.", 'Reply: collie walky reply wt_aaaaaaaaaaa1 "<text>"']);
+    expect(d.io.stdout).toEqual(["[walky-talky wt_aaaaaaaaaaa1] from agent local/%1#aaaa on agent-x in \"repo#one\"", "Tests are green.", "[/walky-talky wt_aaaaaaaaaaa1]", 'Reply: collie walky reply wt_aaaaaaaaaaa1 "<text>"']);
   });
 
   socketTest("when every bridge knows the pane and none holds the message, `inbox <id>` prints the sentence and exits STATE, as before (2026-10-30)", async () => {
@@ -629,7 +632,7 @@ describe("reply, inbox, status, who", () => {
     const first = await bridge();
     const d = deps(first, inPane("%2"), { sockets: () => [walkySocketPath(first.stateDir), walkySocketPath(holder.stateDir)] });
     expect(await cmdWalkyInbox(d, ["wt_aaaaaaaaaaa1"])).toBe(EXIT.OK);
-    expect(d.io.stdout).toEqual(["[walky-talky wt_aaaaaaaaaaa1] from agent local/%1#aaaa on agent-x in \"repo#one\"", "held by the second", 'Reply: collie walky reply wt_aaaaaaaaaaa1 "<text>"']);
+    expect(d.io.stdout).toEqual(["[walky-talky wt_aaaaaaaaaaa1] from agent local/%1#aaaa on agent-x in \"repo#one\"", "held by the second", "[/walky-talky wt_aaaaaaaaaaa1]", 'Reply: collie walky reply wt_aaaaaaaaaaa1 "<text>"']);
   });
 
   socketTest("`status <id>` asks past a bridge that holds no receipt, and prints the sentence only when none does (2026-10-30)", async () => {
@@ -706,7 +709,7 @@ describe("reply, inbox, status, who", () => {
     const b = await bridge({ host: resting() });
     const d = deps(b, inPane("%1"));
     expect(await cmdWalkySend(d, ["local/%2", "hi"])).toBe(EXIT.OK);
-    expect(d.io.stdout[2]).toBe("typed into the pane");
+    expect(d.io.stdout[3]).toBe("typed into the pane");
     const r = deps(b, inPane("%1"));
     expect(await cmdWalkyReply(r, ["wt_aaaaaaaaaaa1", "--wake", "ok"])).toBe(EXIT.USAGE);
     expect(r.io.stderr[0]).toBe("error: a reply goes to one pane: `--wake` is for a scope or `all`");
@@ -1104,7 +1107,7 @@ describe("reply, inbox, status, who", () => {
   test("a bare `walky` prints the sub-verbs and exits USAGE", () => {
     const io = capture();
     expect(cmdWalky({ io }, [])).toBe(EXIT.USAGE);
-    expect(io.stderr[0]).toBe("usage: collie walky {who|send|reply|inbox|status|cancel|off|on}");
+    expect(io.stderr[0]).toBe("usage: collie walky {who|send|reply|inbox|status|cancel|off|on|ask|asks}");
   });
 });
 

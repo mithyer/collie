@@ -20,6 +20,7 @@ import { memoryTrickReceipts, TrickReceiptStore } from "./receipts.ts";
 import { tricksTapRoute } from "./routes.ts";
 import { backoffAfter, BACKOFF_MS, LINK_LINE, NO_PROGRAM_LINE, SWITCH_MOVED, NOT_APPROVED_LINE, PENDING_LINE, PENDING_SETTLE_MS, RUNS_MAX, TAMPERED_LINE, RIGHTS_LINE, TAP_LOST_LINE, STALE_CARD_LINE, TAP_REFUSED_LINES, TricksService, WATCH_WINDOW_MS, type TricksServiceDeps, type TapAnswer } from "./service.ts";
 import { updateSwitches, withEntry, withSwitch, writeSwitches, type Switches } from "./switches.ts";
+import { tapQueued, until } from "./wait.rig.ts";
 
 const dirs: string[] = [];
 async function tempDir(): Promise<string> {
@@ -172,7 +173,7 @@ describe("zero tricks", () => {
     await r.service.refresh(true);
     await r.service.tick();
     expect(r.service.rev()).toBeUndefined();
-    expect(await r.service.reply(undefined)).toEqual({ rev: 1000, tricks: [], parts: [], present: [] });
+    expect(await r.service.reply(undefined)).toEqual({ rev: 1000, tricks: [], parts: [], present: [], order: [] });
     expect(r.warnings).toEqual([]);
     expect(await readdir(r.stateDir)).toEqual([]);
     expect(r.specs).toEqual([]);
@@ -582,7 +583,7 @@ describe("the watched gate and the timer", () => {
     r.service.noteWatched();
     await r.service.refresh(true);
     const first = r.service.tick();
-    await Bun.sleep(20);
+    await until(() => r.specs.length === 1, "the first run");
     r.clock.t = T0 + 60_000;
     // A tick resolves when the run going is done, so it is not awaited before the release.
     const second = r.service.tick();
@@ -752,6 +753,54 @@ describe("last good, per part, and the rev", () => {
     expect(reply.present).toEqual(["lodge/legs/belt"]);
     expect(reply.tricks[0]?.refusals?.map((x) => [x.code, x.path])).toEqual([["dropped", "/parts/0/at"]]);
   });
+
+  describe("the old document key decisions (ADR 0179)", () => {
+    const BELT = { at: "belt", id: "belt", mark: { label: "1" } };
+    const ASK = { key: "a", title: "Rerun?", summary: "Case 8 failed." };
+    /** The asks that reached the port, per sync, and what the row and the parts say after one run. */
+    async function ran(extra: JsonObject) {
+      const posted: string[][] = [];
+      const port: NonNullable<TricksServiceDeps["decisions"]> = {
+        sync: (_trick, run) => {
+          posted.push(run.decisions.map((d) => d.key));
+          return [];
+        },
+        off: () => {},
+        prune: () => {},
+        seenOf: () => undefined,
+      };
+      const r = await rig([exited(JSON.stringify({ v: 1, parts: [BELT], ...extra }))], { decisions: port });
+      await makeTrick(r.configDir, "legs", MANIFEST);
+      await switchOn(r.stateDir, "legs");
+      await tickAt(r, T0);
+      const reply = await r.service.reply(undefined);
+      return { posted, reply, row: reply.tricks[0] };
+    }
+    const LINE = '"decisions" is "asks" now, so the asks listed under it are not shown. Update the helper with: collie trick helper legs.';
+
+    test("a list with asks in it puts one line on the row, with the trick's id, and no ask is posted; the parts draw", async () => {
+      const { posted, reply, row } = await ran({ decisions: [ASK] });
+      expect(row?.state).toBe("ok");
+      expect(row?.refusals?.map((x) => [x.code, x.path, x.reason])).toEqual([["dropped", "/decisions", LINE]]);
+      expect(reply.present).toEqual(["lodge/legs/belt"]);
+      expect(posted).toEqual([]);
+    });
+
+    test("an empty list, or a value that is no list, says nothing on the row, and no ask is posted", async () => {
+      for (const old of [[], "x", {}, null]) {
+        const { posted, reply, row } = await ran({ decisions: old });
+        expect(row?.refusals, JSON.stringify(old)).toBeUndefined();
+        expect(reply.present).toEqual(["lodge/legs/belt"]);
+        expect(posted).toEqual([]);
+      }
+    });
+
+    test("a document with asks and a non-empty decisions posts only from asks, and still shows the line", async () => {
+      const { posted, row } = await ran({ asks: [ASK], decisions: [{ key: "old", title: "Old", summary: "Old." }] });
+      expect(posted).toEqual([["a"]]);
+      expect(row?.refusals?.map((x) => [x.code, x.path, x.reason])).toEqual([["dropped", "/decisions", LINE]]);
+    });
+  });
 });
 
 describe("taps", () => {
@@ -810,7 +859,7 @@ describe("taps", () => {
     };
     const r = await onRig([slow]);
     const a = r.service.tap(HOST, "legs", tapBody(r.rev));
-    await Bun.sleep(20);
+    await until(() => r.specs.length === 2, "the first tap's run");
     const b = r.service.tap(HOST, "legs", tapBody(r.rev));
     await Bun.sleep(20);
     release();
@@ -832,9 +881,9 @@ describe("taps", () => {
     r.clock.t = T0 + 30_000;
     r.service.noteWatched();
     const timer = r.service.tick();
-    await Bun.sleep(20);
+    await until(() => r.specs.length === 2, "the timer run");
     const queued = r.service.tap(HOST, "legs", tapBody(r.rev, REQ));
-    await Bun.sleep(20);
+    await until(() => tapQueued(r.service, "legs"), "the queued tap");
     const busy = await r.service.tap(HOST, "legs", tapBody(r.rev, REQ2));
     expect(ok200(busy).code).toBe("rejected");
     expect(ok200(busy).message).toContain("busy");
@@ -860,10 +909,10 @@ describe("taps", () => {
     r.clock.t = T0 + 30_000;
     r.service.noteWatched();
     const timer = r.service.tick();
-    await Bun.sleep(20);
+    await until(() => r.specs.length === 2, "the timer run");
     // Checked against the part as it was drawn when it queued: it passes, and waits for the slot.
     const queued = r.service.tap(HOST, "legs", tapBody(r.rev, REQ));
-    await Bun.sleep(20);
+    await until(() => tapQueued(r.service, "legs"), "the queued tap");
     release();
     await timer;
     const reply = ok200(await queued);
@@ -1336,14 +1385,14 @@ describe("consent tied to the code", () => {
     await switchOn(r.stateDir, "legs");
     await tickAt(r, T0);
     const runs = r.specs.length;
-    expect(await r.service.tapFromHill(HOST, "legs", { rid: REQ, node: "hill/a", intent: "rerun", value: { text: null } }, "dc_oldtrick000")).toBe(false);
+    expect(await r.service.tapFromHill(HOST, "legs", { rid: REQ, node: "asks/a", intent: "rerun", value: { text: null } }, "ak_oldtrick000")).toBe(false);
     expect(r.warnings.filter((line) => line.includes(STALE_CARD_LINE))).toHaveLength(1);
     expect(r.specs.length).toBe(runs);
   });
 
   test("an edited program keeps running its approved copy; a new version waits, and the switch approves it", async () => {
     const spy = hillSpy();
-    const r = await rig([exited(belt("1", { decisions: [ASK] }))], { decisions: spy.port });
+    const r = await rig([exited(belt("1", { asks: [ASK] }))], { decisions: spy.port });
     const dir = await makeTrick(r.configDir, "legs", MANIFEST, { "program.ts": "console.log(1)\n" });
     await switchOn(r.stateDir, "legs");
     await tickAt(r, T0);
@@ -1436,9 +1485,9 @@ describe("consent tied to the code", () => {
     expect((await r.service.reply(undefined)).tricks[0]?.changed).toBeUndefined();
   });
 
-  test("an absent decisions key leaves them as they are; an empty list withdraws them", async () => {
+  test("an absent asks key leaves them as they are; an empty list withdraws them", async () => {
     const spy = hillSpy();
-    const r = await rig([exited(belt("1", { decisions: [ASK] })), exited(belt("2")), exited(belt("3", { decisions: [] }))], { decisions: spy.port });
+    const r = await rig([exited(belt("1", { asks: [ASK] })), exited(belt("2")), exited(belt("3", { asks: [] }))], { decisions: spy.port });
     await makeTrick(r.configDir, "legs", MANIFEST);
     await switchOn(r.stateDir, "legs");
     await tickAt(r, T0);
@@ -1482,8 +1531,8 @@ describe("taps, answers and slots", () => {
     await r.service.refresh(true);
     r.service.noteWatched();
     const timer = r.service.tick();
-    await Bun.sleep(20);
-    const answers = [REQ, REQ2, REQ3].map((rid, i) => r.service.tapFromHill(HOST, "legs", { rid, node: "hill/a", intent: "rerun", value: { text: String(i) } }, "dc_x"));
+    await until(() => g.running() === 1, "the timer run");
+    const answers = [REQ, REQ2, REQ3].map((rid, i) => r.service.tapFromHill(HOST, "legs", { rid, node: "asks/a", intent: "rerun", value: { text: String(i) } }, "ak_x"));
     await Bun.sleep(20);
     expect(g.running()).toBe(1);
     g.releaseAll();
@@ -1503,7 +1552,7 @@ describe("taps, answers and slots", () => {
     r.service.noteWatched();
     await r.service.refresh(true);
     const tick = r.service.tick();
-    await Bun.sleep(30);
+    await until(() => g.running() === RUNS_MAX, "four programs");
     expect(g.running()).toBe(RUNS_MAX);
     expect(r.service.runsHeld()).toBe(RUNS_MAX);
     g.releaseAll();
@@ -1527,9 +1576,9 @@ describe("taps, answers and slots", () => {
     r.clock.t = T0 + 30_000;
     r.service.noteWatched();
     const timer = r.service.tick();
-    await Bun.sleep(20);
+    await until(() => r.specs.length === 2, "the timer run");
     const queued = beltTap(r, REQ);
-    await Bun.sleep(10);
+    await until(() => tapQueued(r.service, "legs"), "the queued tap");
     await writeSwitches(r.stateDir, { on: new Map() });
     await r.service.refresh(true);
     release();
@@ -1934,18 +1983,18 @@ describe("the approved copy (crew slice 2)", () => {
   test("decides = reply is a right: a version that adds it waits, auto or not; the approved copy refuses replyTo meanwhile, then takes it after the yes", async () => {
     const audits: string[] = [];
     const ask = { key: "ship", title: "Ship it?", summary: "One change.", options: [{ intent: "ship", label: "Ship it" }], replyTo: `${HOST}:w6X:3` };
-    const r = await rig([exited(belt("1", { decisions: [ask] }))], { audit: (e) => audits.push(`${e.action} ${e.detail.by ?? ""}`.trim()) });
+    const r = await rig([exited(belt("1", { asks: [ask] }))], { audit: (e) => audits.push(`${e.action} ${e.detail.by ?? ""}`.trim()) });
     const dir = await makeTrick(r.configDir, "legs", MANIFEST, { "legs.sh": "#!/bin/sh\necho 1\n" });
     await switchOn(r.stateDir, "legs");
     await tickAt(r, T0);
     const legs = async () => (await r.service.reply(undefined)).tricks.find((trick) => trick.id === "legs");
     // An old version without the key: its Decision with replyTo is refused with the plain line, the rest draws.
-    expect((await legs())?.refusals?.map((refusal) => [refusal.code, refusal.path, refusal.reason])).toEqual([["undeclared", "/decisions/0/replyTo", DECIDES_REPLY_LINE]]);
+    expect((await legs())?.refusals?.map((refusal) => [refusal.code, refusal.path, refusal.reason])).toEqual([["undeclared", "/asks/0/replyTo", DECIDES_REPLY_LINE]]);
     expect((await legs())?.decidesReply).toBeUndefined();
     await updateSwitches(r.stateDir, (now) => withEntry(now, "legs", { ...now.on.get("legs")!, auto: true }));
     const v1 = await codeHashOf(dir);
     // The folder adds the key: a new code hash and new powers, so it waits for a person, auto or not.
-    await writeFile(join(dir, "trick.toml"), `${MANIFEST}decides = "reply"\n`);
+    await writeFile(join(dir, "trick.toml"), `${MANIFEST}asks = "reply"\n`);
     const v2 = await newVersion(r, dir, T0 + 1000, "#!/bin/sh\necho 1\n");
     const file = JSON.parse(await readFile(join(r.stateDir, TRICKS_DIR, "switches.json"), "utf8"));
     expect(file.on.legs.hash).toBe(v1);
@@ -3432,14 +3481,14 @@ describe("changes show at once: the start run goes right after the event, not at
     r.service.noteWatched();
     await r.service.refresh(true);
     const timerRun = r.service.tick();
-    await Bun.sleep(20);
+    await until(() => specs.length === 2, "the timer run");
     expect(specs.length).toBe(2);
     expect(await r.service.approvePending("legs", v2, "phone")).toMatchObject({ ok: true });
     // The yes started nothing next to the run that goes.
     expect(specs.length).toBe(2);
     gate.resolve();
     await timerRun;
-    await Bun.sleep(20);
+    await until(() => specs.length === 3, "the new code's run");
     await r.service.idle();
     expect(specs.length).toBe(3);
     expect(peak).toBe(1);
@@ -3505,14 +3554,14 @@ describe("changes show at once: the start run goes right after the event, not at
     r.service.noteWatched();
     await r.service.refresh(true);
     const timerRun = r.service.tick();
-    await Bun.sleep(20);
+    await until(() => seen.length === 2, "the timer run");
     expect(seen).toEqual(["a = 1\n", "a = 1\n"]);
     await writeFile(join(dir, "config.toml"), "a = 2\n");
     await r.service.refresh(true);
     expect(seen.length).toBe(2);
     gate.resolve();
     await timerRun;
-    await Bun.sleep(20);
+    await until(() => seen.length === 3, "the run with the new settings");
     await r.service.idle();
     expect(seen).toEqual(["a = 1\n", "a = 1\n", "a = 2\n"]);
     expect(JSON.stringify((await r.service.reply(undefined)).parts)).toContain("a = 2");
@@ -3536,7 +3585,8 @@ describe("changes show at once: the start run goes right after the event, not at
     expect(r.specs.length).toBe(0);
     on = true;
     for (const listener of listeners) listener(true);
-    await Bun.sleep(50);
+    // The listener's scan runs in the background; no tick comes, so only that scan can start the run.
+    await until(() => r.specs.length > 0, "the start run after the switch");
     await r.service.idle();
     expect(r.specs.length).toBe(1);
     expect(factsOf(r.specs[0]).trigger).toEqual({ kind: "start" });

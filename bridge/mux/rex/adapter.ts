@@ -34,8 +34,10 @@
 // headless server, no pane is focused, and that is the honest answer (MuxPane.focused).
 
 import { MUX_AGENT_NAMES } from "../agents.ts";
-import type { AgentStatus } from "../../types.ts";
+import type { AgentStatus, BlockedBy } from "../../types.ts";
 import { declareCapabilities } from "../capabilities.ts";
+import type { MuxClipboardRead, MuxPortList } from "../pane-signals.ts";
+import { cleanProgramStatus, type ProgramStatus } from "../program-status.ts";
 import type { MuxAdapterFactory, MuxTarget } from "../registry.ts";
 import {
   muxAck,
@@ -60,6 +62,7 @@ import {
   type MuxSpaceRequest,
   type MuxSubscription,
   type MuxTab,
+  type MuxSplitRequest,
   type MuxTabRequest,
   type MuxWatchOptions,
 } from "../types.ts";
@@ -86,7 +89,9 @@ import {
   parseSessions,
   parseApiRevision,
   parseBlobPart,
+  parseClipboardPart,
   parseFormatted,
+  parsePorts,
   parseTitle,
   parseView,
   REX_TERMINAL_CREATOR,
@@ -95,6 +100,7 @@ import {
   stripEscapes,
   untestedRevisionNote,
   type RexBlobPart,
+  type RexClipboardPart,
   type RexCreated,
   type RexFormatted,
   type RexProcess,
@@ -136,6 +142,8 @@ const TAIL_BYTES_PER_ROW = 512;
 const TAIL_MIN_BYTES = 64 * 1024;
 const TAIL_MAX_BYTES = 160 * 1024;
 const BLOB_READ_MAX = 983_040;
+/** The most `clipboard_read` parts one copy is read in: a cap of 256 KiB fits in one or two. */
+const CLIPBOARD_READ_PARTS_MAX = 8;
 /** How a VT row that holds anything opens (probed on API revision 19). */
 const VT_ROW_START = "\u001b[0m";
 
@@ -171,12 +179,17 @@ for (const name of AGENT_BY_APP.values()) {
   if (!MUX_AGENT_NAMES.includes(name)) throw new Error(`rex adapter maps to ${name}, which is not a Collie harness`);
 }
 
-/** OSC 7501's states in the contract's words. `error` has no word of its own, so it says unknown. */
+/**
+ * OSC 7501's states in the contract's words. `error` maps to `blocked`, as on herdr-core: an agent whose
+ * turn stopped on a failure needs you, and the pane says why beside it (`blockedBy: "error"`, {@link agentOf}),
+ * so the crew wire's status union stays as it is.
+ */
 function agentStatus(state: string): AgentStatus {
   switch (state) {
     case "working":
       return "working";
     case "blocked":
+    case "error":
       return "blocked";
     case "idle":
       return "idle";
@@ -191,7 +204,14 @@ function agentStatus(state: string): AgentStatus {
 interface PaneAgent {
   readonly agent: string;
   readonly status: AgentStatus;
+  /** `"error"` when the program reported that its turn stopped on a failure (MuxPane.blockedBy). */
+  readonly blockedBy?: BlockedBy;
+  /** The root record, cleaned (MuxPane.programStatus). Only when that record named the agent. */
+  readonly programStatus?: ProgramStatus;
 }
+
+/** A block's agent while {@link agentOf} names it. */
+type MutablePaneAgent = { -readonly [K in keyof PaneAgent]: PaneAgent[K] };
 
 /**
  * The agent a block's status records name, and how it is doing. The root record (no id) is the
@@ -208,7 +228,13 @@ function agentOf(allRecords: readonly RexStatusRecord[], loginShellPid: number |
   const root = records.find((record) => record.id === "") ?? records[0];
   const agent = root ? AGENT_BY_APP.get(root.app.trim().toLowerCase()) : undefined;
   if (!root || agent === undefined) return { agent: "shell", status: "unknown" };
-  return { agent, status: agentStatus(root.state) };
+  const found: MutablePaneAgent = { agent, status: agentStatus(root.state) };
+  // A turn that stopped on a failure needs a look, not an answer.
+  if (root.state === "error") found.blockedBy = "error";
+  // The program's own words beside the verdict: the root record only, a child task's record is not the pane's.
+  const record = root.id === "" ? cleanProgramStatus(root) : undefined;
+  if (record !== undefined) found.programStatus = record;
+  return found;
 }
 
 /** What the per-block reads found, for one terminal block. */
@@ -252,6 +278,9 @@ export class RexMux implements MuxAdapter {
     ],
     spaces: "many",
     topologyLatency: { kind: "push" },
+    // Every one arrives on the `--all` stream as a block event (protocol.ts `parseSignal`, probed on API
+    // revision 19): `bell`, `desktop_notification`, `progress_report`, `ports_changed`, `clipboard_written`.
+    paneSignals: ["bell", "notification", "progress", "ports", "clipboard"],
     unsupportedKeys: [...REX_UNSENDABLE_KEYS],
     notes: {
       renamePane:
@@ -505,6 +534,11 @@ export class RexMux implements MuxAdapter {
     return muxUnsupported("setFocus", "a screen follows a Rex focus only where a Rex app shows the session, and that was never probed");
   }
 
+  /** Declared absent (M110): Rex has no verb that splits one block beside another, so a split would be a guess */
+  splitPane(_request: MuxSplitRequest): Promise<MuxOutcome<MuxCreatedPane>> {
+    return Promise.resolve(muxUnsupported("splitPane", "Rex has no verb that splits one block beside another, so a split would be a guess"));
+  }
+
   async createTab(request: MuxTabRequest): Promise<MuxOutcome<MuxCreatedPane>> {
     if (request.spaceId && !isRexId("session", request.spaceId)) return notRexId("session", request.spaceId);
     const looked = await this.attemptSnapshot();
@@ -573,6 +607,51 @@ export class RexMux implements MuxAdapter {
 
   watch(options: MuxWatchOptions): MuxSubscription {
     return new RexWatch(this.exec, options);
+  }
+
+  // ── pane signals (bridge/mux/pane-signals.ts) ─────────────────────────────────────────────────
+
+  /** `block call ports`: the list now. Probed: a block whose program exited answers `unsupported`. */
+  async readPorts(paneId: string): Promise<MuxOutcome<MuxPortList>> {
+    if (!isRexId("block", paneId)) return notRexId("block", paneId);
+    const res = await this.attemptRun(["block", "call", "-b", paneId, "ports"]);
+    if (!res.ok) return res;
+    try {
+      return muxOk(parsePorts(res.value.stdout));
+    } catch (err) {
+      return muxRefused(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  /**
+   * `block call clipboard_read`, part by part, from offset 0 until the end or `maxBytes`. Probed on API
+   * revision 19: rex keeps about the newest four copies of a block for about a minute, then answers
+   * `not_found`, which is `gone` here. Each part's `max_bytes` counts the JSON-encoded string, so a part
+   * may hold fewer bytes than asked; the offset moves by the bytes received.
+   */
+  async readClipboard(paneId: string, ref: number, maxBytes: number): Promise<MuxOutcome<MuxClipboardRead>> {
+    if (!isRexId("block", paneId)) return notRexId("block", paneId);
+    let text = "";
+    let offset = 0;
+    let total = 0;
+    // Bounded: each part moves the offset, and a part that moves nothing ends the read.
+    for (let part = 0; part < CLIPBOARD_READ_PARTS_MAX; part += 1) {
+      const args = JSON.stringify({ id: ref, offset, max_bytes: Math.min(BLOB_READ_MAX, Math.max(4096, maxBytes - offset + 1024)) });
+      const res = await this.attemptRun(["block", "call", "-b", paneId, "clipboard_read", args]);
+      if (!res.ok) return res.reason === "refused" && res.detail.includes("not_found") ? muxGone(`copy ${String(ref)} is no longer kept`) : res;
+      let read: RexClipboardPart;
+      try {
+        read = parseClipboardPart(res.value.stdout);
+      } catch (err) {
+        return muxRefused(err instanceof Error ? err.message : String(err));
+      }
+      total = read.total;
+      text += read.data;
+      const got = Buffer.byteLength(read.data, "utf8");
+      offset += got;
+      if (read.eof || got === 0 || offset >= maxBytes) break;
+    }
+    return muxOk({ text, total });
   }
 
   // ── the snapshot ──────────────────────────────────────────────────────────────────────────────
@@ -763,7 +842,7 @@ function buildSnapshot(readings: readonly SessionReading[]): MuxSnapshot {
       for (const block of window.blocks) {
         const fact = facts.get(block.blockId);
         if (block.creator !== REX_TERMINAL_CREATOR || fact === undefined) continue;
-        const { agent, status } = agentOf(fact.records, fact.process.loginShellPid);
+        const { agent, status, blockedBy, programStatus } = agentOf(fact.records, fact.process.loginShellPid);
         windowPanes.push({
           paneId: block.blockId,
           spaceId,
@@ -777,6 +856,8 @@ function buildSnapshot(readings: readonly SessionReading[]): MuxSnapshot {
           alive: fact.process.alive,
           agent,
           status,
+          blockedBy,
+          programStatus,
           terminalTitle: fact.title.trim() || undefined,
           foregroundCommand: fact.process.foreground ?? undefined,
           readableLines: REX_READABLE_LINES,

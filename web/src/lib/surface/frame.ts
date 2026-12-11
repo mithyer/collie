@@ -107,6 +107,13 @@ export interface Frame {
    * so (`idle.frame.trailer.hint`). No modal cue reads these rows (cues.ts `readCuesFor`). Absent otherwise.
    */
   readonly hint?: RowSpan;
+  /**
+   * The rows the bottom edge wrapped onto (`idle.frame.bottomWraps`, #838): the rows right under `bottom`
+   * that have the edge's shape too. They walk with the status rows, and the modal cues read them as rows
+   * under the box all the same (cues.ts `belowRows`), so a dialog's key row there is never taken for the
+   * rest of a status row. Absent on a box whose edge is one row.
+   */
+  readonly bottomWrap?: RowSpan;
   /** The layout's `answers`: this box answers a question the agent asked (profile.ts {@link FrameLayout.answers}). */
   readonly answers?: true;
   /** The layout's own submit keys (`idle.frame.submit`), when it names them. */
@@ -154,11 +161,18 @@ interface CompiledFooterRow {
   readonly pattern: RegExp;
 }
 
+interface CompiledEdgeGap {
+  readonly rows: number;
+  readonly statusRow: RegExp;
+}
+
 interface Compiled {
   readonly top: CompiledAnchor;
   readonly prompt: CompiledAnchor;
   readonly bottom: CompiledAnchor;
   readonly footerRows: readonly CompiledFooterRow[];
+  /** The edge gap (`idle.volatile.below.edgeGap`) with its status row compiled; null for a profile that names none. */
+  readonly edgeGap: CompiledEdgeGap | null;
   readonly interior: CompiledInterior;
   /** The ghost text's colours (`idle.inlineHint`); null for a profile that names none. */
   readonly hint: ReadonlySet<string> | null;
@@ -193,6 +207,7 @@ function compile(idle: IdleProfile): Compiled {
     prompt: compileAnchor(prompt, "du"),
     bottom: compileAnchor(bottom, "u"),
     footerRows: (idle.volatile.below.footerRows ?? []).map((row) => ({ name: row.name, pattern: new RegExp(row.pattern, "u") })),
+    edgeGap: idle.volatile.below.edgeGap === undefined ? null : { rows: idle.volatile.below.edgeGap.rows, statusRow: new RegExp(idle.volatile.below.edgeGap.statusRow, "u") },
     interior: {
       rows: rows === undefined ? null : new RegExp(rows, "u"),
       trailerRow: trailer === undefined ? null : new RegExp(trailer.row, "u"),
@@ -662,10 +677,20 @@ interface NamedBelowRun extends BelowRun {
  *
  * Over an accepted run the rows walk as a statusline with NO footer of their own, so a popup or a
  * dialog between the statusline and the run fails the walk instead of passing as a second footer.
- * A failed walk names nothing: every row stays in the cues' sight. On a good walk `named` holds the
- * run's rows, and the last statusline row when an entry matches it (a hint on the mode row).
+ * With the profile's edge gap (`idle.volatile.below.edgeGap`) that statusline may stand under a few
+ * blank rows instead of on the bottom edge, when each of its rows is the profile's status row
+ * ({@link gapStatus}). A failed walk names nothing: every row stays in the cues' sight. On a good
+ * walk `named` holds the run's rows, and the last statusline row when an entry matches it (a hint on
+ * the mode row).
  */
-function walkBelowNamed(texts: readonly string[], bottom: number, end: number, idle: IdleProfile, rows: readonly CompiledFooterRow[]): NamedBelowRun {
+function walkBelowNamed(
+  texts: readonly string[],
+  bottom: number,
+  end: number,
+  idle: IdleProfile,
+  rows: readonly CompiledFooterRow[],
+  gap: CompiledEdgeGap | null,
+): NamedBelowRun {
   const below = idle.volatile.below;
   const plain = (): NamedBelowRun => ({ ...walkBelow(texts, bottom, end, below), named: [] });
   if (rows.length === 0) return plain();
@@ -689,13 +714,35 @@ function walkBelowNamed(texts: readonly string[], bottom: number, end: number, i
 
   let rest = first;
   while (rest > bottom + 1 && isBlank(texts[rest - 1]!)) rest--;
-  const run = walkBelow(texts, bottom, rest, { ...below, footerMaxRows: 0 });
-  if (run.status === null && rest > bottom + 1) return { status: null, footer: null, named: [] };
-  if (run.status !== null) {
-    const k = footerRowIndex(texts[run.status.last]!, rows, 1);
-    if (k >= 0) named.unshift({ row: run.status.last, name: rows[k]!.name });
+  const walked = walkBelow(texts, bottom, rest, { ...below, footerMaxRows: 0 }).status;
+  const status = walked === null && rest > bottom + 1 ? gapStatus(texts, bottom, rest, below.maxRows, gap) : walked;
+  if (status === null && rest > bottom + 1) return { status: null, footer: null, named: [] };
+  if (status !== null) {
+    const k = footerRowIndex(texts[status.last]!, rows, 1);
+    if (k >= 0) named.unshift({ row: status.last, name: rows[k]!.name });
   }
-  return { status: run.status, footer: { first, last: end - 1 }, named };
+  return { status, footer: { first, last: end - 1 }, named };
+}
+
+/**
+ * The statusline run over a named footer run that does not reach the bottom edge: at most `gap.rows`
+ * blank rows straight under the edge, then one run of rows up to `rest` (exclusive), each matching
+ * `gap.statusRow`, at most `maxRows` of them. Null with no gap in the profile, no blank row under
+ * the edge, too many, a blank row inside the run, or a row the pattern does not match (a popup, a
+ * dialog, a person's statusline text).
+ *
+ * Claude Code 2.1.333 (lab, 2026-12-01): a statusline command that prints an empty line, and one that
+ * has not printed yet, both leave one blank row under the bottom edge, and the mode row stands under
+ * it, over the agents panel. Issue 885.
+ */
+function gapStatus(texts: readonly string[], bottom: number, rest: number, maxRows: number, gap: CompiledEdgeGap | null): RowSpan | null {
+  if (gap === null) return null;
+  let first = bottom + 1;
+  while (first < rest && isBlank(texts[first]!)) first++;
+  const blank = first - bottom - 1;
+  if (blank < 1 || blank > gap.rows || first >= rest || rest - first > maxRows) return null;
+  for (let i = first; i < rest; i++) if (isBlank(texts[i]!) || !gap.statusRow.test(texts[i]!.trimEnd())) return null;
+  return { first, last: rest - 1 };
 }
 
 /**
@@ -831,7 +878,7 @@ export function frameAt(rows: readonly FrameRow[], bottom: number, idle: IdlePro
 
   let end = texts.length;
   while (end > bottom + 1 && isBlank(texts[end - 1]!)) end--;
-  const { status, footer, named } = walkBelowNamed(texts, bottom, end, idle, c.footerRows);
+  const { status, footer, named } = walkBelowNamed(texts, bottom, end, idle, c.footerRows, c.edgeGap);
   const above = bandAbove(texts, top, idle);
 
   return {
@@ -866,7 +913,7 @@ function scrolledFrameAt(rows: readonly FrameRow[], texts: readonly string[], to
   }
   let end = texts.length;
   while (end > bottom + 1 && isBlank(texts[end - 1]!)) end--;
-  const { status, footer, named } = walkBelowNamed(texts, bottom, end, idle, c.footerRows);
+  const { status, footer, named } = walkBelowNamed(texts, bottom, end, idle, c.footerRows, c.edgeGap);
   return {
     top,
     bottom,
@@ -896,6 +943,26 @@ export function pastPrompt(frame: Frame): boolean {
 export function wholeDraft(frame: Frame): string | null {
   if (frame.scrolled === true) return null;
   return frame.placeholder ? "" : frame.interior.text;
+}
+
+/**
+ * The harness's own prompt suggestion in an empty box (Claude Code's grey `cat hello.txt to verify`), or
+ * null. Only a profile that says its empty box may show one (`idle.placeholders.anyText`) has any, and only
+ * a frame read as a placeholder by the faint attribute or the placeholder colours can show it: on a read
+ * with no styling (herdr-core) the placeholder is told only by the profile's fixed hints, so nothing
+ * here can say. A fixed hint (`texts`, `prefixes`, `patterns`: `Try "fix lint errors"`, `Press up to
+ * edit queued messages`) is the harness talking about itself, not a suggestion, and is never one, on a
+ * styled read as well. A box at its scroll height shows a tail, never a suggestion. The words are the
+ * harness's text, so a caller cleans them before a person sees them.
+ */
+export function ghostSuggestion(frame: Frame | null, idle: IdleProfile): string | null {
+  if (frame === null || !frame.placeholder || frame.scrolled === true) return null;
+  if (idle.placeholders.anyText !== true) return null;
+  const text = frame.interior.text;
+  if (text.trim().length === 0) return null;
+  // The same fixed-hint test the placeholder read uses, with the patterns on for every read.
+  if (isPlaceholderText(text, idle, compile(idle).placeholderPatterns)) return null;
+  return text;
 }
 
 /**
@@ -1035,7 +1102,7 @@ function interiorFrameAt(rows: readonly FrameRow[], bottom: number, idle: IdlePr
   let end = texts.length;
   while (end > bottom + 1 && isBlank(texts[end - 1]!)) end--;
   // An open box has no edge to walk a statusline from: rows under it (a widget) stay in the cues' sight.
-  const { status, footer, named } = open ? { status: null, footer: null, named: [] } : walkBelowNamed(texts, bottom, end, idle, c.footerRows);
+  const { status, footer, named } = open ? { status: null, footer: null, named: [] } : walkBelowNamed(texts, bottom, end, idle, c.footerRows, c.edgeGap);
   const above = bandAbove(texts, top, idle);
 
   const frame: Frame = {
@@ -1070,6 +1137,28 @@ export function dialogRowShown(rows: readonly FrameRow[], idle: IdleProfile): bo
     const text = rowText(row).trim();
     return text.length > 0 && patterns.some((pattern) => pattern.test(text));
   });
+}
+
+const compiledOtherScreens = new WeakMap<IdleProfile, readonly RegExp[]>();
+
+/**
+ * Whether a row under the box matches one of the profile's `idle.volatile.below.otherScreens`: the box
+ * belongs to another screen of the harness, or the keys act on something else (Claude Code's agent view
+ * and its agents panel with an agent picked, issue 879). False for a profile with none.
+ */
+export function otherScreenUnder(rows: readonly FrameRow[], frame: Frame, idle: IdleProfile): boolean {
+  const screens = idle.volatile.below.otherScreens;
+  if (screens === undefined || screens.length === 0) return false;
+  let patterns = compiledOtherScreens.get(idle);
+  if (patterns === undefined) {
+    patterns = screens.map((screen) => new RegExp(screen.pattern, "u"));
+    compiledOtherScreens.set(idle, patterns);
+  }
+  for (let i = frame.bottom + 1; i < rows.length; i++) {
+    const text = rowText(rows[i]!).trimEnd();
+    if (text.length > 0 && patterns.some((pattern) => pattern.test(text))) return true;
+  }
+  return false;
 }
 
 const compiledOverlays = new WeakMap<IdleProfile, readonly RegExp[]>();
@@ -1237,9 +1326,49 @@ function findLayout(rows: readonly FrameRow[], idle: IdleProfile): Frame | null 
   // or up to `maxWidgetRows` above it when those rows are one unbroken run of a widget ({@link openFrame}).
   if (c.bottom.open) return openFrame(rows, end, idle) ?? listedLayout(rows, end, idle);
   for (let b = end - 1; b >= 0 && end - 1 - b <= idle.frame.maxTailRows; b--) {
-    if (anchored(rowText(rows[b]!), c.bottom) !== null) return frameAt(rows, b, idle);
+    if (anchored(rowText(rows[b]!), c.bottom) !== null) return frameAt(rows, b, idle) ?? wrappedEdgeFrame(rows, b, idle);
   }
   return listedLayout(rows, end, idle);
+}
+
+/**
+ * The frame over a bottom edge that wrapped (`idle.frame.bottomWraps`, #838), when the frame at the lowest
+ * edge-shaped row `lowest` did not close. On a narrow pane Codex wraps its status row, and the row it wraps
+ * onto has the edge's shape too, so the walk up from it meets the real edge where the prompt row should be.
+ * One row up at a time, at most `bottomWraps` rows: the row there must have the edge's shape and be full
+ * where the row under it goes on ({@link wrapsOnto}), and the frame must close at it with every check of
+ * {@link frameAt}. The rows under that edge then walk as status rows, and the wrapped ones are named in
+ * {@link Frame.bottomWrap}, where the modal cues still read them. Any other reason the lowest frame
+ * failed finds no box, as before, and so does a run of edge-shaped rows taller than the bound.
+ */
+function wrappedEdgeFrame(rows: readonly FrameRow[], lowest: number, idle: IdleProfile): Frame | null {
+  const wraps = idle.frame.bottomWraps ?? 0;
+  if (wraps === 0 || idle.frame.walk === "interior") return null;
+  const c = compile(idle);
+  const texts = rows.map(rowText);
+  const width = Math.max(...texts.map(displayWidth));
+  for (let k = 1; k <= wraps; k++) {
+    const edge = lowest - k;
+    if (edge < 0 || anchored(texts[edge]!, c.bottom) === null || !wrapsOnto(texts[edge]!, texts[edge + 1]!, width)) return null;
+    const frame = frameAt(rows, edge, idle);
+    if (frame !== null) return { ...frame, bottomWrap: { first: edge + 1, last: lowest } };
+  }
+  return null;
+}
+
+/**
+ * Whether row `lower` can be the soft wrap of row `upper` on a screen `width` cells wide (its widest row,
+ * the most a read tells): the first word of `lower` would not have fit after `upper`'s last cell, with
+ * its space, or straight on after a hyphen the wrap broke at. A harness wraps greedily, so a row that
+ * had room for that word was not wrapped onto the next one. One cell of slack, for a glyph the harness
+ * measures one cell differently from {@link displayWidth}. An unpadded read whose widest row is `upper`
+ * passes whatever follows: there the edge's shape, the frame's own checks and the modal cues on the
+ * wrapped rows ({@link Frame.bottomWrap}) are what hold.
+ */
+function wrapsOnto(upper: string, lower: string, width: number): boolean {
+  const head = upper.trimEnd();
+  const need = (head.endsWith("-") ? 0 : 1) + displayWidth(firstToken(lower.trim()));
+  return width - displayWidth(head) <= need;
 }
 
 /** How far up from the screen's end a box past its own command list is looked for: a list and its footer are never taller. */

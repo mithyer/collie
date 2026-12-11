@@ -1,7 +1,7 @@
 // Thin REST client for the bridge. Everything is same-origin, so credentials/headers are
 // minimal. Each call throws on a non-2xx so callers (route loaders / action handlers) surface errors.
 
-import { apiErrorFieldsOf, parseApiErrorFields, type ApiErrorCode, type ApiErrorDetail, type ApiErrorFields } from "./api-error-codes";
+import { apiErrorFieldsOf, isApiErrorCode, parseApiErrorFields, type ApiErrorCode, type ApiErrorDetail, type ApiErrorFields } from "./api-error-codes";
 import { trackBusy } from "./busy";
 import { isReadableWords } from "./readable-words";
 import {
@@ -25,6 +25,7 @@ import type { PushPictureReport } from "./project-picture-push";
 import { REQUEST_ID, type HeldCancelAnswer, type SendReceiptRow, type SendRequestBody } from "./surface/send";
 import type { AnswerBody } from "./surface/ask";
 import { boundedDraft, CLEAR_OUTCOMES, CLEAR_REASONS, type ClearBody, type ClearReceipt } from "./surface/clear";
+import { DEQUEUE_OUTCOMES, DEQUEUE_REASONS, type DequeueBody, type DequeueReceipt } from "./surface/dequeue";
 import { STOP_OUTCOMES, STOP_REASONS, type StopBody, type StopReceipt } from "./surface/stop";
 import { readAskTapReply, type AskTapReply } from "./ask-reply";
 import { authHeader, clearNotPaired, EXPIRED_BODY, markExpired, markNotPaired, NOT_PAIRED_BODY } from "./pairing";
@@ -46,13 +47,19 @@ import { noteServerDate } from "./server-clock";
 import { mounted } from "./base-path";
 import { WALKY_LIST_LIMIT, type WalkyReceipt, type WalkyRefusals, type WalkyRow, type WalkySendBody, type WalkySkipped, type WalkyTakeBack, type WalkyTarget, type WalkyWho } from "./walky";
 import { CHAT_UNCHANGED, type ChatAnswer } from "./chat-window";
+import { readAnswersRefusal, readAnswersResult } from "./hill/answers-reader";
 import { readHillCrewStateView, readHillList, readHillReceipt } from "./hill/reader";
-import type { HillAnswerRequest, HillCrewState, HillCrewStateView, HillList, HillReceipt } from "./hill/wire";
+import type { HillAnswerRequest, HillAnswersRefusal, HillAnswersRequest, HillAnswersResult, HillCrewState, HillCrewStateView, HillList, HillReceipt } from "./hill/wire";
 import { readTrickViewsAnswer, readTrickViewSession, TRICK_VIEWS_ROUTE, TRICK_VIEWS_SWITCH_ROUTE, type TrickViewSession, type TrickViewsAnswer, type TrickViewSwitchBody } from "./agent-view/wire";
 import { decidedOf, parseAsk, type AnswerResult, type AskAnswer } from "./ask";
 import type { ColumnRange } from "./column-range";
 import type {
   ActionResponse,
+  SeenResult,
+  OrderLevel,
+  OrderResult,
+  ParentResult,
+  RelationRefusalCode,
   AddedLauncherResponse,
   BridgeConfig,
   ChatAfter,
@@ -67,6 +74,7 @@ import type {
   NotificationsClearResponse,
   CacheWatchState,
   FolderBrowseResponse,
+  FolderCompleteResponse,
   FoldersResponse,
   LaunchersResponse,
   LaunchCheckResponse,
@@ -1366,6 +1374,41 @@ export function sendKeys(
   );
 }
 
+// ── A pane's copy (pane signals, ADR 0206) ───────────────────────────────────────────────────────
+
+/** What a tap on Copy came to: the text, or `gone` (the copy expired, was replaced, or the route is missing). */
+export type PaneClipboardText =
+  | {
+      readonly kind: "text";
+      readonly text: string;
+      /** How many lines `text` has: 1 when it has no line break. */
+      readonly lines: number;
+      /** The bridge hid a value that looks like a secret. False from a bridge that does not say. */
+      readonly masked: boolean;
+    }
+  | { readonly kind: "gone" };
+
+/**
+ * The text of the copy a pane's `clipboard` mark names, fetched on the person's tap and never before
+ * (`POST /api/pane/:id/clipboard`, a paired device that may write to the pane). The bridge masks it as it
+ * masks the pane's screen. A 404 is `gone`: an old id, a copy past its 10 minutes, a pane that went, or an
+ * older bridge without the route. The answer is `{ text, lines, masked? }`; an older bridge sends only `text`. Put the
+ * text on the clipboard (or show it in the one sheet that asks first) and keep no copy of it.
+ */
+export async function readPaneClipboard(paneId: string, id: string, scope?: Scope): Promise<PaneClipboardText> {
+  const body = await req<JsonObject>(
+    withScope(`/api/pane/${encodeURIComponent(paneId)}/clipboard`, scope),
+    { method: "POST", body: JSON.stringify({ id }) },
+    (status) => (status === 404 ? { gone: true } : null),
+  );
+  const text = asJsonString(body.text);
+  if (text === undefined) return { kind: "gone" };
+  // An older bridge sends only `text`: count the lines here, and read `masked` as absent.
+  const given = asJsonNumber(body.lines);
+  const lines = given !== undefined && Number.isInteger(given) && given >= 1 ? given : text.split("\n").length;
+  return { kind: "text", text, lines, masked: body.masked === true };
+}
+
 // ── A pane with no screen: answer an ask, send, stop (ADR 0100, ADR 0101) ─────────────────────────
 //
 // Three writes that name WHAT THE PHONE SAW and carry a request id minted for the tap. None of them
@@ -1597,6 +1640,68 @@ async function postClear(paneId: string, requestId: string, scope: Scope | undef
   return receipt;
 }
 
+/**
+ * What a take-back's 400, 404 or 405 means, as {@link clearMissed} reads a Clear's: the bridge's own
+ * `pane_gone` receipt, a refusal in the bridge's error shape thrown as that refusal, or a build with no
+ * take-back route (`unsupported_build`). Nothing was pressed either way.
+ */
+function dequeueMissed(body: JsonObject, status: 400 | 404 | 405, requestId: string): DequeueReceipt {
+  if (body.outcome === "refused" && body.reason === "pane_gone") return { requestId, outcome: "refused", reason: "pane_gone" };
+  const fields = asJsonString(body.code) === undefined ? undefined : apiErrorFieldsOf(body);
+  if (fields !== undefined) throw new ApiError(fields.error ?? "The take-back route refused it.", status, fields);
+  return { requestId, outcome: "refused", reason: "unsupported_build" };
+}
+
+/** The receipt a take-back answered, or null for a body that is none. A 404, 400 or 405 never pressed a key. */
+function dequeueReceiptOf(body: JsonObject | undefined, requestId: string): DequeueReceipt | null {
+  if (body === undefined) return null;
+  if (body[HTTP_STATUS] === 404) return dequeueMissed(body, 404, requestId);
+  if (body[HTTP_STATUS] === 400) return dequeueMissed(body, 400, requestId);
+  if (body[HTTP_STATUS] === 405) return dequeueMissed(body, 405, requestId);
+  // The id was used on another pane: nothing ran for this one, and asking again would not change that.
+  if (body[HTTP_STATUS] === 409) throw new ApiError("The take-back's request id was used for another pane.", 409);
+  // The lead could not hear the member's answer in time (`write_outcome_unknown`): the key may have gone in, and a
+  // `taken` answer would carry the only copy of the words. It is no answer: the caller asks again with the same id.
+  if (body[HTTP_STATUS] === 504) throw new ApiError("The machine that owns the pane did not answer in time.", 504);
+  const outcome = DEQUEUE_OUTCOMES.find((word) => word === body.outcome);
+  if (outcome === undefined) return null;
+  const id = asJsonString(body.requestId) ?? requestId;
+  if (outcome === "taken") {
+    const texts = Array.isArray(body.texts) ? body.texts.flatMap((item) => asJsonString(item) ?? []) : [];
+    // A `taken` with no text is no answer this phone can act on: the agent's box was emptied, so it must not read as done.
+    if (texts.length === 0) return null;
+    return body.leftover === true ? { requestId: id, outcome, texts, leftover: true } : { requestId: id, outcome, texts };
+  }
+  if (outcome === "too_late" && body.leftover === true) return { requestId: id, outcome, leftover: true };
+  if (outcome !== "refused") return { requestId: id, outcome };
+  const reason = DEQUEUE_REASONS.find((word) => word === body.reason);
+  return reason === undefined ? null : { requestId: id, outcome, reason };
+}
+
+/**
+ * POST /api/pane/:id/dequeue: take the agent's waiting queue back into the phone's composer (ADR 0122, the
+ * 2026-11-22 addendum). The request id alone: the bridge reads the screen and the journal, presses the
+ * harness's dequeue key once as this person's tap, proves it from the journal and answers a
+ * {@link DequeueReceipt}. The same request id answers the same receipt and presses once, so a caller whose
+ * answer was lost asks again with the same id (lib/dequeue-pending.ts does, with `replay`). Throws on no answer,
+ * including a 504 from a member the lead could not hear.
+ */
+export async function dequeuePane(paneId: string, requestId: string, scope?: Scope, replay = false): Promise<DequeueReceipt> {
+  // The operator is watching from the tap on, as every write to a pane assumes (poll-intent).
+  stampSend(paneId);
+  // `replay`: the phone asking by itself for a lost answer (lib/dequeue-pending.ts); the bridge then starts nothing new.
+  const body: DequeueBody = replay ? { requestId, replay: true } : { requestId };
+  const got = await req<JsonObject>(
+    withScope(`/api/pane/${encodeURIComponent(paneId)}/dequeue`, scope),
+    { method: "POST", body: JSON.stringify(body) },
+    sendRecover(clearRecover),
+  );
+  const receipt = dequeueReceiptOf(got, requestId);
+  if (receipt === null) throw new ApiError("The take-back route sent a body this phone cannot read.", 502);
+  stampSend(paneId);
+  return receipt;
+}
+
 /** The longest first line a plain refusal shows: a sentence, never a page. */
 const PLAIN_LINE_MAX = 160;
 
@@ -1711,14 +1816,19 @@ export async function getSendReceipts(paneId: string, scope?: Scope): Promise<Se
 }
 
 /**
- * GET /api/report/context (ADR 0123): this machine's setup for a problem report, and with `screen` the
- * pane's last rows, masked by the bridge. A paired device's read; it changes nothing. This machine's
+ * GET /api/report/context (ADR 0123): this machine's setup for a problem report, with `screen` the
+ * pane's last rows, masked by the bridge, and with `silhouette` the screen's shape, blanked by the bridge. A paired device's read; it changes nothing. This machine's
  * own panes only: the bridge refuses a crew member's pane, so the sheet does not ask for one.
  */
-export async function getReportContext(paneId: string | null, screen: boolean, scope?: Scope): Promise<ReportContext> {
+export async function getReportContext(paneId: string | null, screen: boolean, scope?: Scope, silhouette?: { readonly requestIds: readonly string[] }): Promise<ReportContext> {
   const params = new URLSearchParams();
   if (paneId !== null) params.set("pane", paneId);
   if (screen) params.set("screen", "1");
+  // The screen's shape (amendment 2026-11-25): blanked in the bridge; the request ids pick the screen Collie judged.
+  if (silhouette !== undefined) {
+    params.set("shape", "1");
+    for (const id of silhouette.requestIds.slice(0, 10)) params.append("request", id);
+  }
   const query = params.toString();
   const got = await req<JsonObject>(withScope(`/api/report/context${query === "" ? "" : `?${query}`}`, scope));
   const context = readReportContext(got);
@@ -1838,6 +1948,31 @@ export async function postHillAnswer(body: HillAnswerRequest): Promise<HillRecei
     return null;
   });
   return readHillReceipt(got) ?? { rid: body.rid, code: "unknown", reason: null, state: null, delivery: null, trick: null, at: Date.now() };
+}
+
+/** What one Send came to: the bridge's result, or its refusal (a 4xx with a body of its own shape, or none this phone reads). */
+export type HillAnswersOutcome = { ok: true; result: HillAnswersResult } | { ok: false; status: number; refusal: HillAnswersRefusal | null };
+
+/**
+ * POST /api/hill/answers (Asks): the answers marked for ONE session's open asks, sent as one message. The caller
+ * mints `rid` once per attempt and sends the same one on a retry : a repeat answers with
+ * the stored result and runs nothing. A 200 is `ok`. A 400, 403 or 409 is a refusal, and nothing closed and
+ * nothing was typed: the body is read for its code, null when it is not one. A 503 and a lost request THROW, the
+ * retry case. A 200 whose body this phone cannot read also throws: the Send may have gone, and the retry with the
+ * same `rid` finds out without sending twice.
+ */
+export async function sendHillAnswers(body: HillAnswersRequest): Promise<HillAnswersOutcome> {
+  const got = await req<JsonValue>("/api/hill/answers", { method: "POST", body: JSON.stringify(body) }, (status, detail) =>
+    status === 400 || status === 401 || status === 403 || status === 409 ? { refused: status, detail } : null,
+  );
+  const refused = asJsonObject(got);
+  const status = asJsonNumber(refused?.refused);
+  if (refused !== undefined && status !== undefined) {
+    return { ok: false, status, refusal: readAnswersRefusal(parseJson(asJsonString(refused.detail) ?? "")) };
+  }
+  const result = readAnswersResult(got);
+  if (result === null) throw new ApiError("The answers route sent a body this phone cannot read.", 502);
+  return { ok: true, result };
 }
 
 /**
@@ -2088,6 +2223,102 @@ export function focusPane(paneId: string, scope?: Scope): Promise<ActionResponse
   return req<ActionResponse>(withScope(`/api/pane/${encodeURIComponent(paneId)}/focus`, scope), {
     method: "POST",
   });
+}
+
+/**
+ * The seen route's refusals (ADR 0201): a real status (400, 404, 409) and the body `{ ok: false, code, error }`.
+ * A body that is not that shape is not recovered here: a 404 with no code is an older bridge with no route,
+ * and it throws like any other missing route.
+ */
+const recoverSeenRefusal: Recover<SeenResult> = (status, detail) => {
+  if (status !== 400 && status !== 404 && status !== 409) return null;
+  const fields = parseApiErrorFields(detail);
+  if (fields === undefined || !isApiErrorCode(fields.code)) return status === 409 ? { ok: false, error: detail.trim() } : null;
+  const response: SeenResult = { ok: false, error: fields.error ?? "", code: fields.code };
+  if (fields.detail !== undefined) response.detail = fields.detail;
+  return response;
+};
+
+/**
+ * Set or clear a pane's shared seen mark (`true` = seen, `false` = unseen). Sets a value: a repeat is harmless. A
+ * `requestId` is optional on this route and only echoed; the unseen mark's tap sends one per tap.
+ */
+export async function setPaneSeen(paneId: string, seen: boolean, scope?: Scope, requestId?: string): Promise<SeenResult> {
+  const res = await req<SeenResult>(
+    withScope(`/api/pane/${encodeURIComponent(paneId)}/seen`, scope),
+    {
+      method: "POST",
+      body: JSON.stringify(requestId === undefined ? { seen } : { seen, requestId }),
+    },
+    recoverSeenRefusal,
+  );
+  if (seen && res.ok) void closePaneNotifications(paneId, scope);
+  return res;
+}
+
+// The order route's refusals are real statuses with a coded body (ADR 0202): 400, 404, 409 and 502.
+const recoverOrderRefusal: Recover<OrderResult> = (status, detail) => {
+  if (status !== 400 && status !== 404 && status !== 409 && status !== 502) return null;
+  const fields = parseApiErrorFields(detail);
+  if (fields === undefined || !isApiErrorCode(fields.code)) return null;
+  const response: OrderResult = { ok: false, error: fields.error ?? "", code: fields.code };
+  if (fields.detail !== undefined) response.detail = fields.detail;
+  return response;
+};
+
+/**
+ * Move one row in front of another (`before`), or to the end (`null`), with `POST /api/order` (ADR 0202). One fresh
+ * request id per move: the bridge answers a retry of the same id with the first receipt and moves nothing again.
+ */
+export function moveRow(
+  move: { level: OrderLevel; id: string; before: string | null },
+  scope?: Scope,
+): Promise<OrderResult> {
+  return req<OrderResult>(
+    withScope("/api/order", scope),
+    { method: "POST", body: JSON.stringify({ requestId: mintRequestId(), ...move }) },
+    recoverOrderRefusal,
+  );
+}
+
+// The parent route's refusals are real statuses with a coded body (ADR 0205): the `relation.*` family. The family is not in
+// the app's error catalogue yet, so the refusal is kept as a value and `describeApiError` shows the bridge's own sentence.
+const RELATION_REFUSALS: ReadonlySet<string> = new Set<RelationRefusalCode>([
+  "relation.bad_body",
+  "relation.unknown_row",
+  "relation.unknown_parent",
+  "relation.self",
+  "relation.cycle",
+  "relation.recorded",
+  "relation.other_space",
+  "relation.id_reused",
+  "relation.unavailable",
+  "relation.member_too_old",
+]);
+
+function isRelationRefusalCode(code: string): code is RelationRefusalCode {
+  return RELATION_REFUSALS.has(code);
+}
+
+const recoverParentRefusal: Recover<ParentResult> = (status, detail) => {
+  if (status !== 400 && status !== 404 && status !== 409) return null;
+  const fields = parseApiErrorFields(detail);
+  const code = fields?.code;
+  if (fields === undefined || code === undefined || !isRelationRefusalCode(code)) return null;
+  return { ok: false, code, error: fields.error ?? "" };
+};
+
+/**
+ * Put a pane under another one of the same space, or out of its parent (`parent: null`), with
+ * `POST /api/pane/:id/parent` (ADR 0205). One fresh request id per call: the bridge answers a retry of the same id with
+ * the first receipt and changes nothing again. The answer is the receipt; the next snapshot holds the tree.
+ */
+export function setPaneParent(paneId: string, parent: string | null, scope?: Scope): Promise<ParentResult> {
+  return req<ParentResult>(
+    withScope(`/api/pane/${encodeURIComponent(paneId)}/parent`, scope),
+    { method: "POST", body: JSON.stringify({ requestId: mintRequestId(), parent }) },
+    recoverParentRefusal,
+  );
 }
 
 /** Set (or clear) a pane's label. An empty/blank `label` clears it (the bridge sends `null` on). */
@@ -2566,6 +2797,18 @@ export function fetchFolders(scope?: Scope): Promise<FoldersResponse> {
 export function fetchFolderBrowse(text: string, scope?: Scope, signal?: AbortSignal): Promise<FilesAnswer<FolderBrowseResponse>> {
   const q = text === "" ? "" : `?${new URLSearchParams({ path: text }).toString()}`;
   return filesRead<FolderBrowseResponse>(`/api/folders/browse${q}`, scope, signal);
+}
+
+/**
+ * GET /api/folders/complete — the New page's Folder field completion while a person types, on THIS
+ * scope's host: the sub-folder names of the folder before the text's last `/` that match the text after
+ * it (bridge/folder-browse.ts `completeFolders`). Names only. Read on the browser's gate, so it answers
+ * as a Files read does: a body (an empty one for every refusal past the gate), `stale` for a machine
+ * that predates the route, and the two 403s for a device the gate refuses. The field shows a list for a
+ * body with names and nothing for anything else.
+ */
+export function fetchFolderComplete(text: string, scope?: Scope, signal?: AbortSignal): Promise<FilesAnswer<FolderCompleteResponse>> {
+  return filesRead<FolderCompleteResponse>(`/api/folders/complete?${new URLSearchParams({ path: text }).toString()}`, scope, signal);
 }
 
 /** POST /api/folders/star body — a named contract so `starFolder` infers against it. */
@@ -3359,27 +3602,18 @@ function registryStatusOf(value: JsonValue): ThemeRegistryStatus {
 
 // ── THE HOST'S SPEECH PROVIDER (ADR 0097) ─────────────────────────────────────────────────────
 
-/**
- * A Codex switch runs the honest-first identity probe on the host, which may take as long as one
- * transcription (two minutes at most, bridge/stt/codex.ts) plus the sign-in check. The others are quick.
- */
-const STT_HOST_SWITCH_TIMEOUT_MS = 150_000;
-
-/** Which provider the host runs, who set it, and which of the three choices Settings may make. A read. */
+/** Which provider the host runs, who set it, and which of the two choices Settings may make. A read. */
 export function fetchSttHost(signal?: AbortSignal): Promise<SttHostStatus> {
   return req<SttHostStatus>("/api/stt/host", { signal });
 }
 
 /**
- * Switch the host's speech provider (write-gated): Whistle, Codex or Off, and nothing else. Codex needs
- * `consent`, the id of the consent text this app showed and the person accepted (lib/stt-consent.ts).
- * A refusal carries a `stt.*` code, which {@link describeThrownError} says in the operator's language.
+ * Switch the host's speech provider (write-gated): Whistle or Off, and nothing else. A refusal carries a `stt.*` code, which {@link describeThrownError} says in the operator's language.
  */
-export function setSttHost(provider: SttHostChoice, consent?: string): Promise<SttHostStatus> {
+export function setSttHost(provider: SttHostChoice): Promise<SttHostStatus> {
   return req<SttHostStatus>("/api/stt/host", {
     method: "PUT",
-    body: JSON.stringify(consent === undefined ? { provider } : { provider, consent }),
-    timeoutMs: provider === "codex" ? STT_HOST_SWITCH_TIMEOUT_MS : undefined,
+    body: JSON.stringify({ provider }),
   });
 }
 

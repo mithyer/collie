@@ -36,12 +36,15 @@ import {
   createUnknownCounter,
   type KnownTypes,
   QUEUE_MAX,
+  QUEUE_MOVES_KEPT,
   NO_CHANGE,
   noteBlockTypes,
   parseWith,
   reduction,
   rememberPending,
   type PendingTool,
+  type QueueMark,
+  type QueueMove,
   type Reduction,
   type RowReducer,
 } from "./reduce.ts";
@@ -275,6 +278,17 @@ function localCommandContent(row: RawRow): string | null {
   return isEnvelope("command-name", text) || isEnvelope("local-command-stdout", text) ? row.content : null;
 }
 
+/**
+ * The text of a recap row, `system` / `away_summary`: what Claude Code prints as `※ recap: …` when the person comes
+ * back to a session that sat idle (2.1.34x). Its own tail, "(turn off recaps in /config)", is a hint for the
+ * terminal and is cut. Null for any other row, and for an empty one.
+ */
+function awaySummary(row: RawRow): string | null {
+  if (row.subtype !== "away_summary" || typeof row.content !== "string") return null;
+  const text = stripAnsi(row.content).replace(/\s*\(turn off recaps in \/config\)\s*$/, "").trim();
+  return text === "" ? null : text;
+}
+
 /** Flatten a `tool_result.content`, which is either a plain string or a list of text blocks. */
 function toolResultText(content: JsonValue | undefined): string {
   if (typeof content === "string") return content;
@@ -462,10 +476,11 @@ function opensEnvelope(tag: string, text: string): boolean {
  * Counted over the 400 newest sessions on one host, 2026-10-01: of 5,738 `enqueue` rows,
  * `<task-notification>` is 4,906, `<cross-session-message …>` 513 and `<agent-message …>` about 16.
  * **286 are plain text** — the human's own. So 95 in 100 queued messages are Claude Code talking to
- * itself, and a queue drawn without this list is a screen of plumbing.
+ * itself, and a queue drawn without this list is a screen of plumbing. Code Mode's `<event …>`, a REPL
+ * result for the agent, joined the list on 2026-11-30: 193 of the 216 `enqueue` rows of one session.
  *
  * A DENY list rather than an allow list, deliberately. An allow list of "what a human types" has no
- * end. If Claude Code adds a seventh envelope, one plumbing line appears in the queue row, which is
+ * end. If Claude Code adds another envelope, one plumbing line appears in the queue row, which is
  * visible and fixable; an allow list would instead hide the operator's own message, which is not.
  */
 const QUEUE_ENVELOPES = [
@@ -476,6 +491,7 @@ const QUEUE_ENVELOPES = [
   "local-command-caveat",
   "local-command-stdout",
   "command-name",
+  "event",
 ] as const;
 
 /**
@@ -677,6 +693,12 @@ const MAX_QUEUED_CHARS = 200;
  * operator's own words held places, that dequeue would pop THEIR message off the list while Claude
  * Code still shows it waiting. Plumbing holds its place and is never drawn.
  *
+ * ONE DEQUEUE IS NOT THE FRONT. In Code Mode, Claude Code enqueues each REPL result as an `<event …>`
+ * and the Poll tool takes it the moment it is queued, wherever it stands, with the same contentless
+ * `dequeue` (measured 2026-11-30 on 2.1.332, 1,406 of them over 48 sessions). So a `dequeue` on the
+ * queue row right after an `<event>`'s `enqueue` takes that event, not the front: taking the front left the
+ * event drawn as the operator's words for good and cleared a message still waiting.
+ *
  * A PLACE THAT IS NEVER CLEARED IS THE WORST FAULT HERE, because it sits at the front and every later
  * `dequeue` pops it instead of the message that really left, so a delivered message reads "waiting"
  * for the rest of the session. So a place is cleared by whichever of these finds it first:
@@ -696,9 +718,10 @@ const MAX_QUEUED_CHARS = 200;
  *
  * WHAT THIS GETS WRONG, AND IN WHICH DIRECTION. A window that opened between an enqueue and its
  * dequeue pops the wrong front, and the plumbing fallback can take a different notice than the one
- * named, so the answer can be short. It can never be long: every item on it came off an `enqueue` row
- * this reducer actually read and has not been seen delivered. See `RowReducer.queued` for why short
- * is the side to be wrong on.
+ * named, so the answer can be short. It is long only by one row: if that `dequeue` after an
+ * `<event>` took the operator's words instead (never seen), they stay until their own `user` turn
+ * clears them (step 2). Otherwise every item on it came off an `enqueue` row this reducer actually
+ * read and has not been seen delivered. See `RowReducer.queued` for why short is the side to be wrong on.
  */
 interface QueueTracker {
   /** Fold one `queue-operation` row in. Anything unrecognised leaves the queue alone. */
@@ -709,6 +732,8 @@ interface QueueTracker {
   readonly queued: () => readonly string[];
   /** How many places came from an `enqueue` with no content: a message waits, its words are not in the log. */
   readonly unnamed: () => number;
+  /** The queue for a take-back: the person's words whole, and the numbered moves (RowReducer.queueMark). */
+  readonly mark: () => QueueMark;
 }
 
 /** One place in the queue: a {@link QueueEntry} and the raw key an exact `remove` names it by. */
@@ -717,6 +742,31 @@ interface QueueSlot extends QueueEntry {
   readonly raw: string;
   /** The `enqueue` carried no content: a place with no words (a message queued during a compaction). */
   readonly blind: boolean;
+  /** The person's words whole, for a take-back ({@link wholeQueued}); null for plumbing and for words it cannot give whole. */
+  readonly whole: string | null;
+}
+
+/**
+ * The longest text a take-back gives back. The box is emptied with the profile's clear key, at most
+ * twelve batches of 256 keys (bridge/surface/clear.ts), so a longer text could not be cleared whole.
+ */
+const TAKE_MAX_CHARS = 3000;
+
+/** A picture's marker, as Claude Code writes it into a queued message (`liftedSpelling`'s grammar). */
+const IMAGE_MARKER = /\[Image #\d+\]/u;
+
+/**
+ * A queued message's words whole, as the person would edit them, or null when the log cannot give them
+ * whole: plumbing, a place with no words, a recorded paste (the box holds a marker for it, not its text),
+ * a picture (its marker is no text the composer could send back), or a text past {@link TAKE_MAX_CHARS}.
+ */
+function wholeQueued(content: JsonValue | undefined): string | null {
+  if (typeof content !== "string") return null;
+  if (readQueueEntry(content).kind !== null) return null;
+  const text = stripAnsi(content).trim();
+  if (text === "" || text.length > TAKE_MAX_CHARS) return null;
+  if (text.includes(PASTE_OPEN) || IMAGE_MARKER.test(text)) return null;
+  return text;
 }
 
 /**
@@ -741,11 +791,26 @@ function slotKey(content: string): string {
   return `${content.length}:${content.slice(0, QUEUE_ID_CHARS)}`;
 }
 
+/** A queue move that took or added `slot`: the person's words moved when the slot was theirs (a place with no words is theirs too). */
+function slotMove(slot: QueueSlot | undefined): QueueMove["kind"] {
+  return slot === undefined || slot.kind !== null ? "plumbing" : "words";
+}
+
 function createQueueTracker(): QueueTracker {
   let queue: QueueSlot[] = [];
   // Messages that left through a queue row, with the operation count they left at (step 2 above).
   let departed: { id: string; at: number }[] = [];
   let clock = 0;
+  // The moves a take-back ties its proof to (RowReducer.queueMark): numbered, the newest kept.
+  let moves = 0;
+  let recent: QueueMove[] = [];
+  // The place the queue row just before added, when that row was an `enqueue`; null after any other one.
+  let justQueued: QueueSlot | null = null;
+  const moved = (kind: QueueMove["kind"], words: string | null = null): void => {
+    moves += 1;
+    recent.push({ n: moves, kind, words });
+    if (recent.length > QUEUE_MOVES_KEPT) recent = recent.slice(-QUEUE_MOVES_KEPT);
+  };
 
   const depart = (slot: QueueSlot | undefined): void => {
     if (slot === undefined) return;
@@ -769,32 +834,57 @@ function createQueueTracker(): QueueTracker {
   return {
     apply(row) {
       clock += 1;
+      const fresh = justQueued;
+      justQueued = null;
       departed = departed.filter((note) => clock - note.at <= DEPARTED_TTL);
       const op = row.operation;
       const content = row.content;
       if (op === "enqueue") {
         const text = typeof content === "string" ? content : "";
-        queue.push({ ...readQueueEntry(text), raw: slotKey(text), blind: typeof content !== "string" });
+        const slot: QueueSlot = { ...readQueueEntry(text), raw: slotKey(text), blind: typeof content !== "string", whole: wholeQueued(content) };
+        queue.push(slot);
+        justQueued = slot;
+        moved(slotMove(slot));
         if (queue.length > QUEUE_SLOTS_MAX) queue.shift();
       } else if (op === "dequeue") {
-        depart(queue.shift());
+        // Code Mode's Poll takes the `<event>` the row before queued, wherever it stands (header above).
+        const at = fresh?.kind === "event" ? queue.lastIndexOf(fresh) : -1;
+        const slot = at !== -1 ? queue.splice(at, 1)[0] : queue.shift();
+        moved(slotMove(slot));
+        depart(slot);
       } else if (op === "remove") {
-        // A `remove` with no content (older Claude Code) names nothing; its delivery row settles it.
-        if (typeof content !== "string") return;
+        // A `remove` with no content (older Claude Code) names nothing; its delivery row settles it. Whose
+        // message left is not known, so a take-back reads it as the person's.
+        if (typeof content !== "string") {
+          moved("words");
+          return;
+        }
         const at = removeAt(content);
         if (at !== -1) {
-          depart(queue.splice(at, 1)[0]);
+          const slot = queue.splice(at, 1)[0];
+          moved(slotMove(slot));
+          depart(slot);
           return;
         }
         // The operator's words that match no place: when a place with no words waits, it is that one
         // (its enqueue named nothing to match), so it goes and never sits at the head for the next
         // `dequeue` to take instead of the message really at the front. Plumbing never takes it.
-        if (readQueueEntry(content).kind !== null) return;
+        if (readQueueEntry(content).kind !== null) {
+          moved("plumbing");
+          return;
+        }
+        moved("words");
         const blind = queue.findIndex((slot) => slot.blind);
         if (blind !== -1) depart(queue.splice(blind, 1)[0]);
       } else if (op === "popAll") {
+        // The row names what went back when it carries `content` (measured 2026-11-22: 14 of 22 rows did,
+        // each one the message that was waiting); the take-back compares it with the queue it read.
+        moved("back", typeof content === "string" ? stripAnsi(content).trim() : null);
         queue = [];
         departed = [];
+      } else {
+        // An operation this reducer does not know leaves the queue alone, and a take-back cannot tie its proof across it.
+        moved("words");
       }
     },
     delivered(content) {
@@ -808,10 +898,17 @@ function createQueueTracker(): QueueTracker {
         return;
       }
       const at = queue.findIndex((slot) => slot.id === id);
-      if (at !== -1) queue.splice(at, 1);
+      if (at === -1) return;
+      moved(slotMove(queue[at]));
+      queue.splice(at, 1);
     },
     queued: () => queue.flatMap((slot) => (slot.text === null ? [] : [slot.text])).slice(-QUEUE_MAX),
     unnamed: () => queue.filter((slot) => slot.blind).length,
+    mark: () => {
+      const mine = queue.filter((slot) => slot.kind === null);
+      const texts = mine.every((slot) => slot.whole !== null) ? mine.map((slot) => slot.whole!) : null;
+      return { moves, texts, recent: [...recent] };
+    },
   };
 }
 
@@ -991,6 +1088,18 @@ export function createClaudeReducer(opts: { includeSidechains?: boolean } = {}):
     // rows and 319 stdout rows across the local logs on 2026-10-08). Same envelope, other carrier, and
     // never both for one run (the two `/model` pairs found were separate runs minutes apart), so it is
     // read through the `user` path below and cannot show twice.
+    //
+    // A second `system` row is speech too: `away_summary`, the recap Claude Code writes to the person when they come
+    // back to an idle session. It is the agent's text, so it is an `assistant` turn, and its part is marked `recap`
+    // so Chat can set it apart from a reply.
+    const recap = type === "system" ? awaySummary(row) : null;
+    if (recap !== null) {
+      if (row.isSidechain === true && !opts.includeSidechains) return NO_CHANGE;
+      const at = typeof row.timestamp === "string" ? row.timestamp : "";
+      const id = typeof row.uuid === "string" ? row.uuid : "";
+      entries.push({ uuid: id, ts: at, role: "assistant", parts: [{ kind: "text", text: recap, recap: true }] });
+      return reduction(entries, changed);
+    }
     const systemCommand = type === "system" ? localCommandContent(row) : null;
     if (type !== "user" && type !== "assistant" && systemCommand === null && absorbed === null) return NO_CHANGE;
     if (row.isSidechain === true && !opts.includeSidechains) return NO_CHANGE;
@@ -1042,8 +1151,12 @@ export function createClaudeReducer(opts: { includeSidechains?: boolean } = {}):
             if (text.trim() !== "") parts.push({ kind: "text", ...clamp(text, MAX_TEXT_CHARS) });
           }
         } else if (b.type === "thinking" && typeof b.thinking === "string") {
-          if (b.thinking.trim() !== "")
-            parts.push({ kind: "thinking", ...clamp(stripAnsi(b.thinking), MAX_TEXT_CHARS) });
+          if (b.thinking.trim() !== "") {
+            const thinking = clamp(stripAnsi(b.thinking), MAX_TEXT_CHARS);
+            // A row with `thinkingDisplay: "updates"` holds a progress line Claude Code prints to the person
+            // as its own row (`● … · summary`), not reasoning (TranscriptPart § thinking).
+            parts.push(row.thinkingDisplay === "updates" ? { kind: "thinking", ...thinking, update: true } : { kind: "thinking", ...thinking });
+          }
         } else if (b.type === "image") {
           const image = imageBlock(b);
           if (image === null) continue;
@@ -1130,7 +1243,7 @@ export function createClaudeReducer(opts: { includeSidechains?: boolean } = {}):
     return reduction(entries, changed);
   }
 
-  return { push, unknowns: unknown.tally, queued: queue.queued, unnamedQueued: queue.unnamed };
+  return { push, unknowns: unknown.tally, queued: queue.queued, unnamedQueued: queue.unnamed, queueMark: queue.mark };
 }
 
 /**
@@ -1610,6 +1723,9 @@ export function claudeJournal(roots: RootSource): JournalAdapter {
     // 3.6b or zellij 0.44.2, which deliver it as a plain Enter (mux/keys.ts `EXTENDED_ONLY_CHORDS`);
     // the chat route drops this list there (server.ts `chatBodyForMux`).
     sendQueuedNow: ["ctrl+Enter"],
+    // "Press up to edit queued messages": Up with an empty box puts the whole queue back into it, and the
+    // log writes a `popAll` row (createQueueTracker). The take-back route presses it (bridge/surface/dequeue.ts).
+    dequeue: { keys: ["Up"], proof: "back" },
     // The `queue-operation` rows are the queue (createQueueTracker): the cards come from them (ADR 0122).
     recordsQueue: true,
     // A picture's path is written `[Image #N]` in the queue row and the prompt (the paste grammar's own rule).

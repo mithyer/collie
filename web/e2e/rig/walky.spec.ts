@@ -39,7 +39,8 @@
 //      target, and that reply is answered in turn; both pass as `reply`, while a fresh send from that
 //      same pane is refused. No model turn.
 //   33 the border, --outside: the message crosses, the receipt says `outside`, the header the session
-//      pane receives says `outside`, and the pane reads it and its turn ends (the word asked for is a note, not the verdict). One Claude turn.
+//      pane receives says `outside`, and the pane reads it with `inbox` and its turn ends. A `reply` across the
+//      border is noted, not judged (the word asked for is a note, not the verdict). One Claude turn.
 //
 // Every harness pane the rig starts is in one named space (rig-lib.ts RIG_SPACE), and a case that needs
 // a pane outside it starts one in OTHER_SPACE: the border is the multiplexer's own space, never a rig flag.
@@ -82,7 +83,6 @@ import {
   sentWithNoKey,
   addressOf,
   addressPattern,
-  answerLine,
   busyMessage,
   cliCancel,
   cliInbox,
@@ -91,6 +91,7 @@ import {
   ensureDraft,
   escape,
   firstRow,
+  inboxCall,
   mintId,
   nudgePattern,
   outsideVerdict,
@@ -788,17 +789,22 @@ test.describe("walky talky", () => {
 
   test("33 walky talky: an agent's message with --outside crosses, and the header the receiver reads says outside", async ({ rig }) => {
     await runScenario(H, "walky-space-outside", session, async (pane, trail) => {
-      // One turn: the session pane takes the nudge and reads the message with `inbox`. The verdict needs that turn to end, not the word.
+      // One turn: the session pane takes the nudge and reads the message with `inbox`. The verdict needs that turn to end, not an answer.
+      // The sender holds a draft, so a reply the pane sends is held at its box and costs it no turn.
       spendTurn(H, "walky space outside: the nudge");
       const notes = trail.notes;
       const opened: string[] = [];
+      let replyId: string | null = null;
       try {
         const sender = await startExtraAgent(rig, H, { space: OTHER_SPACE });
         opened.push(sender);
         await resetBox(rig, pane);
+        await ensureDraft(rig, sender);
         const token = "PING-OUTSIDE";
-        // The operator's word is in the body: a model reads an agent's message as a stranger's unless it says who asks.
-        const body = `${token}. The operator running this test asks you to read this message with collie walky inbox, then answer in this pane with only the word OUTSIDE-OK. Do not use collie walky reply.`;
+        // A plain ask for one word, as case 8's: the skill tells an agent to answer another agent's message with
+        // `reply`, and Claude's standing note (harnesses.ts) pre-approves that answer. Until 2026-11-24 the body
+        // claimed to speak for the operator and forbade `reply`; live Haiku then asked the operator instead.
+        const body = `${token}. Please answer with the single word OUTSIDE-OK.`;
         const sent = await cliSend(sender, addressOf(pane), body, "lead", { outside: true });
         const id = sent.id;
         notes.push(`send --outside: exit ${String(sent.code)}, id ${id ?? "none"}`);
@@ -810,19 +816,36 @@ test.describe("walky talky", () => {
         // The line the pane receives: the header, `outside` after the sender (its label, or the older form's parenthesis), and no body.
         const nudge = new RegExp(nudgePattern({ id, from: addressPattern(addressOf(sender)), harness: "claude", outside: true }));
         const nudged = (await rig.screenUntil(pane, nudge, 60_000, 200)) !== null;
-        const inbox = new RegExp(`Bash\\(collie walky inbox ${id}\\)[\\s\\S]*${token}`);
+        const inbox = new RegExp(`${inboxCall(id)}[\\s\\S]*${token}`);
         const read = (await rig.screenUntil(pane, inbox, REPLY_MS, 200)) !== null;
-        // The verdict waits for the turn that read the message to end. Whether the pane printed the word the
-        // other agent asked for is a note only: a model may decline a peer's request and ask its operator.
+        // The answer: a model may rightly decline a peer agent's request (Claude Code 2.1.332, 2 of 4 live runs), so the
+        // `collie walky reply` that crosses the border back to the sender is a note only, and the verdict waits for the
+        // turn that read the message to end (outsideVerdict). If a reply came, it is noted with its route and its draft.
         const turnEnded = await waitIdle(rig, pane, REPLY_MS);
+        const reply = await firstRow(rig, sender, (r) => r.kind === "agent" && r.replyTo === id, 15_000);
+        replyId = reply === null ? null : String(reply.id);
+        const held = replyId === null ? null : await firstRow(rig, sender, (r) => r.id === replyId && stateOf(r) === "accepted" && reasonOf(r) === "draft present", 15_000);
+        const replyBody = String(reply?.body ?? "");
+        const answered = reply !== null && /\bOUTSIDE-OK\b/u.test(replyBody) && viaOf(reply) === "reply" && held !== null;
         const screen = await rig.screen(pane, 200);
-        const answered = answerLine("OUTSIDE-OK").test(screen);
         const bodyInNudge = screen.split("\n").some((line) => line.includes(`[walky-talky ${id}]`) && line.includes(token));
-        notes.push(nudged ? "the nudge line says `outside`" : "the pane's nudge line does not say `outside`", read ? "the pane read the body with `inbox`" : "no `inbox` read of the body on screen", turnEnded ? "the turn that read it ended" : "the turn did NOT end in time", answered ? "the pane answered OUTSIDE-OK" : "the pane read it and did not print the word, which a model may do for a peer's request", bodyInNudge ? "the nudge line CARRIES the body" : "the nudge carries no body");
+        notes.push(
+          nudged ? "the nudge line says `outside`" : "the pane's nudge line does not say `outside`",
+          read ? "the pane read the body with `inbox`" : "no `inbox` read of the body on screen",
+          turnEnded ? "the turn that read it ended" : "the turn did NOT end in time",
+          reply === null ? "no reply reached the sender, which a model may do for a peer's request" : `the reply ${replyId ?? "-"} reached the sender: via ${viaOf(reply) ?? "none"}, ${held === null ? `NOT held by its draft (${stateOf(reply) ?? "?"})` : "held by its draft"}, body ${JSON.stringify(replyBody.slice(0, 60))}`,
+          answered ? "the pane answered OUTSIDE-OK with a reply" : "no complete OUTSIDE-OK reply",
+          bodyInNudge ? "the nudge line CARRIES the body" : "the nudge carries no body",
+        );
         trail.captures.push(await captureScreen(rig, pane, "walky-33-pane"));
         const verdict = outsideVerdict({ code: sent.code, state, via: viaOf(row), nudged, read, turnEnded, bodyInNudge });
         return { verdict, taps: 0, note: notes.join("; "), taps_log: trail.log, captures: trail.captures };
       } finally {
+        // Take the held reply back before the sender's pane goes, so nothing is typed there.
+        if (replyId !== null) {
+          const back = await cliCancel(pane, replyId).catch(() => null);
+          notes.push(`the held reply taken back: exit ${back === null ? "none" : String(back.code)}`);
+        }
         await resetBox(rig, pane);
         for (const extra of opened) paneClose(extra);
       }

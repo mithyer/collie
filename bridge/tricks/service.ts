@@ -8,7 +8,7 @@ import { payloadDigest } from "../worktree-receipts.ts";
 import { asJsonObject, parseJson } from "../../web/src/lib/json.ts";
 import {
   freshWindowMs,
-  HILL_NODE_PREFIX,
+  ASKS_NODE_PREFIX,
   INPUTS_CONTRACT,
   parseTrickDocumentText,
   parseTapRequest,
@@ -22,6 +22,7 @@ import {
   type TricksRunsOn,
   type FactsSession,
   partKey,
+  OLD_ASKS_LISTED_LINE,
   type ParsedTrickDocument,
   type Refusal,
   TAP_REFUSED_LINES,
@@ -45,7 +46,7 @@ import { approveFolder, copyListing, FOLDER_GONE_LINE, forgetLeftovers, fileCoun
 import { sweepGone } from "./aside.ts";
 import { fieldsChanged } from "./version-card.ts";
 import { codeHashOfFiles, diskTrickFs, unsafeText } from "./code-hash.ts";
-import { createTrickScanner, scanTrickDir, SCAN_TIMEOUT_MS, within, type FoundTrick, type TricksScan } from "./discover.ts";
+import { createTrickScanner, readEarlierManifest, scanTrickDir, SCAN_TIMEOUT_MS, within, type FoundTrick, type TricksScan } from "./discover.ts";
 import { envPath, scrubEnv, type ProgramEnv } from "./env.ts";
 import { HOST, hostFor, type Host } from "../host.ts";
 import { buildFacts, type FactsWorld } from "./facts.ts";
@@ -53,6 +54,8 @@ import type { TrickInputs } from "./inputs.ts";
 import { codeFile, codeIndex, codeShowsWhole, codeSource, type CodeFile, type CodeIndex } from "./code-view.ts";
 import { readTrickMedia, TrickMediaSync, TrickMediaVersions, type TrickMediaFile } from "./media.ts";
 import { isUnlistedOfficialOrigin, shippedOfficialList, type OfficialEntry } from "./official.ts";
+import { officialIds, trickOrder } from "./order.ts";
+import type { ClientTricksSource } from "./read.ts";
 import { originRepoName, type ProposalOrigin } from "./origin.ts";
 import { replaceTrickCode, writeProposedTrick } from "./proposal-install.ts";
 import { proposalHash, splitPictures, type ProposedFile } from "./propose-wire.ts";
@@ -240,6 +243,17 @@ export interface TricksSurface {
    * which no phone gets.
    */
   reply(since: number | undefined, opts?: BoundAsk & { readonly forCli?: boolean }): Promise<TricksReply & CliTricksExtra>;
+  /**
+   * `GET /api/tricks/parts` (read.ts): every unbound part and the list, with the order, for a client's read. It
+   * starts no outside read: no repository facts are asked for. Absent on a surface that serves no such read.
+   */
+  clientRead?(): Promise<ClientTricksSource>;
+  /**
+   * Whether this machine serves {@link clientRead}: tricks run here (no Windows gate) and this machine schedules
+   * them (no `runsOn`: not a crew member, a deputy or a deposed lead). A deputy that takes over serves it again.
+   * Absent: not served.
+   */
+  servesClientRead?(): boolean;
   /** `POST /api/tricks/<host>/<id>/tap`, its receipt's parts with bound ones only for `bound=1`. */
   tap(host: string, id: string, body: JsonValue | undefined, opts?: BoundAsk): Promise<TapAnswer>;
   /**
@@ -360,7 +374,7 @@ export interface TrickVersionsPort {
 }
 
 /** The phone's words when it taps a decision's node directly: answers go through the hill. */
-export const HILL_NODE_TAP_REFUSED = "A decision is answered on the Hill, not with a tap.";
+export const HILL_NODE_TAP_REFUSED = "An ask is answered in Asks, not with a tap.";
 
 /**
  * N5 (review 11): a refused tap writes its audit line at most once a minute per trick and reason, the
@@ -557,6 +571,12 @@ interface ApprovedRun {
   found: FoundTrick;
   /** The copy's code listing when it was last verified (approved.ts `copyListing`). */
   listing: string;
+  /**
+   * The copy's manifest as the build before the rename read it (discover.ts `readEarlierManifest`), only while
+   * this build refuses it for the earlier key `decides`. For comparing a new version's rights with it, nothing
+   * else: it never runs and never lets `auto` take a version.
+   */
+  earlier?: TrickManifest;
 }
 
 /** A snapshot of a changed folder, waiting for a yes. */
@@ -670,6 +690,12 @@ interface TrickRuntime {
 interface Receipt {
   digest: string;
   reply: TrickTapReply;
+}
+
+/** The note of an old `decisions` key with asks in it, with the trick's id in the command; any other note as it is. */
+function withTrickId(note: Refusal, id: string): Refusal {
+  if (note.reason !== OLD_ASKS_LISTED_LINE) return note;
+  return { ...note, reason: note.reason.replaceAll("<id>", id) };
 }
 
 /**
@@ -1017,11 +1043,11 @@ export class TricksService implements TricksSurface {
   /**
    * The tricks rev the snapshot carries, or undefined to send nothing: while the tricks folder exists, and,
    * on a bridge that runs tricks (no `runsOn`), also while the official list offers something. So a
-   * fresh install with no tricks folder shows Settings, Tricks and the Hill with only the list, and the first add makes
+   * fresh install with no tricks folder shows Settings, Tricks with only the list, and the first add makes
    * the folder (proposal-install.ts `writeNewTrick`), which the next scan reads with no restart.
    */
   rev(): number | undefined {
-    // A gated bridge always sends a rev, so Settings, Tricks and the Hill shows the one line.
+    // A gated bridge always sends a rev, so Settings, Tricks shows the one line.
     if (this.folderExists || this.gated()) return this.store.rev;
     if ((this.deps.runsOn?.() ?? null) !== null || this.officialEntries().length === 0) return undefined;
     return this.store.rev;
@@ -1059,16 +1085,51 @@ export class TricksService implements TricksSurface {
   }
 
   async reply(since: number | undefined, opts?: BoundAsk & { readonly forCli?: boolean }): Promise<TricksReply & CliTricksExtra> {
-    if (this.gated()) return { rev: this.store.rev, tricks: [], parts: [], present: [], gate: "windows" };
+    if (this.gated()) return { rev: this.store.rev, tricks: [], parts: [], present: [], gate: "windows", order: [] };
     await this.refresh();
     this.rebind();
     // A phone's read asks for the repositories' facts (repo-facts.ts): lazily, in the background, within the
     // cap. The host's own CLI shows none, so its read asks for none.
     if (opts?.forCli !== true) this.deps.repoFacts?.want(this.sourceUrls());
     const out = this.store.reply(since, opts?.forCli === true && this.folderExists ? this.runnerPath() : undefined, this.deps.runsOn?.(), { bound: opts?.bound === true });
+    out.order = this.order(out.tricks);
     // Switched off: the list stays readable, and no part rides along, even one a scan has not dropped yet.
     if (this.switchedOff()) return { ...out, parts: [], present: [], off: true };
     return out;
+  }
+
+  /**
+   * The read of a client (`GET /api/tricks/parts`, read.ts): the list, the order and every part with no
+   * binding, at the store's rev. The same scan as {@link reply}, and nothing more: it asks for no repository
+   * facts (an outside read the phone's list starts), takes no runner PATH and no bound part. Gated or
+   * switched off, it holds no part.
+   */
+  async clientRead(): Promise<ClientTricksSource> {
+    if (this.gated()) return { rev: this.store.rev, tricks: [], parts: [], order: [] };
+    await this.refresh();
+    this.rebind();
+    const out = this.store.reply(undefined, undefined, undefined, { bound: false });
+    // This machine's tricks and parts only: the read keys a part by its trick's id alone.
+    const here = this.deps.memberId;
+    const tricks = out.tricks.filter((trick) => trick.host === here);
+    const order = this.order(tricks);
+    if (this.switchedOff()) return { rev: out.rev, tricks, parts: [], order, off: true };
+    const parts = out.parts.filter((part) => part.host === here && part.bound === undefined);
+    return { rev: out.rev, tricks, parts: this.store.inDocumentOrder(parts), order };
+  }
+
+  servesClientRead(): boolean {
+    return !this.gated() && (this.deps.runsOn?.() ?? null) === null;
+  }
+
+  /**
+   * The one order of this machine's tricks (order.ts): the official ones in the official list's order, then
+   * the others by name. A machine that runs no tricks of its own (a crew member, a deputy) or a gated one
+   * names no official trick, as the phone reads no official list from it. Reads memory only.
+   */
+  order(tricks: readonly WireTrickInfo[]): string[] {
+    const listed = this.gated() || (this.deps.runsOn?.() ?? null) !== null ? [] : officialIds(this.officialEntries(), (id) => this.runtimes.get(id)?.found);
+    return trickOrder(tricks, listed);
   }
 
   sessionPanes(): TrickSessionPanes | undefined {
@@ -1198,7 +1259,7 @@ export class TricksService implements TricksSurface {
       try {
         await this.deps.forgetTrick(found.id);
       } catch (err) {
-        this.warn(`the views and Hill keys of a new trick "${found.id}" could not be forgotten: ${err instanceof Error ? err.message : String(err)}`);
+        this.warn(`the views and ask keys of a new trick "${found.id}" could not be forgotten: ${err instanceof Error ? err.message : String(err)}`);
       }
     }
   }
@@ -1216,7 +1277,7 @@ export class TricksService implements TricksSurface {
     try {
       this.deps.pruneTrickStores(present);
     } catch (err) {
-      this.warn(`the views and Hill keys of removed tricks could not be dropped: ${err instanceof Error ? err.message : String(err)}`);
+      this.warn(`the views and ask keys of removed tricks could not be dropped: ${err instanceof Error ? err.message : String(err)}`);
     }
   }
 
@@ -1378,6 +1439,7 @@ export class TricksService implements TricksSurface {
       await syncConfig(rt.found.dir, dir);
       const found = await scanTrickDir(diskTrickFs, dir, id);
       const run: ApprovedRun = { hash: want, dir, found, listing: check.listing };
+      await this.readEarlier(run);
       if (this.rightsMovedOf(rt, run) !== null) return this.stopForRights(rt, run, approval);
       rt.approved = run;
       rt.copyProblem = null;
@@ -1395,8 +1457,16 @@ export class TricksService implements TricksSurface {
     if (rt.found.configHash === run.found.configHash) return;
     if (!(await syncConfig(rt.found.dir, run.dir))) return;
     run.found = await scanTrickDir(diskTrickFs, run.dir, rt.found.id);
+    await this.readEarlier(run);
     this.restart(rt);
     this.publish(rt.found.id);
+  }
+
+  /** Read the approved copy's manifest with the earlier key name, when this build refuses it for that key alone. */
+  private async readEarlier(run: ApprovedRun): Promise<void> {
+    const earlier = run.found.manifest === undefined ? await readEarlierManifest(diskTrickFs, run.dir, run.found.id, run.found.refusals) : undefined;
+    if (earlier === undefined) delete run.earlier;
+    else run.earlier = earlier;
   }
 
   /**
@@ -1484,8 +1554,9 @@ export class TricksService implements TricksSurface {
       rt.pending = { hash, dir: snap.dir, ...(await this.pendingInfo(rt, snap.dir, hash)) };
       this.publish(rt.found.id);
       // Auto takes a version only when its rights did not move AND it does nothing new (security re-review B5),
-      // and never for a trick that gives agents instructions, before or after (contract 2, agent views).
-      if (entry.auto && rt.approved !== null && rt.copyProblem === null && !rt.pending.info.powersChanged && !rt.pending.doesMore && !hasRules(rt) && rt.pending.manifest?.rules === undefined) {
+      // and never for a trick that gives agents instructions, before or after (contract 2, agent views). Only
+      // from an approved copy whose manifest this build reads: one read with the earlier key name always asks.
+      if (entry.auto && rt.approved !== null && rt.approved.found.manifest !== undefined && rt.copyProblem === null && !rt.pending.info.powersChanged && !rt.pending.doesMore && !hasRules(rt) && rt.pending.manifest?.rules === undefined) {
         const took = await this.promote(rt, hash, "auto");
         if (took.ok) this.warn(`${rt.found.id}: took the new version ${hash.slice(0, 16)} without asking (auto); undo restores ${entry.hash?.slice(0, 16) ?? "nothing"}`);
       }
@@ -1510,7 +1581,9 @@ export class TricksService implements TricksSurface {
     const next = await scanTrickDir(diskTrickFs, dir, rt.found.id);
     const base = rt.approved !== null && rt.copyProblem === null ? rt.approved : null;
     const files = await fileCounts(base?.dir ?? null, dir);
-    const was = base?.found.manifest;
+    // The rights the person said yes to: the copy's manifest, or, while this build refuses it for the earlier
+    // key `decides` alone, that manifest read with the earlier key name. One that does not read is none.
+    const was = base?.found.manifest ?? base?.earlier;
     const now = next.manifest;
     const powersChanged = was === undefined || now === undefined || powersOf(was) !== powersOf(now);
     // A read that fails counts against the new version: a failed read of the approved copy makes every
@@ -1583,7 +1656,8 @@ export class TricksService implements TricksSurface {
       if (!rt.on || entry === undefined) continue;
       const hash = rt.found.codeHash;
       const waiting = rt.found.manifest !== undefined && hash !== undefined && hash !== entry.hash && hash !== entry.declined;
-      const base = rt.approved !== null && rt.copyProblem === null ? { dir: rt.approved.dir, manifest: rt.approved.found.manifest } : null;
+      // The card compares with the rights approved: the copy's manifest, or the earlier key's read of it (readEarlier).
+      const base = rt.approved !== null && rt.copyProblem === null ? { dir: rt.approved.dir, manifest: rt.approved.found.manifest ?? rt.approved.earlier } : null;
       const pending = rt.pending === null ? null : { hash: rt.pending.hash, dir: rt.pending.dir, info: rt.pending.info, manifest: rt.pending.manifest };
       subjects.push({ id: rt.found.id, name: this.shownOf(rt).manifest?.name ?? rt.found.id, waiting, pending, base });
     }
@@ -2334,7 +2408,7 @@ export class TricksService implements TricksSurface {
       parsed = parseTrickDocumentText(text, { declared: manifest.places, contract: manifest.contract, decidesReply: manifest.decides === "reply", draftsSession: manifest.drafts === "session" });
       if (parsed.documentRefused) problem = `The output was refused: ${parsed.refusals[0]?.reason ?? "not a document"}`;
       // An absent `decisions` key means "unchanged"; an empty list withdraws them all.
-      decisionsListed = asJsonObject(parseJson(text))?.decisions !== undefined;
+      decisionsListed = asJsonObject(parseJson(text))?.asks !== undefined;
     }
     if (problem !== null || parsed === null || parsed.documentRefused) {
       const line = problemLine(problem ?? "The run failed.");
@@ -2357,13 +2431,14 @@ export class TricksService implements TricksSurface {
     // The decisions reach the hill only from a run that succeeded and listed them. A list refused as a
     // whole (over the cap) changes nothing there either: the last good decisions stay, as the last good
     // parts do.
-    const listRefused = parsed.refusals.some((refusal) => refusal.path === "/decisions" && refusal.decision === undefined);
+    const listRefused = parsed.refusals.some((refusal) => refusal.path === "/asks" && refusal.decision === undefined);
     const posted = listRefused || !decisionsListed ? [] : (this.deps.decisions?.sync({ ...this.hillTrick(rt), name: manifest.name }, { decisions: parsed.decisions, refusedKeys: parsed.refusedDecisions, sessions: new Set(facts.sessions.map((session) => session.id)) }) ?? []);
     // An absent `decisions` key leaves the trick's Decisions as they were, so it leaves this as it was too.
     if (!listRefused && decisionsListed) rt.decides = parsed.decisions.length > 0;
     // What the tolerant read left out (a node kind or a place this Collie does not draw) is one note on
-    // the trick's row; an ignored key is for `collie trick check` and `dev` only.
-    const dropped = [...parsed.notes.filter((note) => note.code === "dropped"), ...binding.notes];
+    // the trick's row; an ignored key is for `collie trick check` and `dev` only. The old key `decisions` with asks
+    // in it is one `dropped` note of the parser (those asks are not shown); its `<id>` becomes this trick's id.
+    const dropped = [...parsed.notes.filter((note) => note.code === "dropped").map((note) => withTrickId(note, id)), ...binding.notes];
     this.succeeded(rt, startedAt, [...parsed.refusals, ...dropped, ...posted]);
     this.publish(id);
     const mine = this.store.trickParts(host, id, revBefore);
@@ -2400,8 +2475,8 @@ export class TricksService implements TricksSurface {
     if (!this.isOwn(host)) return { status: 404, body: { error: "unknown-host" } };
     const parsed = parseTapRequest(body);
     if (parsed.request === undefined) return { status: 400, body: { error: "tap-invalid", refusals: parsed.refusals } };
-    // A decision's answer comes from the hill only (`tapFromHill`), so it is closed and receipted there.
-    if (parsed.request.node.startsWith(HILL_NODE_PREFIX)) return { status: 200, body: { rid: parsed.request.rid, code: "rejected", message: HILL_NODE_TAP_REFUSED } };
+    // An ask's answer comes from Asks only (`tapFromHill`), so it is closed and receipted there.
+    if (parsed.request.node.startsWith(ASKS_NODE_PREFIX)) return { status: 200, body: { rid: parsed.request.rid, code: "rejected", message: HILL_NODE_TAP_REFUSED } };
     // The rev is the phone's claim of what it drew. It is checked here and never reaches the program.
     const answer = await this.runTap(host, id, parsed.request, undefined, { rev: parsed.rev });
     return opts?.bound === true ? answer : this.withoutBound(answer);
@@ -2556,7 +2631,7 @@ export class TricksService implements TricksSurface {
     if (rt.approved.found.manifest.run === undefined) return refuse(NO_PROGRAM_LINE);
     const refused = phone === undefined ? null : this.tapRefusal(id, request, phone.rev);
     if (refused !== null) return this.refuseTap(id, request, refused);
-    const answer = request.node.startsWith(HILL_NODE_PREFIX);
+    const answer = request.node.startsWith(ASKS_NODE_PREFIX);
     // A decision's answer waits in its own queue; a phone tap queues one deep.
     if (answer && rt.hillQueue.length >= HILL_QUEUE_MAX) return refuse("The trick has too many answers waiting. Try again in a moment.");
     if (!answer && rt.queued !== null) return refuse("The trick is busy. Try again in a moment.");

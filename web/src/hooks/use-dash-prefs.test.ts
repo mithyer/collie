@@ -48,6 +48,7 @@ describe("coerceDashPrefs", () => {
       paneView: "chat",
       zoomPill: null,
       pageZoom: true,
+      scrollClosesKeyboard: true,
       floatingThings: true,
       usageRow: "percent",
     });
@@ -96,9 +97,16 @@ describe("coerceDashPrefs", () => {
       paneView: "terminal",
       zoomPill: "off",
       pageZoom: true,
+      scrollClosesKeyboard: true,
       floatingThings: true,
       usageRow: "percent",
     });
+  });
+
+  it("reads scrollClosesKeyboard as on unless a boolean false is stored", () => {
+    expect(coerceDashPrefs({}).scrollClosesKeyboard).toBe(true);
+    expect(coerceDashPrefs({ scrollClosesKeyboard: "no" }).scrollClosesKeyboard).toBe(true);
+    expect(coerceDashPrefs({ scrollClosesKeyboard: false }).scrollClosesKeyboard).toBe(false);
   });
 
   it("reads pageZoom as on unless a boolean false is stored", () => {
@@ -118,6 +126,8 @@ describe("coerceDashPrefs", () => {
     expect(coerceDashPrefs({ usageRow: "bars" }).usageRow).toBe("percent");
     expect(coerceDashPrefs({ usageRow: 3 }).usageRow).toBe("percent");
     expect(coerceDashPrefs({ usageRow: "dots" }).usageRow).toBe("dots");
+    expect(coerceDashPrefs({ usageRow: "off" }).usageRow).toBe("off");
+    expect(coerceDashPrefs({ usageRow: "OFF" }).usageRow).toBe("percent");
   });
 
   it("reads an unknown stored zoomPill as never chosen", () => {
@@ -241,6 +251,7 @@ describe("coerceDashPrefs", () => {
       paneView: "chat",
       zoomPill: null,
       pageZoom: true,
+      scrollClosesKeyboard: true,
       floatingThings: true,
       usageRow: "percent",
     });
@@ -273,6 +284,7 @@ describe("useDashPrefs", () => {
       paneView: "chat",
       zoomPill: null,
       pageZoom: true,
+      scrollClosesKeyboard: true,
       floatingThings: true,
       usageRow: "percent",
     });
@@ -324,6 +336,7 @@ describe("useDashPrefs", () => {
       paneView: "terminal",
       zoomPill: "off",
       pageZoom: true,
+      scrollClosesKeyboard: true,
       floatingThings: true,
       usageRow: "dots",
     });

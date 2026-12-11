@@ -81,7 +81,7 @@ function renderHome(data: HomeData, initialPath?: string) {
       { path: "/pane/:paneId", element: <div data-testid="pane" /> },
       { path: "/space/:spaceId/changes", element: <div data-testid="space-changes" /> },
       { path: "/crew", element: <div data-testid="crew" /> },
-      { path: "/hill", element: <div data-testid="hill" /> },
+      { path: "/asks", element: <div data-testid="hill" /> },
     ],
     { initialEntries: [initialPath ?? (data.scope.host ? `/?h=${data.scope.host}` : "/")] },
   );
@@ -148,12 +148,12 @@ describe("the dashboard across machines", () => {
     // Three buttons now, not two — "All sessions" leads the list. It is not a session and does not
     // pretend to be one: it answers "do I have to choose at all", which is why it stands above the
     // rows rather than among them.
-    const sessionTrigger = screen.getByRole("button", { name: /switch space/i });
+    const sessionTrigger = screen.getByRole("button", { name: /switch group/i });
     await userEvent.click(sessionTrigger);
     const sheet = screen.getByRole("list");
     const rows = within(sheet).getAllByRole("button");
     expect(rows).toHaveLength(3);
-    expect(rows[0]).toHaveTextContent("All spaces");
+    expect(rows[0]).toHaveTextContent("All groups");
   });
 
   it("labels each row with its machine — a label, never a split", async () => {
@@ -337,9 +337,9 @@ describe("the dashboard across sessions", () => {
   it("marks the row that is NOT in the primary session, and only that one", async () => {
     renderHome(widened(), "/?all=1");
     await settled();
-    expect(screen.getByLabelText("In space: work")).toBeInTheDocument();
+    expect(screen.getByLabelText("In group: work")).toBeInTheDocument();
     // The primary needs no mark: an absent `?s=` already means it.
-    expect(screen.queryByLabelText("In space: default")).toBeNull();
+    expect(screen.queryByLabelText("In group: default")).toBeNull();
   });
 
   it("opens each row in its OWN session", async () => {
@@ -1207,7 +1207,7 @@ describe("the Hill in the Dashboard's bar (M96)", () => {
     renderHome({ ...packed(), hill: true });
     await settled();
     const cells = [...bar().querySelectorAll<HTMLElement>('[data-slot="tab"], [data-slot="tab-link"]')];
-    expect(cells.map((cell) => cell.querySelector(".truncate")?.textContent)).toEqual(["Crew", "Dashboard", "Files", "Hill"]);
+    expect(cells.map((cell) => cell.querySelector(".truncate")?.textContent)).toEqual(["Crew", "Dashboard", "Files", "Asks"]);
     expect(hillItem()!.querySelector('[data-icon="hill"]')).not.toBeNull();
     expect(hillItem()!.querySelector('[data-slot="tab-badge"]')).toBeNull();
     expect(hillItem()).not.toHaveAttribute("aria-current");
@@ -1219,7 +1219,7 @@ describe("the Hill in the Dashboard's bar (M96)", () => {
     renderHome({ ...solo(), hill: true });
     await settled();
     const cells = [...bar().querySelectorAll<HTMLElement>('[data-slot="tab"], [data-slot="tab-link"]')];
-    expect(cells.map((cell) => cell.querySelector(".truncate")?.textContent)).toEqual(["Dashboard", "Files", "Hill"]);
+    expect(cells.map((cell) => cell.querySelector(".truncate")?.textContent)).toEqual(["Dashboard", "Files", "Asks"]);
     expect(hillItem()!.querySelector('[data-slot="tab-badge"]')).toBeNull();
     expect(bar().dataset.mode).toBe("equal");
   });
@@ -1230,11 +1230,11 @@ describe("the Hill in the Dashboard's bar (M96)", () => {
     await settled();
     const item = hillItem()!;
     expect(item.querySelector('[data-slot="tab-badge"]')).toHaveTextContent("3");
-    expect(item).toHaveAccessibleName("Hill, 3 Decisions wait on you");
-    // One of them is `now`: the mountain wears its snow cap in the warm accent (A5).
-    expect(item.querySelector('[data-icon="hill-now"]')?.getAttribute("class")).toContain("text-status-working");
+    expect(item).toHaveAccessibleName("Asks, 3 asks wait on you");
+    // The mountain is the same for every count: no ask has a priority (ADR 0179 addendum).
+    expect(item.querySelector('[data-icon="hill"]')).not.toBeNull();
     await userEvent.click(item);
-    await waitFor(() => expect(url(router)).toBe("/hill"));
+    await waitFor(() => expect(url(router)).toBe("/asks"));
   });
 });
 
@@ -1303,7 +1303,7 @@ describe("the tricks' places on the Dashboard (2026-11-10)", () => {
     expect(strip()).not.toBeNull();
     expect(bar().dataset.mode).toBe("equal");
     expect(bar().querySelector('[data-slot="tab-extra"]')).toBeNull();
-    expect([...bar().querySelectorAll<HTMLElement>('[data-slot="tab"], [data-slot="tab-link"]')].map((cell) => cell.querySelector(".truncate")?.textContent)).toEqual(["Dashboard", "Files", "Hill"]);
+    expect([...bar().querySelectorAll<HTMLElement>('[data-slot="tab"], [data-slot="tab-link"]')].map((cell) => cell.querySelector(".truncate")?.textContent)).toEqual(["Dashboard", "Files", "Asks"]);
   });
 
   it("puts the tabbar items after the Hill and a divider, and pins the tabs", async () => {

@@ -106,10 +106,20 @@ Under that sits the preflight, one line per check: `doctor`, `disk`, `bun`, `tre
 
 - **Green** is clear.
 - **Amber** is worth knowing and never blocks: version skew across a crew, an unusual install kind,
-  a major that is out but is not being taken. Untracked scratch files in a checkout stay green.
-- **Red** blocks the update. The line names the reason, such as a red `collie doctor`, less than
-  1 GB free for the staged build, no `bun` on the host, or an upstream that cannot be reached. Where
-  one command clears it, the card prints that command as `Fix: <command>`.
+  a major that is out but is not being taken, a `collie doctor` error the update does not depend
+  on. Untracked scratch files in a checkout stay green.
+- **Red** blocks the update. The line names the reason, such as a `collie doctor` error the update
+  cannot get past, less than 1 GB free for the staged build, no `bun` on the host, or an upstream
+  that cannot be reached. Where one command clears it, the card prints that command as
+  `Fix: <command>`.
+
+Only a few `collie doctor` errors turn the line red: an `origin` that is not the update source, a
+`current` version that is missing or incomplete, a bind, a `COLLIE_MUX` or a `sources.json` the
+bridge refuses to start with, and on a packaged install in a crew a bridge still running crew state
+older than its trust store (`store-drift`). Anything else, such as a pane whose session cannot be
+found, shows amber and the update goes ahead. A config that does not load is not a doctor error: it
+is its own red `config` line, and it stops the update on every road, the phone, `collie update`,
+`collie crew update` and a crew member that follows its lead.
 
 Tapping **Update to `<version>`** opens the update screen, and **Start update** on it is the one
 confirmation. The screen says what happens: "While it runs, the app is locked on this phone. Your
@@ -247,6 +257,13 @@ once more, and records `rolled-back` with a tail of the service log. If that doe
 either, it records `stuck` with the command to run by hand, and nothing restarts again. It rolls
 back once, never twice.
 
+An update restarts only the instance that ran it and ends with a line for each other instance of the
+same install that still runs the old bridge; `collie restart --instance collie-<name>`, or
+`collie update` on that instance, moves it onto the current files. That `collie update` restarts the
+service only when its unit runs this install, and never while another instance of the install is
+updating: one lock per install, in `~/.local/state/collie-install-locks/`, keeps two instances from
+building, swapping or restarting over the same files at once.
+
 Set `COLLIE_UPDATE_HEALTH_TIMEOUT_MS` if 30 seconds is not enough on your machine. A slow cold start
 that runs past the budget is read as a failed update and rolled back.
 
@@ -294,6 +311,9 @@ is detached and shallow, and it lives in a directory Herdr owns, so there is no 
 beside it, nothing to hand off, and nothing to flip back to. `--rollback` is refused there; the
 recovery path is a reinstall of a named tag
 (`herdr plugin install AltanS/collie --ref vX.Y.Z --yes`).
+After its restart it waits for the bridge for the same 30 seconds; when the bridge does not answer
+the new version, the run ends as failed with exit code 6, nothing rolls back, and the last line names
+`collie update --to-tag v<old version> --downgrade`, which moves the checkout back and rebuilds it.
 
 **A rollback from 1.28 to 1.27 keeps the version 4 themes on each phone.** Adding or removing a theme
 on 1.27 drops them; [Versions](themes.md#versions) has the detail.
@@ -333,7 +353,7 @@ mv pack-runtime.json crew-runtime.json
 
 Then rename two key names inside `crew-trust.json`: the block `"pack"` becomes `"crew"`, and every
 `"packId"` inside it becomes `"crewId"`. Nothing else in the three files changes. A file left under
-the old name costs no data, it only costs the crew: that collie comes up solo until the rename.
+the old name costs no data, it only costs the crew: that instance comes up solo until the rename.
 
 #### Verify
 
@@ -600,7 +620,10 @@ that still reads `preflight`, `staging`, `restarting` or `verifying`, has not mo
 and whose pid is no longer in the process table, is over: it reads as `interrupted`, and a new run
 may take the lock.
 
-To put the previous version back by hand, point `current` at it and restart:
+To put the previous version back by hand, point `current` at it and restart. Before you go back to
+an older version by hand, make sure `COLLIE_INSTANCE` in the instance's `.env` holds the short word
+(`COLLIE_INSTANCE=next`, not `collie-next`): an older version reads `collie-next` as another instance,
+`collie-collie-next`.
 
 ```bash
 cd ~/.local/share/collie        # or $COLLIE_DIR, or the checkout root
@@ -737,6 +760,52 @@ herdr plugin install AltanS/collie --yes
 herdr plugin action invoke restart --plugin herdr.collie
 ```
 
+## Usage limits without a login
+
+Collie no longer reads any agent's login to show the usage limits beside the model
+([Usage windows](configure.md#usage-windows)). What changes on upgrade day:
+
+- Claude's limits come from the statusLine Collie wraps. If you have a statusLine, run
+  `collie hooks install claude` once so it is wrapped. With no statusLine, Claude shows no limits.
+- Codex's limits do not change: they still come from Codex's own session files.
+- OpenCode Go and Grok show no limits any more. `opencode` or `grok` in `COLLIE_ACCOUNT_WINDOWS` is
+  ignored, and the bridge log and `collie doctor` say so. Remove them from the list.
+- `COLLIE_ACCOUNT_WINDOWS` now governs only the Codex read. Claude's limits from the wrapped
+  statusLine show whatever it says, `0` included.
+
+## From the Hill to Asks
+
+The Hill is now Asks. An update from a release that has the Hill needs a few steps, and the old
+Decisions do not carry over. What the update takes away:
+
+- Asks starts off, also where the Hill was on. Switch it on in Settings → Tricks, on the Asks row, or
+  run `collie asks on` on the machine ([Turn Asks on or off](asks.md#turn-asks-on-or-off)). Here, Quiet
+  or Away goes back to Here.
+- Open and closed Decisions, their receipts and their pictures are not carried over, and a late answer
+  to an old one reads as gone. A trick posts its asks again at its next run, as new asks. The old
+  `hill` folder stays in the state folder, untouched and never read.
+- No ask has a priority or sends a notification. The Now, Today and Later groups, the notification for
+  a Decision marked Now and its row in Settings are gone.
+- `collie hill` is gone. An agent uses `collie walky ask` and your own commands are `collie asks`. Any
+  `collie hill` command prints one line that names its new verb and exits with code 2. The update
+  installs the new skill text, which names Asks only while Asks is on. A running agent keeps the text it
+  read at its start, so restart it ([What an agent does](asks.md#what-an-agent-does)).
+
+If you write tricks, a trick says `asks` where it said `decides`, `decisions` and `t.decide`. Run
+`collie trick helper <id>` to write the new helper into its folder. Change `decides = "reply"` to
+`asks = "reply"` in `trick.toml`, `t.decide` to `t.ask` and `t.keepDecisions` to `t.keepAsks` in the
+program, and the `decisions` list it prints to `asks`. Then approve the new version on the phone. A
+manifest that still says `decides` is refused with a line that names the fix. A program on the old
+helper keeps drawing its parts and shows none of its asks. Every old name is in
+[Names that changed](tricks-authoring.md#names-that-changed).
+
+The two official tricks `design-review` and `pr-inbox` stop after the update until you approve them
+again. Both can type your answer into a session, and their approved code still says `decides`. In
+Settings → Tricks, tap Update on the row. Then run `collie trick on design-review` (or
+`collie trick on pr-inbox`) once in a terminal on the machine, not in a pane where an agent works.
+The phone cannot approve these two, because it cannot show all of their code
+([A new version of a trick](tricks.md#a-new-version-of-a-trick)).
+
 ## Launcher rows in a crew
 
 The lead's launcher rows are now the crew's rows, and a row you add from the phone goes to the lead
@@ -770,7 +839,7 @@ nothing needs doing on upgrade day. What you will notice:
   key ([Stop a turn](configure.md#stop-a-turn)). Clear empties the input box, and Restore types the
   text back for two minutes ([Clear the box](configure.md#clear-the-box)). Hold Send to steer a
   running turn on pi, Codex and OMP ([Steer or queue](multiplexers.md#steer-or-queue)).
-- **A theme that sets `pane-active` is version 3.** A Collie older than 1.24.0 refuses that file with
+- **A theme that sets `pane-active` is version 3.** A build older than 1.24.0 refuses that file with
   a message that names the version. The other themes keep their version
   ([Versions](themes.md#versions)).
 - **A wide screen shows a sidebar.** From 600px wide and 480px tall, the pane screen shows several
@@ -973,6 +1042,12 @@ Verify status with `systemctl --user status collie`.
 
 On macOS, `start` manages `~/Library/LaunchAgents/herdr.collie.plist` automatically. It runs at user
 login. Check status with `launchctl print gui/$(id -u)/herdr.collie`.
+
+A later version will install the agent as `dev.colliepwa.collie`, a name that belongs to Collie and
+not to one multiplexer. This version already knows both names: `collie status`, `collie stop`,
+`collie uninstall` and the update find the agent under either one, and `collie start` replaces an
+agent under `dev.colliepwa.collie` with its own. So going back from that later version to this one
+leaves one agent, never two on one port.
 
 ---
 

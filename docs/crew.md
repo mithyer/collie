@@ -55,7 +55,7 @@ merges them on the host each name resolves to ([below](#herdr-machines-and-the-c
 numbers or the names of the machines you want, separated by spaces or commas, or type `all`. Each
 machine then gets its own confirm, after Collie has probed it and before anything is written there.
 The confirm names the machine, the `user@address` ssh will dial, and the member id, for example
-`Add minibuch (altan@minibuch) to this crew as "minibuch"?`, so a Herdr name that leads to another
+`Add workshop (sam@workshop) to this crew as "workshop"?`, so a Herdr name that leads to another
 address shows before you say yes. With no terminal to answer, every picked machine reads as No:
 `crew add` prints `✗ declined (no terminal to confirm)` and exits non-zero. A host you type on the
 command line is never asked. Press Enter on a blank line to stop.
@@ -70,7 +70,7 @@ A picked machine joins under the name Herdr gives it, so the phone shows the sam
 With several picks, `--label` and `--peer-address` are refused, and each machine is asked for its
 own address. A machine the core reaches with a command of its own (`hc machine add --via`) shows in
 the list with `cannot be added:` and a reason that says what to do, for example `reached through
-altan@10.0.0.7; add altan@10.0.0.7 first, or type its address`, and you cannot pick it. A sandbox is
+sam@10.0.0.7; add sam@10.0.0.7 first, or type its address`, and you cannot pick it. A sandbox is
 not listed at all. A name in a list that ssh could read as an option, or that holds a space, shell
 syntax or a control character, is refused with `refused: Herdr machine name "..." is not a valid
 host` and left off the list. Typing a host on the command line always works.
@@ -206,9 +206,9 @@ collie crew join https://lead.tail1234.ts.net - --address 127.0.0.1:8788
 ```
 
 **Every machine has its own name.** `--label <name>` is the name a member shows in the crew. Without it, a
-member takes the host name. A named instance (`COLLIE_INSTANCE=hc`) takes `<hostname>-<instance>`, so a
-second instance on the lead's host joins as `bluefin-hc`, not as a second `bluefin`. The lead refuses a
-name that is its own, or one that another member already has, with a reason like `the name "bluefin" is
+member takes the host name. A named instance (`collie-hc`, `COLLIE_INSTANCE=hc`) takes `<hostname>-<name>`, with the part after `collie-`, so a
+second instance on the lead's host joins as `lodge-hc`, not as a second `lodge`. The lead refuses a
+name that is its own, or one that another member already has, with a reason like `the name "lodge" is
 already taken by the lead. Pass --label <another name>.` The match ignores capital letters. The lead has
 spent the invite by then, so run `collie crew invite` again and join with another `--label`. A member that
 joins again under its own name is not refused. This needs a lead on 1.25.0 or later. An older lead
@@ -250,7 +250,7 @@ list at all.
 
 | what | Herdr's machine list | a Collie crew |
 | --- | --- | --- |
-| Who makes the link | your Herdr client | the lead Collie |
+| Who makes the link | your Herdr client | the lead instance |
 | What carries it | ssh, on every use | Collie's own encrypted link |
 | What you see | terminals | terminals, uploads, journal, audit log, updates, failover |
 | Where you see it | your Herdr window | your phone |
@@ -339,7 +339,7 @@ until you tap on the screen of the machine that will run it. No machine of the c
 on another.
 
 So an agent on a member can hand you a trick with `collie trick propose <folder>`. The files go to the
-lead and wait there, unused, as a card on the Hill. Nothing runs until you tap "Switch it on" on that
+lead and wait there, unused, as a card in Asks. Nothing runs until you tap "Switch it on" on that
 card. `collie trick guide` tells an agent how to write a trick.
 
 A tap on a dialog card of a member's pane goes to that member's own ask route, as it does on the
@@ -387,10 +387,10 @@ collie durable attach desk --socket /run/user/1000/desk/app.sock --restart
 collie crew join <lead-address> --label desk-agents
 ```
 
-One Collie carries one terminal multiplexer and every durable agent attached to it, so a Herdr instance
+One instance carries one terminal multiplexer and every durable agent attached to it, so a Herdr instance
 and its durable agents are one peer, and it needs no label of its own. A durable-only instance
 (`COLLIE_MUX=durable`) is a peer of its own. It joins under the host name unless you pass `--label` (a named
-instance joins as `<hostname>-<instance>`), and the lead refuses a name that is taken, so give it a name when
+instance `collie-<name>` joins as `<hostname>-<name>`), and the lead refuses a name that is taken, so give it a name when
 another peer already uses that host.
 
 | What | Where it happens |
@@ -440,45 +440,48 @@ read well.
 > answers "That machine's Collie is older and cannot keep pins. Update it." Run `collie crew update --all`
 > to level the crew ([Update a crew](upgrading.md#updating-the-rest-of-the-crew)).
 
-## Decisions from any machine
+## Asks from any machine
 
-An agent on any machine of the crew can put a Decision on the Hill with `collie hill post`, and follow
-it up with `collie hill status`, `withdraw` and `list`. The crew has one Hill, on the lead. The phone
-shows every Decision there, with the machine it came from on its first line.
+An agent on any machine of the crew can send an ask with `collie walky ask`, and follow it up with
+`collie walky status`, `asks` and `cancel`. The crew has one Asks list, on the lead. The phone shows every
+ask there, with the machine it came from on its first line.
 
-A member checks its own switches first: with the Hill or WalkyTalky off on that machine, the post is
-refused there. It reads the images from its own disk, under the same rules as on the lead, and sends
-them to the lead before the post. The lead checks the member's signature, and takes the machine from
-it. A member cannot post for a session of another machine, and its `--reply-to` and `--about` must
-name a session on that same machine.
+A member checks its own switches first: with Asks or WalkyTalky off on that machine, the ask is refused
+there. It reads the images from its own disk, under the same rules as on the lead, and sends them to the
+lead before the ask. The lead checks the member's signature, and takes the machine from it. A member
+cannot ask for a session of another machine. A member takes no `--file` in an ask, and refuses it with
+"linked files work on the lead's own sessions in this build; send the ask again without --file". A member's
+sessions get no reminder of their open asks ([How an agent is
+reminded](asks.md#how-an-agent-is-reminded)).
 
-Your answer goes back to the session as a WalkyTalky message, through the lead. When the session's
-machine is not answering, the phone says "laptop is not answering. Your answer was not sent." The
-card stays open, and you can answer again when the machine is back. A Decision is never closed
-because its machine went away. Dismiss still closes the card: the phone then says the session was not
-told.
+Your answers go back to the session as a WalkyTalky message, through the lead. When the session's
+machine is not answering, the phone says "laptop is not answering. Your answer was not sent." The ask
+stays open, and you can answer again when the machine is back. An ask is never closed because its
+machine went away. Dismiss still closes a card of a trick or of Collie: the phone then says the session
+was not told.
 
-The Hill is an experiment, off until switched on. A member with no Hill switch file of its own follows
-the lead: it does not refuse the post or the image, it sends them, and the lead's switch decides. A
-lead with the Hill off refuses with "the Hill is off on the lead of this crew; your person can switch
-it on in Settings, Tricks and the Hill, on the phone". Only a member whose own switch says off refuses on its
-own machine.
+Asks is an experiment, off until switched on. A member with no Asks switch file of its own follows the
+lead: it does not refuse the ask or the image, it sends them, and the lead's switch decides. A lead with
+Asks off refuses, and the refusal says that your person can switch it on in Settings, Tricks, on the
+phone. Only a member whose own switch says off refuses on its own machine.
 
 A machine removed from the crew is another matter. After `collie crew remove` on the lead, or
 `collie leave` on the member, the cards whose answer would go to that machine close as undeliverable
 at the next look, with nothing typed. No answer can reach that machine any more.
 
-When the lead does not answer, `collie hill post` says so, exits 5, and posts nothing. When the answer
-comes late, it says the post is not confirmed, and exits 5. Either way it prints the command to send
-the same post again, with its `--request-id`: the lead keeps one Decision for it.
+When the lead does not answer, `collie walky ask` says so, exits 5, and sends nothing. When the answer
+comes late, it says the ask is not confirmed, and exits 5. Either way it prints the command to send
+the same ask again, with its `--request-id`: the lead keeps one ask for it.
 
-One machine's agents hold at most 40 open Decisions on the lead, and ring the phone at most four
-times an hour. All members together ring it at most six times an hour, so the lead's own sessions
-always keep a share.
+One machine's agents hold at most 40 open asks on the lead.
 
-> **Note.** Decisions from a member need Collie 1.29.0 on the lead and on that member. An older lead
-> is refused with "the lead runs a Collie older than 1.29.0", and the post is not sent. Post from a
-> session on the lead machine, or run `collie crew update --all` to level the crew
+> **Note.** An ask from a member needs a lead that takes asks from other machines. A lead below 1.29.0
+> does not, and the member says "the lead (`<name>`) runs a Collie older than 1.29.0, which takes no asks
+> from other machines: update the lead, or ask from a session on the lead machine". A lead from 1.29.0 on
+> that does not know asks yet takes the ask as a plain card. The member takes it back at once and says
+> "the lead of this crew runs a Collie that does not know asks; the post was taken back. Update the lead,
+> or ask from a session on the lead". In both cases nothing is left open. Ask from a session on the lead
+> machine, or run `collie crew update --all` to level the crew
 > ([Update a crew](upgrading.md#updating-the-rest-of-the-crew)).
 
 ## Tricks that read files on every machine
@@ -556,9 +559,9 @@ as the lead.
 
 The deputy trusts what its lead says you approved. It cannot see your yes on the lead. Before a trick
 starts, the deputy checks that its code is the version the lead names. A trick that does not match does
-not start, and the Hill says so after the takeover, with an OK button. It also checks that the trick
-asks for the rights the lead says you approved. A trick that asks for other rights stays off, and the
-Hill says "The trick `<name>` is off after the takeover". Read its rights in Settings → Tricks and the Hill before you
+not start, and Asks says so after the takeover, with an OK button. It also checks that the trick
+asks for the rights the lead says you approved. A trick that asks for other rights stays off, and
+Asks says "The trick `<name>` is off after the takeover". Read its rights in Settings → Tricks before you
 switch it on. When the deputy
 already has a trick folder of that name, Collie leaves the folder as it is, runs the approved version,
 and shows the folder's own code as a new version that waits for your yes.
@@ -570,12 +573,12 @@ The copy holds each trick's `config.toml` and its state folder. A token or key i
 the deputy, until it stops being the deputy: a trick may keep a login token in its state folder. When
 the deputy changes, the old one removes its copy.
 
-### Open questions on the Hill come along
+### Open asks come along
 
-The lead also keeps a copy of its Hill's open Decisions on its deputy, with their pictures, up to 32 MB
+The lead also keeps a copy of its open asks on its deputy, with their pictures, up to 32 MB
 of pictures, newest first. The deputy shows none of them while the lead is alive. Its standby page says
 how many come along, and the Take over button or `collie promote` on the deputy puts them on the
-deputy's Hill. Each keeps its place, and no phone gets a second notification for it.
+deputy's Asks. Each keeps its place.
 
 A picture that did not reach the deputy is left out, and the card says
 "A picture stayed on `<old lead>`." A question from a trick that did not start on the deputy closes,
@@ -602,12 +605,12 @@ Known limits:
 > question along. An answer you gave on the lead in the last seconds before it went down may not have
 > reached the deputy yet, so that question can be open again there.
 
-## A machine can run several Collies
+## A machine can run several instances
 
 A crew member is one Collie instance: one bridge and one multiplexer. One machine can run more than
 one, for example the Herdr TUI and the Herdr core side by side, and each is its own member. A member
-that is not the default instance joins as `<hostname>-<instance>` unless you pass `--label`.
-[Two Collies on one machine](multiplexers.md#two-collies-on-one-machine) has the steps.
+that is not the first instance (`collie`) joins as `<hostname>-<name>` for the instance `collie-<name>`, so the member id keeps the short part, unless you pass `--label`.
+[Two instances on one machine](multiplexers.md#two-instances-on-one-machine) has the steps.
 
 Each member sends its host name with its status. The app groups members that report the same host
 into one machine. The Crew page draws one card per machine, with a line for each instance, and the
@@ -623,7 +626,7 @@ A machine has a health that sums its instances:
 | down | No instance answers |
 
 When a machine runs two instances, a pane's chip reads `<host> · <mux>`, for example
-`bluefin · herdr-core`. On a crew where every machine runs one instance, the chip shows the member
+`lodge · herdr-core`. On a crew where every machine runs one instance, the chip shows the member
 name as before. `collie status` and `collie crew status` group members under their host in the same
 way.
 
@@ -636,21 +639,21 @@ report them, never `0`, and a member with no `host` is a machine of its own.
 
 ## Machines
 
-Every Collie measures its own machine, the lead keeps a day of it for each machine in the crew, and
+Every instance measures its own machine, the lead keeps a day of it for each machine in the crew, and
 the Machines pages show it and hold the alert rules.
 
-**Open the list from Settings, Devices and machines.** It is there on a collie that runs on its own
+**Open the list from Settings, Devices and machines.** It is there on an instance that runs on its own
 too, as one machine. On a lead with a crew, a member's sheet on the Crew page links to that machine's
 own page with **Load and alerts**.
 
-Only a lead, or a collie on its own, keeps the list. A crew member opened directly says there is no
+Only a lead, or an instance on its own, keeps the list. A crew member opened directly says there is no
 machine list on it; open the page on the lead.
 
-Each Collie reads its CPU, memory, disks and network on the same tick that already watches your panes, so
+Each instance reads its CPU, memory, disks and network on the same tick that already watches your panes, so
 nothing new runs in the background. It reads them about every 15 to 25 seconds. The lead reads its own
 every 5 seconds while a phone has the Machines pages or the Crew tab open. Either way, every minute
 gets at least one reading. A member sends its last reading with the answer it already gives the lead. The lead keeps one point per minute for
-each machine, for 24 hours. A Collie with no crew keeps the same day for its own machine.
+each machine, for 24 hours. An instance with no crew keeps the same day for its own machine.
 
 | what | Linux | macOS | Windows |
 | --- | --- | --- | --- |
@@ -697,7 +700,7 @@ keeps its old time. A member whose sampler hangs therefore shows a gap, not a fl
 
 - **A deputy that takes over starts with no alert rules and no history.** Both files live on the old
   lead. Set the rules again on the new lead.
-- **A collie on its own that becomes a lead drops its own history.** On its own it names its machine
+- **An instance on its own that becomes a lead drops its own history.** On its own it names its machine
   `local`. As a lead it uses its member id, and the `local` points and rules go.
 - **A machine removed from the crew takes its history and its alert rules with it.**
 
@@ -739,7 +742,7 @@ you opened it from. Only Status reads the history; Alerts reads nothing.
 **A card names what is wrong in words.** A machine that is not answering shows its health and the age
 of its last reading, and no numbers, because a stale 12% next to the word "unreachable" reads as a calm
 machine. A machine that answers but has sent no new reading for two minutes shows its numbers greyed,
-with a clock and the age of its last reading. A member that still runs a Collie from before it reported
+with a clock and the age of its last reading. A member that still runs a build from before it reported
 load says "Update this machine to see its load", and its page shows no charts. Its Alerts view says the
 machine needs an update. A metric whose alert is
 firing turns its number and its small chart red, and the card says "Alert firing: CPU". The disk figure
@@ -780,7 +783,7 @@ A new rule starts at 90% for 10 minutes. Every change posts the whole set of rul
 changing the CPU threshold never drops the memory or disk rule. The card shows Saving, Saved or Could not save
 in its own status line, and after a failure it shows the rules the bridge last reported.
 
-The push goes to every device subscribed to this Collie. The card links to Settings, Notifications, where you
+The push goes to every device subscribed to this instance. The card links to Settings, Notifications, where you
 choose which alerts you get.
 
 ## Starting something on a machine
@@ -800,7 +803,7 @@ command and the folder you pick all belong to the machine you picked, and that m
   lead. The folders list, the Recent and Favourite rows, stays each machine's own, and the page
   checks the folder on that machine's disk.
 - **A New worktree is made on the machine you pick.** That machine needs git and a multiplexer
-  that opens a space. Herdr, the Herdr core, tmux, tuios, tern and Rex open one; zellij does not. When
+  that opens a space. Herdr, the Herdr core, tmux, tuios, Tern and Rex open one; zellij does not. When
   the machine cannot, the switch stays, off, and says why.
 - **A member from before 1.19.0 starts nothing by name.** The page lists its choices, disabled, with
   the reason "this machine runs an older Collie". Update the member to start agents on it
@@ -881,7 +884,7 @@ run `collie update` there, bring it to 1.8.x or newer, and the lead picks it up 
 | --- | --- | --- |
 | `COLLIE_PACK_TIMEOUT_MS` | `COLLIE_CREW_TIMEOUT_MS` | Gone in 1.9.0. A 1.9.0 build reads the crew key only, so an unrenamed old key gives you the default budget |
 | `COLLIE_PACK_HELLO_TIMEOUT_MS` | `COLLIE_CREW_HELLO_TIMEOUT_MS` | The same |
-| `pack-trust.json`, `pack-ops.json`, `pack-runtime.json` | `crew-trust.json`, `crew-ops.json`, `crew-runtime.json` | Renamed once by 1.8.x, in `~/.local/state/collie/`. Gone in 1.9.0: a directory that never saw 1.8.x is named at start and the collie stays solo |
+| `pack-trust.json`, `pack-ops.json`, `pack-runtime.json` | `crew-trust.json`, `crew-ops.json`, `crew-runtime.json` | Renamed once by 1.8.x, in `~/.local/state/collie/`. Gone in 1.9.0: a directory that never saw 1.8.x is named at start and the instance stays solo |
 | `[pack]` | `[crew]` | The prefix on the crew's own journal lines |
 | `/pack/v1/…` | `/crew/v1/…` | Every path on the lead-to-member link. Gone in 1.9.0 |
 | `PACK_PROTOCOL.md` | [`CREW_PROTOCOL.md`](../CREW_PROTOCOL.md) | The wire contract itself |

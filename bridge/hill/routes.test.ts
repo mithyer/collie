@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -7,7 +7,7 @@ import { join } from "node:path";
 import type { BeaconMatcher } from "../beacon/decorate.ts";
 import type { AuditEntry } from "../audit.ts";
 import { HOST } from "../host.ts";
-import { HILL_CLEAR_UNSAVED_TEXT, HILL_LOCAL_TEXT, HILL_OFF_TEXT, HILL_RID_REUSED, HILL_UNSAVED_TEXT, hillAnswerRoute, hillClearRoute, hillListRoute, hillSpokenClearRoute, pairedDeviceId, withHillRev } from "../server.ts";
+import { HILL_CLEAR_UNSAVED_TEXT, HILL_LOCAL_TEXT, HILL_OFF_TEXT, HILL_RID_REUSED, HILL_UNSAVED_TEXT, hillAnswerRoute, hillAnswersRoute, hillClearRoute, hillListRoute, hillSpokenClearRoute, pairedDeviceId, withHillRev } from "../server.ts";
 import type { SnapshotResponse } from "../types.ts";
 import type { WalkyHost, WalkyPane } from "../walky/deliver.ts";
 import { WalkyLog } from "../walky/log.ts";
@@ -16,6 +16,7 @@ import { walkySocketPath, WalkyServer, type PlaceTarget } from "../walky/socket.
 import { parseJsonObject, type JsonObject } from "../../web/src/lib/json.ts";
 import { memoryHillReceipts, type HillReceiptSurface } from "./receipts.ts";
 import { hillDeviceId, HillService, type HillServiceDeps } from "./service.ts";
+import { AskRemindBook, type PaneAgentSession } from "./remind.ts";
 import { HillStore } from "./store.ts";
 import { walkyPlace, walkySend } from "./walky.ts";
 
@@ -88,7 +89,7 @@ function rig(over: Partial<HillServiceDeps> = {}): Rig {
     now: () => 1000,
     mintId: () => {
       n += 1;
-      return `dc_e2e${String(n).padStart(9, "0")}`;
+      return `ak_e2e${String(n).padStart(9, "0")}`;
     },
     ...over,
   });
@@ -165,12 +166,12 @@ describe("POST /api/hill/clear", () => {
   test("ids: the named closed ones go; an open one and an unknown one come back skipped", async () => {
     const r = rig();
     const { open, answered } = await twoDecisions(r);
-    const res = hillClearRoute(r.hill, { ids: [answered, open, "dc_unknown00001"] }, ctx);
+    const res = hillClearRoute(r.hill, { ids: [answered, open, "ak_unknown00001"] }, ctx);
     expect(await res.json()).toEqual({
       cleared: 1,
       skipped: [
         { id: open, reason: "open" },
-        { id: "dc_unknown00001", reason: "missing" },
+        { id: "ak_unknown00001", reason: "missing" },
       ],
     });
     expect(r.hill.decision(open)?.state).toBe("open");
@@ -179,7 +180,7 @@ describe("POST /api/hill/clear", () => {
   test("a body of another shape is a 400 and clears nothing", async () => {
     const r = rig();
     const { answered } = await twoDecisions(r);
-    for (const body of [undefined, null, [], "all", { ids: "dc_aaaaaaaaaaa1" }, { ids: [1] }, { ids: ["not an id"] }, { all: true }, { ids: [], extra: 1 }, { ids: Array.from({ length: 201 }, () => answered) }]) {
+    for (const body of [undefined, null, [], "all", { ids: "ak_aaaaaaaaaaa1" }, { ids: [1] }, { ids: ["not an id"] }, { all: true }, { ids: [], extra: 1 }, { ids: Array.from({ length: 201 }, () => answered) }]) {
       expect(hillClearRoute(r.hill, body, ctx).status).toBe(400);
     }
     expect(r.hill.decision(answered)?.state).toBe("answered");
@@ -307,7 +308,7 @@ describe("POST /api/hill/answer", () => {
   });
 
   test("a bridge built without the hill answers 404", async () => {
-    expect((await hillAnswerRoute(undefined, answerBody("dc_aaaaaaaaaaa1", "yes", null), { device: null, acceptEncoding: null })).status).toBe(404);
+    expect((await hillAnswerRoute(undefined, answerBody("ak_aaaaaaaaaaa1", "yes", null), { device: null, acceptEncoding: null })).status).toBe(404);
   });
 });
 
@@ -337,6 +338,11 @@ describe("the routes' gates, pinned by source", () => {
     const walky = routeBody('if (pathname === "/api/walky" && req.method === "POST") {');
     expect(walky).toContain('browserGate("write")');
     expect(HILL_LOCAL_TEXT).toContain("this machine");
+  });
+
+  test("there is no test-card route: `/api/hill/test` is no route of the server, so it answers the unknown-route 404", () => {
+    expect(src).not.toContain("/api/hill/test");
+    expect(existsSync(join(import.meta.dir, "test-card.ts"))).toBe(false);
   });
 });
 
@@ -403,12 +409,12 @@ describe("end to end", () => {
 
     const markers = [{ namespace: "tmux", scope: "/tmp/tmux-1/default", pane: "%1" }];
     const answer = await overSocket(walkySocketPath(r.stateDir), { v: 1, op: "hill.post", markers, ...post, replyTo: "local/%2", text: "optional" });
-    expect(answer).toMatchObject({ ok: true, decision: { id: "dc_e2e000000001", from: { kind: "agent", address: "local/%1#aaaa" }, replyTo: "local/%2#bbbb" } });
+    expect(answer).toMatchObject({ ok: true, decision: { id: "ak_e2e000000001", from: { kind: "agent", address: "local/%1#aaaa" }, replyTo: "local/%2#bbbb" } });
 
     const list = await hillListRoute(r.hill, null, null).json();
-    expect(list).toMatchObject({ open: [{ id: "dc_e2e000000001", recommends: { intent: "yes" } }] });
+    expect(list).toMatchObject({ open: [{ id: "ak_e2e000000001", recommends: { intent: "yes" } }] });
 
-    const res = await hillAnswerRoute(r.hill, answerBody("dc_e2e000000001", "yes", "Not before the browser leg is green."), { device: "Pixel 9", acceptEncoding: null });
+    const res = await hillAnswerRoute(r.hill, answerBody("ak_e2e000000001", "yes", "Not before the browser leg is green."), { device: "Pixel 9", acceptEncoding: null });
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({ rid: RID, code: "ok", reason: null, state: "answered", delivery: "typed", trick: "none", at: 1000 });
 
@@ -416,11 +422,11 @@ describe("end to end", () => {
       {
         paneId: "%2",
         // The answer goes to another session than the poster's: no title, no label (the poster's words).
-        text: "[walky-talky wt_e2e0000001] from operator \"Pixel 9\"\nAnswer to dc_e2e000000001\nOption: yes\nNot before the browser leg is green.\nRead the decision with: collie hill status dc_e2e000000001",
+        text: "[walky-talky wt_e2e0000001] from operator \"Pixel 9\"\nAnswer to ak_e2e000000001\nOption: yes\nNot before the browser leg is green.\nRead the ask with: collie walky status ak_e2e000000001\n[/walky-talky wt_e2e0000001]",
       },
     ]);
     expect(r.walky.status("wt_e2e0000001").message).toMatchObject({ kind: "operator", from: { label: "Pixel 9", address: null } });
-    const after = await overSocket(walkySocketPath(r.stateDir), { v: 1, op: "hill.status", markers, id: "dc_e2e000000001" });
+    const after = await overSocket(walkySocketPath(r.stateDir), { v: 1, op: "hill.status", markers, id: "ak_e2e000000001" });
     expect(after).toMatchObject({ ok: true, decision: { state: "answered", answer: { intent: "yes", by: "Pixel 9", delivery: "typed" } } });
   });
 });
@@ -434,6 +440,41 @@ describe("the second Clear through the real walky send (1.29.0)", () => {
     expect(await answer.json()).toEqual({ cleared: 1 });
     expect(r.hill.list().open).toEqual([]);
     expect(r.hill.clearedState(id)).toBe("withdrawn");
+    expect(r.typed).toEqual([]);
+  });
+});
+
+describe("the agent session id never leaves the bridge (.adr/0180)", () => {
+  test("no web route, no socket answer and no audit line holds a stamped ask's conversation id, open, ended or closed", async () => {
+    const SECRET = "c0ffee00-secret-conversation-id";
+    let named: PaneAgentSession | null = { current: SECRET, previous: null, process: { pid: 4242, startTime: 77 }, startSource: "startup" };
+    const audit: AuditEntry[] = [];
+    const r = rig({
+      reminders: new AskRemindBook(),
+      paneAddress: (session, paneId) => (session === "main" && paneId === "%1" ? "local/%1#aaaa" : null),
+      paneAgentSession: (session, paneId) => (session === "main" && paneId === "%1" ? named : null),
+      panePresent: () => true,
+      processAlive: () => false,
+      audit: (entry) => audit.push(entry),
+    });
+    const from = r.hill.agentSender(panes[0]!, "local/%1#aaaa");
+    const where = { session: "main", paneId: "%1" };
+    const outputs: unknown[] = [];
+    const first = await r.hill.askPost(from, { ...post, ask: { words: false, files: [] } }, where);
+    if (!first.ok) throw new Error(first.error);
+    outputs.push(first, await r.hill.askOpen(from, where), await r.hill.askStatus(from, first.decision.id), await hillListRoute(r.hill, null, null).json());
+    // The agent exits: the ask is kept, ended; every answer path refuses and says why.
+    named = null;
+    r.hill.sweep(2000);
+    outputs.push(await hillListRoute(r.hill, null, null).json());
+    outputs.push(await (await hillAnswerRoute(r.hill, answerBody(first.decision.id, "yes", null), { device: "Pixel 9", acceptEncoding: null })).json());
+    outputs.push(await (await hillAnswersRoute(r.hill, { rid: OTHER_RID, answers: [{ id: first.decision.id, intent: "yes", text: null }] }, { device: "Pixel 9", acceptEncoding: null })).json());
+    outputs.push(r.hill.askRemind(from, where, { kind: "prompt", hash: null, at: 2000, sessionId: SECRET }));
+    outputs.push(await r.hill.askCancel(from, first.decision.id, { answered: false, because: null }, where), await hillListRoute(r.hill, null, null).json());
+    const text = JSON.stringify([outputs, audit]);
+    expect(text).toContain(first.decision.id);
+    expect(text).toContain("endedAt");
+    expect(text).not.toContain(SECRET);
     expect(r.typed).toEqual([]);
   });
 });

@@ -87,6 +87,17 @@ describe("parity with the old walk on the real corpus", () => {
   // Measured against the walk this replaced, on every Claude capture: the same 17 screens have a box,
   // the rest are refused. The one addition is the hand-built clipped-popup screen, the bug itself.
   const BOXES = new Set([
+    // 2.1.336, the file mention proofs (ADR 0208): a live box with text, the @ list under it or gone.
+    "claude--v2-1-336-at-ends-on-form--w120.txt",
+    "claude--v2-1-336-at-ends-on-form-spaced--w120.txt",
+    "claude--v2-1-336-at-ends-on-form-spaced-space--w120.txt",
+    "claude--v2-1-336-at-ends-on-form-space--w120.txt",
+    "claude--v2-1-336-at-picked--w120.txt",
+    "claude--v2-1-336-at-picked-spaced--w120.txt",
+    "claude--v2-1-336-at-popup--w120.txt",
+    "claude--v2-1-336-at-popup--w60.txt",
+    "claude--v2-1-336-at-start--w120.txt",
+    "claude--v2-1-336-at-start-space--w120.txt",
     // herdr-core captures (M78 spec 04), plain text: the box is found by its rules alone.
     "claude--v21314-core-draft--w120.txt",
     "claude--v21314-core-draft--w60.txt",
@@ -239,6 +250,23 @@ describe("parity with the old walk on the real corpus", () => {
     "claude--v2323-rc-on-slash-list--w100.txt",
     // A draft taller than the box (2.1.331): the `↑ 5 more` edge stands where the `❯` row would be.
     "claude--v2331-draft-scrolled-up--w59.txt",
+    // Claude Code 2.1.333's agents panel (lab 2026-12-01, issue 885): under the box with no, an empty or a slow
+    // statusline, and a fresh box before a slow statusline prints. An agent's own view opened from the panel has a
+    // box of its own (issue 879); with the focus in that box or on the panel's `❯ ◯ main` row this walk finds none.
+    "claude--v2-1-333-agents-panel-statusline-gap--w120.txt",
+    "claude--v2-1-333-agents-panel-statusline-gap-tick--w120.txt",
+    "claude--v2-1-333-agents-panel-statusline-gap--w82.txt",
+    "claude--v2-1-333-agents-panel-statusline-gap--w40.txt",
+    "claude--v2-1-333-agents-panel-no-statusline--w120.txt",
+    "claude--v2-1-333-agents-panel-no-statusline--w82.txt",
+    "claude--v2-1-333-agents-panel-slow-statusline--w120.txt",
+    "claude--v2-1-333-agents-panel-slow-statusline--w82.txt",
+    "claude--v2-1-333-statusline-not-drawn--w120.txt",
+    "claude--v2-1-333-agent-view--w120.txt",
+    "claude--v2-1-333-agent-view--w82.txt",
+    // The panel focused (`❯ ● main`) on the rule, and issue 885's 2.1.325 layout (the report's shape, neutral words).
+    "claude--v2-1-333-agents-panel-focused--w120.txt",
+    "claude--v2-1-325-agents-panel-statusline-gap--w165.txt",
     "claude--working-esc-to-interrupt.txt",
     "claude--working.txt",
     // Claude Code 2.1.325 `/login` (2026-11-15): the sign-in field is a box of its own layout
@@ -493,6 +521,11 @@ describe("invariant: rows appended below a box never change the box or its draft
     "claude--v21314-core-slash-list--w120.txt": true,
     // 2.1.323's whole slash list with Remote Control on, the same shape.
     "claude--v2323-rc-on-slash-list--w100.txt": true,
+    // 2.1.333's agent view (issue 879): the panel under the agent's box holds `❯ ● general-purpose`.
+    "claude--v2-1-333-agent-view--w120.txt": true,
+    "claude--v2-1-333-agent-view--w82.txt": true,
+    // 2.1.333's focused panel: `❯ ● main` under the box, the 2.1.301 class.
+    "claude--v2-1-333-agents-panel-focused--w120.txt": true,
   } satisfies Record<string, true>;
 
   it.each(BOX_FIXTURES.filter((name) => !Object.hasOwn(POINTER_TAILS, name) && !SIGN_IN.includes(name)))("%s", (name) => {

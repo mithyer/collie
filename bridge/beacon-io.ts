@@ -25,13 +25,15 @@ import { readStartTimeWith, startTimeProbe, type StartTimeCommand } from "./beac
 import { HOST } from "./host.ts";
 import { win32StartTime } from "./win32-process.ts";
 import { parseEdge } from "./beacon/parse.ts";
-import type { SavedSource, SourceStore } from "./surface/edges.ts";
+import { promptStateOf, type SavedSource, type SourceStore } from "./surface/edges.ts";
+import { parseProcRelayRow, parsePsRow, type ProcessRow, type ProcessTable } from "./surface/relay.ts";
 import { asJsonNumber, asJsonObject, asJsonString, parseJson } from "../web/src/lib/json.ts";
 import { beaconsDir, BEACON_FILE_SUFFIX, EDGE_FILE, edgesDir } from "./beacon/paths.ts";
 import type { BeaconDirectory, BeaconLiveness, BeaconSweepDeps } from "./beacon/reader.ts";
 import type { JsonValue } from "./json.ts";
 import type { Environment } from "../cli/context.ts";
 import { claudeSettingsTargets, markedCommandIn } from "../cli/hooks.ts";
+import { documentCarriesNativeHooks, hooksJsonPath } from "../cli/codex-native.ts";
 
 /**
  * The beacon directory on disk.
@@ -186,6 +188,78 @@ export function procBeaconLiveness(deps: ProcLivenessDeps = {}): BeaconLiveness 
   };
 }
 
+/** The `ps` run that reads one process's parent, start and name on macOS: the pid probe's locale and zone. */
+const PS_ROW_COMMAND = { file: "/bin/ps", env: { LC_ALL: "C", TZ: "UTC0" }, timeoutMs: 1000 } as const;
+
+/** The seams of the real process table. Production leaves all of them; a test pins the platform and the reads. */
+export interface ProcTableDeps {
+  readonly platform?: NodeJS.Platform;
+  /** One file's text, or null. Defaults to a real read. */
+  readonly readText?: (path: string) => string | null;
+  /** The stdout of `ps -o ppid=,lstart=,args= -p <pid>`, or null when it failed. Defaults to a real `execFile`. */
+  readonly ps?: (pid: number) => Promise<string | null>;
+  /** Fast in-process existence check run before forking `ps` on macOS. Defaults to `process.kill(pid, 0)`. */
+  readonly isAlive?: (pid: number) => boolean;
+  readonly now?: () => number;
+}
+
+async function runPsRow(pid: number): Promise<string | null> {
+  try {
+    const { stdout } = await execFileAsync(PS_ROW_COMMAND.file, ["-o", "ppid=,lstart=,args=", "-p", String(pid)], {
+      encoding: "utf8",
+      env: { ...PS_ROW_COMMAND.env },
+      timeout: PS_ROW_COMMAND.timeoutMs,
+      windowsHide: true,
+    });
+    return stdout;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The process table the edge router walks for a viewer in front (surface/relay.ts): `/proc/<pid>/stat` and
+ * `/proc/<pid>/cmdline` on Linux, one `ps -o ppid=,lstart=,args=` run on macOS (kept for
+ * {@link COMMAND_PROBE_CACHE_MS}, like the pid probe's, and never run for a pid that is gone), nothing elsewhere. The start time is the pid probe's
+ * unit on both, so it compares with `EdgeRecord.pidStartTime`. Every failure is null. It reads and never writes.
+ */
+export function procProcessTable(deps: ProcTableDeps = {}): ProcessTable {
+  const platform = deps.platform ?? HOST.platform;
+  const readText = deps.readText ?? readTextOrNull;
+  const ps = deps.ps ?? runPsRow;
+  const isAlive = deps.isAlive ?? defaultPidAlive;
+  const now = deps.now ?? Date.now;
+  const cache = new Map<number, { at: number; row: Promise<ProcessRow | null> }>();
+  return {
+    row(pid: number): Promise<ProcessRow | null> {
+      if (!Number.isSafeInteger(pid) || pid <= 0) return Promise.resolve(null);
+      if (platform === "linux") {
+        const stat = readText(`/proc/${String(pid)}/stat`);
+        const cmdline = readText(`/proc/${String(pid)}/cmdline`);
+        return Promise.resolve(stat === null || cmdline === null ? null : parseProcRelayRow(stat, cmdline));
+      }
+      if (platform !== "darwin") return Promise.resolve(null);
+      if (!isAlive(pid)) {
+        cache.delete(pid);
+        return Promise.resolve(null);
+      }
+      const at = now();
+      const hit = cache.get(pid);
+      if (hit !== undefined && at - hit.at < COMMAND_PROBE_CACHE_MS) return hit.row;
+      const row = ps(pid)
+        .then((text) => (text === null ? null : parsePsRow(text)))
+        .catch(() => null);
+      if (hit === undefined && cache.size >= COMMAND_PROBE_CACHE_MAX) {
+        const oldest = cache.keys().next().value;
+        if (oldest !== undefined) cache.delete(oldest);
+      }
+      cache.delete(pid);
+      cache.set(pid, { at, row });
+      return row;
+    },
+  };
+}
+
 /** The seams of {@link readStartTimeSync}: the same as the reader's, with a synchronous run. */
 export interface SyncProbeDeps {
   readonly platform?: NodeJS.Platform;
@@ -280,6 +354,11 @@ export function documentCarriesOurHooks(text: string): boolean {
  * agent, not that every pane will. An operator with hooks in one profile and not another gets sight
  * in the profile they installed it in and the honest "no beacon ⇒ unknown" everywhere else, which is
  * exactly what the join already does per pane.
+ *
+ * The harnesses are Claude (its settings files) and Codex (its `hooks.json`, written by `collie hooks
+ * install codex --native`, cli/codex-native.ts). Codex's notify line does not count: it writes edges
+ * and never a beacon. Without the Codex file here, a host that runs only Codex would never see the
+ * beacons its hooks write. The file is found from the bridge's own `CODEX_HOME`, else `~/.codex`.
  */
 export function hooksInstalledProbe(deps: HooksProbeDeps): () => boolean {
   const clock = deps.now ?? Date.now;
@@ -290,10 +369,13 @@ export function hooksInstalledProbe(deps: HooksProbeDeps): () => boolean {
     const now = clock();
     if (now - checkedAt < HOOKS_PROBE_TTL_MS) return answer;
     checkedAt = now;
-    answer = claudeSettingsTargets({ home: deps.home, env: deps.env }).some((target) => {
-      const text = read(target.path);
-      return text !== null && documentCarriesOurHooks(text);
-    });
+    const carries = (path: string, ours: (text: string) => boolean): boolean => {
+      const text = read(path);
+      return text !== null && ours(text);
+    };
+    answer =
+      claudeSettingsTargets({ home: deps.home, env: deps.env }).some((target) => carries(target.path, documentCarriesOurHooks)) ||
+      carries(hooksJsonPath({ home: deps.home, env: deps.env }), documentCarriesNativeHooks);
     return answer;
   };
 }
@@ -443,7 +525,10 @@ export function fileSourceStore(stateDir: string): SourceStore {
         const record = object?.record === undefined ? null : parseEdge(JSON.stringify(object.record));
         if (session === undefined || paneId === undefined || record === null) continue;
         const modelAt = asJsonNumber(object?.modelAt);
-        out.push(modelAt !== undefined && Number.isFinite(modelAt) ? { session, paneId, record, modelAt } : { session, paneId, record });
+        const prompt = promptStateOf(object?.prompt);
+        const base = { session, paneId, record };
+        const timed = modelAt !== undefined && Number.isFinite(modelAt) ? { ...base, modelAt } : base;
+        out.push(prompt === "unknown" ? timed : { ...timed, prompt });
       }
       return out;
     },

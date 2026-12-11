@@ -26,7 +26,7 @@ let next = 0;
 /** A decision id of the contract's shape, unique per fixture. */
 function id(): string {
   next += 1;
-  return `dc_k3m9x2p7q${String(next).padStart(3, "0")}`;
+  return `ak_k3m9x2p7q${String(next).padStart(3, "0")}`;
 }
 
 /** What a fixture says: the fields it sets, who sent it and how many minutes ago. */
@@ -1013,7 +1013,7 @@ export const proposalNeedsSettings = initProposal(false, true);
 /** 66: a trick stopped because its rights changed since the person's yes (fault B), OK alone. */
 export const rightsMoved = decision({
   title: "Browser leg changed its rights",
-  summary: "Collie now reads other rights in this trick than the ones you said yes to, so the trick stopped. Read its rights in Settings → Tricks and the Hill, and switch it on again if you want it.",
+  summary: "Collie now reads other rights in this trick than the ones you said yes to, so the trick stopped. Read its rights in Settings → Tricks, and switch it on again if you want it.",
   ago: 1,
   from: { kind: "collie", address: null, trickId: null, trickKey: null, memberId: null, harness: null, label: "Collie", host: "lodge", trickHost: null, ref: { type: "rights", id: "legs", hash: "7f".repeat(32) }, name: "Browser leg" },
   target: null,

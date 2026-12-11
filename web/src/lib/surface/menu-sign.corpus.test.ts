@@ -52,20 +52,25 @@ const DIALOGS = ALL.filter((c) => c.state === "dialog");
 const IDLES = ALL.filter((c) => c.state === "idle");
 
 /**
- * The idle fixtures the sign fires on as the bridge applies it. Both are Claude Code's agents panel
+ * The idle fixtures the sign fires on as the bridge applies it. All are Claude Code's agents panel
  * under the box with the panel focused ("↑/↓ to select"): the arrow keys and Enter act on the panel's
- * list there, so the sign is right to read a menu, though the label says idle.
+ * list there, so the sign is right to read a menu, though the label says idle. The list is the guard;
+ * the rate below was 1 % with the first two and is 2 % since 2.1.333's two (issue 885).
  */
-const IDLE_HITS = ["claude--v2301-lab-agents-panel-focused.txt", "claude--v2322-macos-agents-panel-focused--w80.txt"];
+const IDLE_HITS = [
+  "claude--v2301-lab-agents-panel-focused.txt",
+  "claude--v2322-macos-agents-panel-focused--w80.txt",
+  // 2.1.333's focused panel (`❯ ● main`), on the rule and under the blank row of issue 885.
+  "claude--v2-1-333-agents-panel-focused--w120.txt",
+  "claude--v2-1-333-agents-panel-statusline-gap-focused--w120.txt",
+];
 
 /**
- * The dialog fixtures the sign misses as the bridge applies it. Claude Code's agents screen at 40
- * columns: its own box ("describe a task for a new session") is found and reads modal none, and the
- * one hint under it ("enter to return") names no menu verb. The profile names that screen as another
- * screen (`otherScreens`), which the steps refuse on their own; with no box (the profile-free reading)
- * the sign reads its two key hints above the box.
+ * The dialog fixtures the sign misses as the bridge applies it. None since 2026-12-01: Claude Code's agents
+ * screen at 40 columns, whose one hint under its own box ("enter to return") names no menu verb, was the one;
+ * the Surface now reads a box with the profile's `otherScreens` row under it as unreadable.
  */
-const DIALOG_MISSES = ["claude-lab--agents-screen--w40.txt"];
+const DIALOG_MISSES: string[] = [];
 
 describe("the generic menu sign over the fixture corpus", () => {
   it("has both sets to read", () => {
@@ -79,10 +84,10 @@ describe("the generic menu sign over the fixture corpus", () => {
     expect(1 - misses.length / DIALOGS.length).toBeGreaterThanOrEqual(0.98);
   });
 
-  it("as the bridge applies it: fires on at most 1 % of idle fixtures, only the listed ones", () => {
+  it("as the bridge applies it: fires on at most 2 % of idle fixtures, only the listed ones", () => {
     const hits = IDLES.filter((c) => menuSign(c.texts, c.box) !== null).map((c) => c.name);
     expect(hits.toSorted()).toEqual(IDLE_HITS.toSorted());
-    expect(hits.length / IDLES.length).toBeLessThanOrEqual(0.01);
+    expect(hits.length / IDLES.length).toBeLessThanOrEqual(0.02);
   });
 
   it("profile-free (no box): fires on every dialog fixture", () => {
@@ -112,6 +117,10 @@ const ANCHORED_DIALOG_MISSES = [
   "oc--v226-command-palette.txt",
   "oc--v226-models-picker.txt",
   "oc--v1195-slash-comp.txt",
+  // omp 19's Ask form of several questions (issue 866): its options sit above the folded questions and
+  // the Submit row, out of the tail the reading anchors on. Under the omp profile they never read free.
+  "omp--v19-1-1-ask-multi--w89.txt",
+  "omp--v19-2-0-ask-multi--w89.txt",
 ];
 
 /** The one shell screen the anchored reading fires on: a dev server's key list ("press r + enter to restart") that waits for a key. */

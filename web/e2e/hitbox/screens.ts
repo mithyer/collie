@@ -58,7 +58,7 @@ export const SCREENS: ScreenRecipe[] = [
   { id: "sheet-workspace-filter", group: "Sheets", title: "Workspace filter sheet", world: "rich", path: "/", open: (p) => tapByName(p, /^Space /u) },
   { id: "sheet-row-actions", group: "Sheets", title: "A row's actions (long press)", world: "rich", path: "/", open: (p) => hold(p, p.getByRole("button", { name: /needs you/u }).nth(1)) },
   { id: "sheet-new-tab", group: "Sheets", title: "New tab sheet (heading plus)", world: "rich", path: "/", open: (p) => tapByName(p, /^New tab in webapp/u) },
-  { id: "sheet-session-switcher", group: "Sheets", title: "Space switcher sheet", world: "rich", path: "/", open: (p) => tapByName(p, /^Space: /u) },
+  { id: "sheet-session-switcher", group: "Sheets", title: "Group switcher sheet", world: "rich", path: "/", open: (p) => tapByName(p, /^Group: /u) },
 
   // ── A session ────────────────────────────────────────────────────────────
   { id: "session-chat", group: "Session", title: "Session, Chat with composer and belt", world: "kiro", path: PANE },
@@ -75,7 +75,7 @@ export const SCREENS: ScreenRecipe[] = [
   { id: "composer-attach", group: "Session", title: "Composer, attach menu", world: "kiro", path: PANE, open: (p) => tapByName(p, "Attach file") },
 
   // ── Hill ─────────────────────────────────────────────────────────────────
-  { id: "hill", group: "Hill", title: "Hill, open decisions", world: "rich", path: "/hill" },
+  { id: "hill", group: "Hill", title: "Asks, the board", world: "rich", path: "/asks" },
 
   // ── Settings ─────────────────────────────────────────────────────────────
   { id: "settings", group: "Settings", title: "Settings index", world: "rich", path: "/settings" },
@@ -85,7 +85,7 @@ export const SCREENS: ScreenRecipe[] = [
   { id: "settings-voice", group: "Settings", title: "Settings, Voice", world: "rich", path: "/settings/voice" },
   { id: "settings-notifications", group: "Settings", title: "Settings, Notifications", world: "rich", path: "/settings/notifications" },
   { id: "settings-dashboard", group: "Settings", title: "Settings, Dashboard and projects", world: "rich", path: "/settings/dashboard" },
-  { id: "settings-tricks", group: "Settings", title: "Settings, Tricks and the Hill", world: "rich", path: "/settings/tricks" },
+  { id: "settings-tricks", group: "Settings", title: "Settings, Tricks", world: "rich", path: "/settings/tricks" },
   { id: "settings-devices", group: "Settings", title: "Settings, Devices and machines (pairing)", world: "rich", path: "/settings/devices" },
   { id: "settings-privacy", group: "Settings", title: "Settings, Privacy and data", world: "rich", path: "/settings/privacy" },
   { id: "settings-updates", group: "Settings", title: "Settings, Updates and about", world: "rich", path: "/settings/updates" },

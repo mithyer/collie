@@ -55,9 +55,9 @@ export const PHOSPHOR = {
   "copy": "copy", // copy · lucide Copy
   "copy-failed": "x", // the copy failed · lucide X
   "crew": "network", // the crew of machines · lucide Network
-  "decision-dismissed": "x", // a Decision that was dismissed · lucide X
-  "decision-superseded": "arrows-clockwise", // a Decision a newer one replaced · lucide RefreshCw
-  "decision-withdrawn": "arrow-left", // a Decision its poster took back · lucide ArrowLeft
+  "decision-dismissed": "x", // an ask that was dismissed · lucide X
+  "decision-superseded": "arrows-clockwise", // an ask a newer one replaced · lucide RefreshCw
+  "decision-withdrawn": "arrow-left", // an ask its sender took back · lucide ArrowLeft
   "delete": "trash", // delete · lucide Trash2
   "detached-head": "git-commit", // HEAD is on a commit, not a branch · lucide GitCommitHorizontal
   "direct-typing": "keyboard", // keystrokes go straight to the terminal · lucide Keyboard
@@ -106,8 +106,7 @@ export const PHOSPHOR = {
   "harness-tree": "tree-view", // session tree (agent command) · lucide ListTree
   "harnesses": "robot", // harnesses · lucide Bot
   "hide-ignored": "eye-slash", // ignored files are hidden · lucide EyeOff
-  "hill": "mountains", // the Hill, where Decisions wait · lucide Mountain
-  "hill-now": "mountains", // the Hill while a `now` Decision is open · lucide MountainSnow
+  "hill": "mountains", // Asks, where asks wait · lucide Mountain
   "history-screen": "scroll", // the scrollback history screen · lucide ScrollText
   "image": "image", // an image · lucide Image
   "image-next": "caret-right", // the next picture in the picture sheet · lucide ChevronRight
@@ -195,6 +194,14 @@ export const PHOSPHOR = {
   "modifier-lock": "lock", // a modifier key is locked · lucide Lock
   "mods": "plug", // the Mods settings section · lucide Plug
   "more-actions": "dots-three", // open the actions menu of a block · lucide Ellipsis
+  "move-down": "arrow-down", // move a row one step down in its list · lucide ArrowDown
+  "move-left": "arrow-left", // move a row one step left in its strip · lucide ArrowLeft
+  "move-right": "arrow-right", // move a row one step right in its strip · lucide ArrowRight
+  "move-to-bottom": "arrow-line-down", // move a row to the end of its list · lucide ArrowDownToLine
+  "move-to-end": "arrow-line-right", // move a row to the end of its strip · lucide ArrowRightToLine
+  "move-to-start": "arrow-line-left", // move a row to the start of its strip · lucide ArrowLeftToLine
+  "move-to-top": "arrow-line-up", // move a row to the top of its list · lucide ArrowUpToLine
+  "move-up": "arrow-up", // move a row one step up in its list · lucide ArrowUp
   "needs-you": "radio-button", // only panes that need me · lucide CircleDot
   "new-agent": "plus", // start a new agent · lucide Plus
   "new-shell": "terminal-window", // open a new shell · lucide SquareTerminal

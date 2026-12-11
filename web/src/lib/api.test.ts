@@ -36,6 +36,7 @@ import {
   refreshNow,
   removeRecentRun,
   sendKeys,
+  setPaneSeen,
   startLaunch,
   fetchWalkyWho,
   pinItem,
@@ -877,12 +878,12 @@ describe("the Whistle calls", () => {
     expect(seen).toEqual(["GET /api/stt/whistle", "POST /api/stt/whistle", "DELETE /api/stt/whistle"]);
   });
 
-  it("reads and switches the host's provider; Codex carries the consent id, the others carry none", async () => {
+  it("reads and switches the host's provider; the body carries the provider and nothing else", async () => {
     const HOST = {
       provider: "none",
       available: false,
       configuredBy: "none",
-      switchable: { whistle: { ok: true }, codex: { ok: true }, off: { ok: true } },
+      switchable: { whistle: { ok: true }, off: { ok: true } },
     };
     const bodies: unknown[] = [];
     server.use(
@@ -895,12 +896,7 @@ describe("the Whistle calls", () => {
     expect((await fetchSttHost()).provider).toBe("none");
     await setSttHost("whistle");
     await setSttHost("off");
-    await setSttHost("codex", "codex-consent-80d08bef89cd");
-    expect(bodies).toEqual([
-      { provider: "whistle" },
-      { provider: "off" },
-      { provider: "codex", consent: "codex-consent-80d08bef89cd" },
-    ]);
+    expect(bodies).toEqual([{ provider: "whistle" }, { provider: "off" }]);
   });
 
   it("carries the host's refusal code, so Settings can say it in the operator's language", async () => {
@@ -1454,5 +1450,91 @@ describe("the pinned messages routes (M90)", () => {
     const older = await pinItem(undefined, "w1:p2", "u1:0").catch(<TThrown,>(e: TThrown) => e);
     expect(apiErrorFields(older)?.code).toBeUndefined();
     expect(older).toMatchObject({ status: 404 });
+  });
+});
+
+describe("setPaneSeen", () => {
+  it("reads the receipt, and recovers each coded refusal (400, 404, 409) into { ok: false, code, error }", async () => {
+    server.use(http.post(/\/api\/pane\/[^/]+\/seen$/, () => HttpResponse.json({ ok: true, seen: false, changed: true, requestId: "0b9e6a1c-3f2d" })));
+    await expect(setPaneSeen("w1:p1", false)).resolves.toEqual({ ok: true, seen: false, changed: true, requestId: "0b9e6a1c-3f2d" });
+    for (const [status, code] of [[400, "seen.bad_body"], [404, "seen.not_found"], [409, "seen.not_agent"], [409, "seen.not_settled"]] as const) {
+      server.use(http.post(/\/api\/pane\/[^/]+\/seen$/, () => HttpResponse.json({ ok: false, code, error: "the bridge's words" }, { status })));
+      await expect(setPaneSeen("w1:p1", true)).resolves.toEqual({ ok: false, code, error: "the bridge's words" });
+    }
+  });
+
+  it("throws on a 404 with no code: an older bridge has no route, and a client reads paneSeen first", async () => {
+    server.use(http.post(/\/api\/pane\/[^/]+\/seen$/, () => new HttpResponse("not found", { status: 404 })));
+    await expect(setPaneSeen("w1:p1", true)).rejects.toThrow(/404/);
+  });
+
+  it("posts { seen } to /api/pane/:id/seen with scope and closes pane notifications only on seen === true success", async () => {
+    const calls: Array<{ url: string; body: unknown }> = [];
+    const close = vi.fn();
+    Object.defineProperty(navigator, "serviceWorker", {
+      configurable: true,
+      value: {
+        getRegistration: async () => ({
+          getNotifications: async () => [{ data: { paneId: "w1:p1", host: "badger" }, close }],
+        }),
+      },
+    });
+    server.use(
+      http.post(/\/api\/pane\/[^/]+\/seen$/, async ({ request }) => {
+        calls.push({ url: request.url, body: await request.json() });
+        return HttpResponse.json({ ok: true });
+      }),
+    );
+
+    try {
+      await expect(setPaneSeen("w1:p1", false, { host: "badger" })).resolves.toEqual({ ok: true });
+      await new Promise((r) => setTimeout(r, 10));
+      expect(close).not.toHaveBeenCalled();
+
+      await expect(setPaneSeen("w1:p1", true, { host: "badger" })).resolves.toEqual({ ok: true });
+      await vi.waitFor(() => expect(close).toHaveBeenCalledOnce());
+
+      expect(calls).toEqual([
+        { url: "http://localhost:3000/api/pane/w1%3Ap1/seen?host=badger", body: { seen: false } },
+        { url: "http://localhost:3000/api/pane/w1%3Ap1/seen?host=badger", body: { seen: true } },
+      ]);
+    } finally {
+      Reflect.deleteProperty(navigator, "serviceWorker");
+    }
+  });
+
+  it("recovers a 409 plain-text or JSON refusal into { ok: false, error } without closing notifications", async () => {
+    const close = vi.fn();
+    Object.defineProperty(navigator, "serviceWorker", {
+      configurable: true,
+      value: {
+        getRegistration: async () => ({
+          getNotifications: async () => [{ data: { paneId: "w1:p1" }, close }],
+        }),
+      },
+    });
+    server.use(
+      http.post(/\/api\/pane\/[^/]+\/seen$/, () => new HttpResponse("pane is not settled", { status: 409 })),
+    );
+
+    try {
+      await expect(setPaneSeen("w1:p1", true)).resolves.toEqual({ ok: false, error: "pane is not settled" });
+      await new Promise((r) => setTimeout(r, 10));
+      expect(close).not.toHaveBeenCalled();
+
+      server.use(
+        http.post(/\/api\/pane\/[^/]+\/seen$/, () =>
+          HttpResponse.json({ ok: false, error: "unknown session: work", code: "session.unknown", detail: { session: "work" } }, { status: 409 }),
+        ),
+      );
+      await expect(setPaneSeen("w1:p1", false)).resolves.toEqual({
+        ok: false,
+        error: "unknown session: work",
+        code: "session.unknown",
+        detail: { session: "work" },
+      });
+    } finally {
+      Reflect.deleteProperty(navigator, "serviceWorker");
+    }
   });
 });

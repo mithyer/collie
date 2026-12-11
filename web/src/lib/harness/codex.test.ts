@@ -48,6 +48,22 @@ const DIALOG = [
   "codex--trust-prompt.txt",
   // 0.162.1, M56 lab: the same picker with the search field open and a filter row.
   "codex--v0162-resume-search.txt",
+  // 0.162.1, M56 lab: the `/model` and `/permissions` pickers (codex/picker.ts), and each with the
+  // pointer one row down (derived, the walk pairs).
+  "codex--v0162-picker-model.txt",
+  "codex--v0162-picker-model-moved.txt",
+  "codex--v0162-picker-permissions.txt",
+  "codex--v0162-picker-permissions-moved.txt",
+  // 0.172.0, 2026-11-30: the `/model` window of 8 over 11 models (top, scrolled, unnumbered rows, end)
+  // and `/permissions` again (codex/picker.ts).
+  "codex--v0172-picker-model-top.txt",
+  "codex--v0172-picker-model-scrolled.txt",
+  "codex--v0172-picker-model-unnumbered.txt",
+  "codex--v0172-picker-model-end.txt",
+  "codex--v0172-picker-permissions.txt",
+  // 0.172.0: the reasoning-effort list and its pointer one row down.
+  "codex--v0172-picker-effort.txt",
+  "codex--v0172-picker-effort-moved.txt",
   "codex--v0156-approval-exec-2opt.txt",
   "codex--v0156-approval-exec-wrapped-50.txt",
   "codex--v0156-approval-exec-wrapped.txt",

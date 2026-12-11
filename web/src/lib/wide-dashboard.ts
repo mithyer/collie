@@ -3,7 +3,7 @@
 // A Space keeps ONE fixed width, the column of a large phone, and Spaces wrap across the free width. The
 // count of columns is a function of the width the dashboard is given and nothing else: no status, no row
 // count, no name can change it, so a Space never changes column while the window keeps its size. The order
-// is the list's own (machine, then Space number, then tab number, lib/pane-groups.ts), the order the phone
+// is the list's own (machine, then Space number, then tab place, lib/pane-groups.ts), the order the phone
 // list and the large screen's sidebar already show.
 //
 // The grid begins in the `expanded` width class (900px, ADR 0120) and never in `medium`: two columns need
@@ -79,6 +79,17 @@ export function machineRuns<G extends { group: WorkspaceGroup }>(items: readonly
     out.push({ host, items: [item] });
   }
   return out;
+}
+
+/**
+ * How many of the grid's columns one machine's Spaces take (ADR 0158, addendum 2026-12-01): one column a
+ * Space, at most the whole grid. A machine with fewer Spaces than the grid has columns takes only its own,
+ * so the next machine starts beside it in the same row when it fits, on the same column lines. A solo list
+ * (host `""`) has one run and no machine name, and takes the whole grid.
+ */
+export function runSpan(host: string, spaces: number, columns: number): number {
+  if (host === "") return columns;
+  return Math.max(1, Math.min(columns, spaces));
 }
 
 /**

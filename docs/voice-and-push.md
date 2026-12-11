@@ -18,25 +18,27 @@ end throws it away, and still cancels while the clip is being transcribed. Once 
 seconds of quiet finish the clip for you; a ring closes round OK to show it, and speaking again
 starts the count over. Before the first word nothing finishes it on its own.
 
-**It does not exist until you set up a provider.** Run `collie stt setup`, or set up Whistle (below).
-No button is drawn, no audio leaves the phone, no credential is held, no child process runs. Absent,
-not disabled. Four providers:
+**It does not exist until you set up a provider.** Run `collie stt setup`, or set up Whistle from
+Settings (below). No button is drawn, no audio leaves the phone, no credential is held, no child
+process runs. Absent, not disabled. Three providers, and Whistle is the default:
 
 | provider | what it is |
 | --- | --- |
+| **`whistle`** | **The default.** Collie's own engine, [Whistle](#whistle-speech-to-text-on-your-phone-or-your-host). No key and no command to configure. A recording of up to 4 minutes goes to it as a WAV file, and the audio stays on the host. A phone can also run Whistle on itself, with no upload. |
 | **`openai-compatible`** | Any endpoint that speaks `POST /audio/transcriptions` — the public OpenAI API, a cloud Whisper clone, or **a local engine on the same machine, which is the zero-egress choice** ([below](#zero-egress--point-it-at-your-own-engine)). |
-| **`codex`** | Borrows the `codex` binary you already trust for a short-lived token. No new account and no new key, but a **private, unsupported** endpoint that carries a consent step: you type `yes` in the terminal, or tap **I accept** in Settings ([below](#the-codex-provider--what-you-are-accepting)). |
 | **`local-cli`** | Runs a transcription command already on the host, such as `whisper-cli` or `muesli-cli`, once per recording, and reads the transcript from its stdout. No HTTP server needed ([below](#run-your-own-command-the-local-cli-provider)). |
-| **`whistle`** | Collie's own engine, [Whistle](#whistle-speech-to-text-on-your-phone-or-your-host). No key and no command to configure. A recording of up to 4 minutes goes to it as a WAV file, and the audio stays on the host. A phone can also run Whistle on itself, with no upload. |
+
+Collie uses no other program's sign-in for speech. The `codex` provider, which sent recordings to a
+private ChatGPT endpoint with your Codex login, is removed. A host whose settings still name it has
+speech off, and `collie stt status` and `collie doctor` say so; run `collie stt setup` and take
+Whistle ([below](#the-codex-provider-is-removed)).
 
 Setup is a CLI act for the reason [pairing](security.md#pair-a-device--the-write-credential) is one: this
 surface accepts a credential, so it belongs on the host's keyboard. There is no web form for a key, an
 endpoint or a command. **Two exceptions take none of those.** Whistle holds no credential, runs no
 command you chose and sends no audio off the host, so a device with write access may set it up from
 Settings ([why](security.md#the-speech-engine-whistle)). And in **Settings → Voice → Host speech**,
-a device with write access may switch the host between Whistle, the ChatGPT subscription (the
-`codex` provider) and Off. ChatGPT comes only after the same consent the terminal prints and a tap
-on **I accept** ([below](#the-codex-provider--what-you-are-accepting)). A provider you set up in the
+a device with write access may switch the host between Whistle and Off. A provider you set up in the
 terminal with a key or a command, or one your environment names, is shown there and never changed
 from the app. For those two, the page shows the commands to run on the host, with **Copy** and
 **Check again**, and no form.
@@ -44,14 +46,13 @@ from the app. For those two, the page shows the commands to run on the host, wit
 ```console
 $ bin/collie stt setup
 Which speech-to-text provider?
+  whistle            Collie's own engine, on this host. It fetches one model file once;
+                     after that no audio leaves this host. The default.
   openai-compatible  any endpoint that speaks POST /audio/transcriptions —
-                     the public OpenAI API, or a local whisper.cpp / parakeet.cpp
-                     server, which is the zero-egress choice and the one to prefer.
-  codex              borrow your own `codex` sign-in. No new key, no new account —
-                     and a private endpoint that may break without notice.
+                     the public OpenAI API, or a local whisper.cpp / parakeet.cpp server.
   local-cli          run a transcription command already on this machine, such as
                      whisper-cli or muesli-cli. Its stdout is the transcript.
-provider [openai-compatible]:
+provider [whistle]: openai-compatible
 The API base, INCLUDING its version prefix — the provider appends /audio/transcriptions.
   local  http://127.0.0.1:8080/v1     (whisper.cpp / parakeet.cpp — nothing leaves the host)
   cloud  https://api.openai.com/v1    (room audio leaves this machine)
@@ -69,16 +70,18 @@ spoken language [auto-detect]: en
   Check it end to end with `collie stt test`.
 ```
 
-Every question above has a flag (`--provider` · `--url` · `--model` · `--key` · `--lang`), so a
-provisioning run needs no terminal. Leaving the key empty is a supported mode — a keyless endpoint is
+Pressing Enter at the first question takes Whistle: Collie fetches the model and makes Whistle the
+host's engine, the same as `collie stt whistle --host`. Every question above has a flag
+(`--provider` · `--url` · `--model` · `--key` · `--lang`), so a provisioning run needs no terminal;
+`--provider whistle --yes` replaces a provider set up before without asking. Leaving the key empty is a supported mode — a keyless endpoint is
 dialled with no `Authorization` header at all, rather than an empty one.
 
 **The spoken language is worth setting only for one failure.** Left blank — the default — the model
 detects the language itself, which is what someone who mixes two languages in a sentence needs. Set
 it if *short* clips keep coming back in a language you did not speak: a few seconds of accented audio
 is too little to detect from, and the model guesses. A two-letter code, or a regional tag Collie
-narrows for you (`en-GB` → `en`). It rides on the `openai-compatible` provider only; the `codex`
-endpoint takes no language, and `collie stt status` says so rather than letting you believe otherwise.
+narrows for you (`en-GB` → `en`). It rides on the `openai-compatible` provider only; for `local-cli`,
+`collie stt status` says it is ignored rather than letting you believe otherwise.
 
 **A long recording gets a long deadline.** The browser's budget for one clip is a function of that
 clip's size, not a flat number — it assumes a sustained 256 kb/s uplink and adds the bridge's own
@@ -140,10 +143,9 @@ write access can set this up." and cannot start the download.
   command your host runs, such as `whisper-cli` with **Model ggml-base.bin** and **Your own command
   on your host** under it; a speech service's model, such as `whisper-large-v3` with **A speech
   service at api.groq.com**; **Whistle by Cactus Compute** with **Model ca52876** and **On this
-  phone** or **On your host**; or **ChatGPT subscription (OpenAI)** with **Through Codex on your
-  host**. If the command is the old `whistle-stt` wrapper, the card says so and offers **Switch to
+  phone** or **On your host**. If the command is the old `whistle-stt` wrapper, the card says so and offers **Switch to
   built-in Whistle**, which opens Host speech. Then the status, which says what it rests on, for example "Ready. Whistle
-  ca52876 is on this phone." or "Not ready. Codex is signed out on your host.", where the **Audio**
+  ca52876 is on this phone." or "Not ready. The model is not on your host yet.", where the **Audio**
   goes, and how it was **Set up** (from Settings by which device and when, or in a terminal on the
   host). Under the card is the hands-free switch. Everything else sits behind one row, **Change how
   speech works**. While speech works, that row is closed on every visit. While it does not (nothing
@@ -152,11 +154,11 @@ write access can set this up." and cannot start the download.
   this phone's own choice, **On this phone** (marked **Recommended**) or **On your host** (the
   computer running your agents), which is kept per device. The choice in use has a bold edge, a tint
   and an **In use** badge, and switching between the two moves nothing on the page. Then one row for
-  what the host uses, a row that opens all five options, and one row for the model. Each choice has
+  what the host uses, a row that opens all four options, and one row for the model. Each choice has
   an info button that lists five facts about it: where the audio goes, whether it works offline,
   what it costs, what setup it needs, and how fast it is. A tap on the info button chooses nothing.
-- **Host speech** lists the host's five options. Whistle and your own command keep the audio on
-  your machines. A speech service and the ChatGPT subscription send it off your host. Off stands on
+- **Host speech** lists the host's four options. Whistle and your own command keep the audio on
+  your machines. A speech service sends it off your host. Off stands on
   its own below them. A change here is for every device paired to the host. A choice that sends
   audio further than the one it replaces asks first; a step back is sent on the tap. Every option
   has **How to set up**: numbered steps, the commands to copy, and the app's own buttons where the
@@ -315,29 +317,18 @@ Voxtral Mini Transcribe covers 13 languages and takes the same ISO-639-1 `langua
 already sends. Prove it with `collie stt test` before you trust it — "OpenAI-compatible" is a claim
 each endpoint makes for itself, and that verb exists to check it.
 
-### The codex provider — what you are accepting
+### The codex provider is removed
 
-`collie stt setup --provider codex` prints a consent block and stops until you type `yes`, because
-the honest sentence is this: recordings go to an **undocumented, unsupported ChatGPT endpoint**
-authorised by *your* sign-in, so your ChatGPT account carries the rate-limit and ban exposure, and it
-may break without notice.
+Earlier releases had a `codex` provider. It borrowed a short-lived token from your Codex sign-in and
+sent recordings to an undocumented ChatGPT endpoint. Collie does not use another program's login, so
+the provider is gone, together with its consent step, its `--codex-bin` and `--accept-risk` flags,
+and the `COLLIE_CODEX_BIN` and `COLLIE_STT_WIRE_IDENTITY` settings.
 
-Collie asks that endpoint **under its own name first**. Only if the honest identity is refused does
-it fall back to the Codex CLI's headers — and that fallback is written into the config, in a word
-`collie stt status` reads back to you. Collie never reads or stores `~/.codex/auth.json`; the binary
-you already trust stays the only thing that touches it.
-
-**You can also choose it in Settings.** Open **Settings → Voice → Host speech** on a device with
-write access. The page shows what the host uses now. For the ChatGPT subscription it also shows the
-recorded identity: `honest`, or `codex-cli` when the fallback was needed. The **ChatGPT
-subscription** row is open only when `codex` is installed on the host and signed in with ChatGPT.
-Collie asks `codex login status` to find out. Otherwise the row says why in one sentence, and its
-**How to set up** marks the next step: install Codex on the host, sign in with `codex login`, then
-tap **Use ChatGPT subscription**. Tap the row, and a sheet shows the same consent, word for word, under a line that says
-the change is for every device paired to the host. Nothing is sent to the host until you tap
-**I accept**. Then the host runs the same probe as `collie stt setup`, honest identity first, and
-writes the same config. If the probe fails, nothing is written and the sheet says why. **Off** on the
-same page removes the provider. The terminal still works the same way.
+A host whose `stt.json` or environment still names `codex` has speech **off**: no audio goes
+anywhere, and Collie does not fall back to another service for you. `collie stt status` and
+`collie doctor` say so. To move on, run `collie stt setup` and press Enter to take Whistle, or choose
+**Whistle** or **Off** in **Settings → Voice → Host speech**. If your environment sets
+`COLLIE_STT_PROVIDER=codex`, remove that line first.
 
 ### Run your own command: the local-cli provider
 
@@ -463,7 +454,7 @@ message in the body. Selecting the notification navigates directly to that agent
 
 ### Which alerts Collie sends
 
-Six kinds, each with its own switch under **Settings → Notifications → Notify me when**.
+Five kinds, each with its own switch under **Settings → Notifications → Notify me when**.
 
 | Alert | Fires when | Default |
 | --- | --- | --- |
@@ -472,7 +463,6 @@ Six kinds, each with its own switch under **Settings → Notifications → Notif
 | A new Collie version | a newer Collie release is available | on |
 | Machine load stays high | a machine's CPU, memory or fullest disk stays above a rule you set for it | on |
 | Cache about to go cold | a pane's prompt cache expires in about five minutes | off |
-| A Decision marked Now on the Hill | an agent or a trick posts a Decision marked `now` on the Hill | on |
 
 Finished fires when an agent goes from working to idle, so an agent you interrupt also counts as finished.
 
@@ -482,25 +472,59 @@ per machine instead and rewrites it as more agents need you: "claude needs you",
 Answering an agent, or opening a finished one, closes only that notification. The wait before an
 alert is the same in both modes.
 
+### Say what the agent waits on
+
+A push for an agent that needs you says what the agent waits on, in the agent's own words. This is
+on by default. The title carries the pane's name and the agent's words, and the body their second
+line:
+
+| The agent waits on | The title | The body |
+| --- | --- | --- |
+| a command | `api: Run the database migrations` | the command |
+| a question | `api: Which branch should I deploy?` | its options |
+| another tool | `api: Edit: /home/you/app/main.ts` | the pane's place |
+
+Collie reads the words from the agent's session log while the pane waits. It turns a line break into
+a space, removes control and direction characters, masks secrets, and then cuts the words to 60 and
+120 characters. A pane whose log names no open call, a pane whose log cannot be read, and a crew
+member's pane keep the plain push: "claude needs you" and where it sits. The words change only the
+title and the body. The picture, the tap and the slot of the push stay the same.
+
+Collie masks these before a push leaves the machine, also with `COLLIE_REDACT` off: the value after a
+key, token, secret, password or auth flag or variable (`--token …`, `API_KEY=…`), an `Authorization`
+or `Cookie` header, the user and password in a URL (`postgres://user:pass@host`), and a long random
+string. A masked part shows as `••••`.
+
+> **Caution.** The words can still hold a path or a command line. They show on your lock screen and
+> pass through the browser's push service.
+
+To turn the words off, switch off **Show what the agent needs** under **Settings → Notifications**,
+below **One notification per agent**. The push then says only that the agent needs you. To turn them
+off for the whole machine, add `COLLIE_PUSH_WORDS=off` to the `.env` Collie reads, or
+`push_words = false` under `[bridge]` in `config.toml`, and restart:
+
+```bash
+collie restart
+```
+
+Off in the config wins over the switch. To turn the words back on, remove that line and restart, then
+switch the row on again.
+
 Machine load sends nothing until you set a rule on a machine's page. The switch turns off every rule at
 once. One alert is sent each time a value climbs and stays high, and a tap opens that machine's Status view. See
 [Machines](crew.md#machines).
 
-A Decision marked `now` sends one notification, with the Decision's title and summary and nothing
-else. A tap opens the Hill at that card. A newer version of the Decision replaces the notification,
-and the notification closes when the Decision is answered, withdrawn or expires. One session sends at
-most three an hour, and all of them together at most ten. In a crew, the agents of one member send at
-most six an hour together ([Decisions from any machine](crew.md#decisions-from-any-machine)). Past
-that the Decision still shows on the Hill, without a notification.
+An ask sends no notification, whoever sends it: an agent, a trick or Collie. It waits in Asks until you
+open it. The open asks count on the Asks item of the Dashboard's bottom bar.
 
-The Hill is an experiment with its own switch in Settings → Tricks and the Hill, and it is off by default.
-Off, agents and tricks cannot post Decisions, nothing about a Decision is sent, and the Hill leaves the bar. Switching
-it off closes the notifications of the open Decisions. Those Decisions stay on the bridge and show
-again when you switch the Hill on. `collie hill off` and `collie hill on` move the same switch.
+Asks is an experiment with its own switch in Settings → Tricks, and it is off by default. Off, agents and
+tricks cannot ask, and Asks leaves the bar. The open asks stay on the bridge and show again when you
+switch Asks on. `collie asks off` and `collie asks on` move the same switch. See [Turn Asks on or
+off](asks.md#turn-asks-on-or-off).
 
 Each device shows an alert's title in its own [language](configure.md#language), and English on a
-device that has not opened Collie since it was updated. The body stays as the bridge wrote it, and a
-Decision's title stays in the words its poster wrote.
+device that has not opened Collie since it was updated. The body stays as the bridge wrote it, and an
+ask's title stays in the words its sender wrote.
 
 Every switch is bridge-wide. A push fans out to every subscribed device, so there is nothing
 per-device to set.
@@ -629,7 +653,7 @@ the push says, and never how often it is sent.
 | One durable agent on one machine | 10 pushes a minute | The same |
 | One durable agent on one machine | 30 pushes an hour | One summary push, then no push from that durable agent for an hour |
 
-The summary reads "A durable agent on {host} is raising many asks", with the machine's name for host. In a
+The summary reads "A durable agent on {host} is raising many question cards", with the machine's name for host. In a
 crew it names the member. The Needs you switch and the snooze hold the summary
 back too. A cap never hides a question: every open question stays on the phone.
 

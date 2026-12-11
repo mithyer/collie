@@ -47,7 +47,7 @@
 
 import { signInShown } from "./secret-field";
 import { edgeListHolds, readCuesFor, runningSign, type CueRead } from "./cues";
-import { coveredFrame, dialogRowShown, findInputFrame, frameEdge, overlayInRows, pastPrompt, rowText, type Frame, type FrameRow, type IdleProfile } from "./frame";
+import { coveredFrame, dialogRowShown, findInputFrame, frameEdge, otherScreenUnder, overlayInRows, pastPrompt, rowText, type Frame, type FrameRow, type IdleProfile } from "./frame";
 import { LOST_STOP_READS, LOST_STOP_SPAN_MS, SETTLE_MS, type EdgeKind } from "./edges";
 import { isFree, type Ask, type Surface, type SurfaceComposer, type SurfaceModal, type SurfaceReason, type SurfaceTurn } from "./surface";
 
@@ -293,12 +293,15 @@ export function surfaceOfScreen(input: ScreenInput, idle: IdleProfile | null): S
   // A dialog drawn in the box's place (`idle.dialogsInBox`) hides the box: the screen makes no claim about it.
   const frame = idle?.dialogsInBox === true && cues.strength === "strong" ? null : found;
 
-  const turn: SurfaceTurn = frame === null || idle === null ? "unknown" : runningSign(rows, frame, idle.runningRows) ? "running" : "idle";
+  const turn: SurfaceTurn = frame === null || idle === null ? "unknown" : runningSign(rows, frame, idle.runningRows, idle.volatile.below.commandList) ? "running" : "idle";
 
   // A dialog the profile names drawn over the screen above a live box (`idle.overlayRows`), or a command
   // list in the box's edge run that is not the box's own typeahead: Enter acts on it (`commandList.inEdgeRun`).
   const covered = frame !== null && idle !== null && (coveredFrame(rows, frame, idle) || edgeListHolds(rows.map(rowText), frame, idle, rows));
   const unreadDialog = frame === null && found === null && idle !== null && dialogRowShown(rows, idle);
+  // A row under the box the profile names as another screen's (`idle.volatile.below.otherScreens`): the keys
+  // do not reach the conversation's box, so the screen is never free (the protocol refuses there at S0).
+  const otherScreen = frame !== null && idle !== null && otherScreenUnder(rows, frame, idle);
   let modal: SurfaceModal;
   // A box that reads as a wrapped draft but for a row cut by an ellipsis (`cutWrap`, cues.ts `draftWrap`)
   // is unreadable: a draft or a menu cut to the box's width. No ask from it either, since a tap's Enter
@@ -314,6 +317,7 @@ export function surfaceOfScreen(input: ScreenInput, idle: IdleProfile | null): S
   else if (unreadDialog) modal = "unreadable";
   else if (cues.strength === "weak") modal = "unknown";
   else if (covered) modal = "unreadable";
+  else if (otherScreen) modal = "unreadable";
   else if (frame !== null) modal = "none";
   else modal = "unknown";
 

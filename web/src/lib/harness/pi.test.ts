@@ -50,7 +50,9 @@ describe("pi adapter routing", () => {
     // (2026-11-23) adds the plain multi capture of pi 1.5.2 and seven of pi 1.6.0's styled reads (pi--v160-rpiv-*).
     // The input row as an answer field (2026-11-23) adds the two plain single captures of pi 1.5.2 with the editor open,
     // the focused multi capture and nine styled reads of pi 1.6.0 (the input row focused, left, wrapped).
-    expect(lifted).toHaveLength(104);
+    // Gentle Shell's side rail (issue 710, upstream) adds the 4.6.0 consent capture beside it and nine derived
+    // screens: three dialogs beside the rail, each with its pointer moved, and the same three with no rail.
+    expect(lifted).toHaveLength(114);
   });
 
   it.each([

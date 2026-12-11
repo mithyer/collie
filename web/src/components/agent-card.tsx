@@ -6,6 +6,7 @@ import { LIST_ROW_CORNERS } from "@/components/ui/list-group";
 import { DraftMark } from "@/components/ui/draft-mark";
 import type { Scope } from "@/lib/scope";
 import { UnseenMark } from "@/components/ui/unseen-mark";
+import { SeenMarkTarget } from "@/components/seen-mark-target";
 import { Card } from "@/components/ui/card";
 import { ShellBadge, StatusBadge, StatusDot } from "@/components/status-badge";
 import { AgentTile } from "@/components/agent-tile";
@@ -18,6 +19,9 @@ import { viaLabelKey, type PaneMatch } from "@/lib/pane-filter";
 import { paneGitHead } from "@/lib/git-head";
 import { paneProgress, paneSubtitle } from "@/lib/pane-marks";
 import { Progress } from "@/components/ui/progress";
+import { PaneSignalBar } from "@/components/pane-signal-bar";
+import { PortMarks } from "@/components/pane-ports";
+import { paneSignalPorts, paneSignalProgress, signalPercent } from "@/lib/pane-signals";
 import { t } from "@/lib/i18n";
 import { paneRowKey, paneSpaceKey, tabKey } from "@/lib/hosts";
 import { paneCwdLine, paneName, panePlaceParts, soleTabName } from "@/lib/pane-name";
@@ -29,9 +33,19 @@ import { PRESS_REACH_ROW } from "@/components/ui/tap-target";
 import { useOpeningShown } from "@/lib/pane-opening";
 import { cancelPress, clearPress, markPressHeld, redirectClick, releasePress, rememberPress } from "@/lib/press-memory";
 import { Icon } from "@/components/icons/icon";
+import { FoldSummary } from "@/components/ui/tree-row";
+import type { TreeMarks } from "@/components/place-tree";
 
 interface AgentCardProps {
   agent: AgentView;
+  /** The pane's id and its list, for the drag that moves it among the panes of its tab (hooks/use-reorder-drag.ts). */
+  order?: { readonly key: string; readonly group: string; readonly tab?: string };
+  /**
+   * The row as a place a drop can mean (ADR 0205), keyed or not: its pane id, its list, and the id of the row it is drawn
+   * under (absent for a root). Given only where a person may put a session under another one; the drag reads it
+   * (hooks/use-reorder-drag.ts) and marks the row it would put the dragged session under.
+   */
+  drop?: { readonly id: string; readonly group: string; readonly under?: string | undefined };
   /** The tap. Handed the row's own button, which is the glide's origin when `glideKey` is set. */
   onClick: (row: HTMLButtonElement) => void;
   /**
@@ -103,11 +117,24 @@ interface AgentCardProps {
    */
   match?: PaneMatch | undefined;
   /**
+   * The row in a list that nests children under their parent (`place-tree.tsx`, ADR 0204): the role its
+   * starter gave it, and, when it is folded, what the fold hides. The guides and the fold toggle sit around
+   * the row (`ui/tree-row.tsx`). Absent, the row is drawn exactly as it was.
+   */
+  tree?: TreeMarks | undefined;
+  /**
    * The pane's own address (`paneScope`, lib/hosts.ts): the scope its composer saves a draft under, so the
    * row can say "this pane holds an unsent draft" with the pencil (ui/draft-mark.tsx). Absent: the lead's
    * primary session, which is every pane of a solo install.
    */
   draftScope?: Scope | undefined;
+  /**
+   * The unseen mark is a control on this row (components/seen-mark-target.tsx, ADR 0201's addendum): where the row
+   * shows the mark and may be marked, a tap on the mark marks the session seen and the row does not open. Given, the
+   * row sits in a box (`data-row-box`) that holds the mark's reach; given or not, the row looks the same. Absent: the
+   * mark is only a picture (a device that may not write, a saved copy).
+   */
+  seenMark?: { readonly scope: Scope | undefined; readonly onSeen?: () => void } | undefined;
 }
 
 /** The row's text: line 1's name, and line 2's two runs. */
@@ -147,6 +174,8 @@ interface RowLines {
 // characters of its space. The space gives up width first and the tab takes what is left.
 export function AgentCard({
   agent,
+  order,
+  drop,
   onClick,
   glideKey,
   onPress,
@@ -159,7 +188,9 @@ export function AgentCard({
   tint = false,
   stale = false,
   match,
+  tree,
   draftScope,
+  seenMark,
 }: AgentCardProps) {
   useLocale();
   // The read for this row's pane is out and has taken longer than the glide waits (lib/pane-opening.ts).
@@ -264,6 +295,25 @@ export function AgentCard({
   // How far a working durable conversation is (WIRE.md 7.12): a 1px line along the bottom edge, inside the
   // straight run between the corners. It adds no height, so a row with one is the height of a row without.
   const progress = paneProgress(agent);
+  // WHAT THE PROGRAM IN THE PANE TELLS (ADR 0206): a 2px bar on the row's lower edge (full width of a flat row, inside
+  // the straight run of a card), the percent as small text, and the ports it listens on, at most two. They sit at the
+  // END of line 2, in its own 16px box, so a row with them is the height of a row without; where line 2 is not drawn the
+  // slot is drawn for them, so a pane with none of these keeps exactly the row it had. A durable conversation's own
+  // hairline above wins the edge: one bar per row.
+  const signalProgress = progress === null ? paneSignalProgress(agent) : null;
+  const signalPorts = paneSignalPorts(agent);
+  const percent = signalPercent(signalProgress);
+  const rowSignals =
+    signalPorts.length === 0 && percent === null ? null : (
+      <span data-slot="row-signals" className="ml-auto flex shrink-0 items-center gap-2">
+        <PortMarks ports={signalPorts} />
+        {percent !== null && (
+          <span data-slot="row-percent" className="w-[4ch] text-right text-xs leading-4 tabular-nums">
+            {t("chat.progress.percent", { value: percent })}
+          </span>
+        )}
+      </span>
+    );
   const hasRest = detailLead !== null || detailTail !== null;
   // A workspace-grouped row whose tab has no name of its own reads its position instead — `tab 2` —
   // via `tabTitle` (`lib/pane-name.ts`) — or, when the raw label carries no digit at all, nothing:
@@ -279,7 +329,7 @@ export function AgentCard({
 
   const Shell = flat ? "div" : Card;
 
-  return (
+  const card = (
     <button
       id={id}
       type="button"
@@ -290,6 +340,11 @@ export function AgentCard({
         else if (route !== "swallow") route();
       }}
       {...hold}
+      data-order-key={order?.key}
+      data-order-group={order?.group ?? drop?.group}
+      data-order-tab={order?.tab}
+      data-order-row={drop?.id}
+      data-order-under={drop?.under}
       // Both halves of a press: the pane's read starts on the finger landing, and the hold's timer
       // arms on the same event. The same event remembers the row, for the click that may land elsewhere.
       onPointerDown={(e) => {
@@ -414,6 +469,8 @@ export function AgentCard({
             {/* The program's small mark (a count, or a short word), 16px like the tile so line 1 holds
                 its height. Nothing without one. */}
             <PaneBadge pane={agent} className="shrink-0 self-center" />
+            {/* What a fold hides (ADR 0204). */}
+            {tree !== undefined && <FoldSummary hidden={tree.hidden} waiting={tree.waiting} className="self-center" />}
             {/* An unsent draft this device holds for the pane: the muted pencil, after the badge. Its slot is
                 reserved on a flat row, as the unseen mark's is. */}
             <DraftMark scope={draftScope} paneId={agent.paneId} reserve={flat} />
@@ -432,8 +489,9 @@ export function AgentCard({
               always there, holding the tab's name or its position — UNLESS neither is available,
               which skips the slot outright and centres the name in the 44px row instead. */}
           {subtitleInSlot && via === null && (
-            <div data-slot="agent-row-detail" className="h-4 min-w-0 truncate text-xs leading-4 text-muted-foreground">
-              {subtitle}
+            <div data-slot="agent-row-detail" className="flex h-4 min-w-0 items-center gap-2 text-xs leading-4 text-muted-foreground">
+              <span className="min-w-0 flex-1 truncate">{subtitle}</span>
+              {rowSignals}
             </div>
           )}
           {via !== null && match !== undefined && (
@@ -442,9 +500,10 @@ export function AgentCard({
               <span data-slot="agent-row-via" className="min-w-0 flex-1 truncate">
                 <MatchText text={match.fields[via]} ranges={marks?.[via]} />
               </span>
+              {rowSignals}
             </div>
           )}
-          {via === null && !subtitleInSlot && !skipBlankSlot && (inPlace || hasRest || head !== null) && (
+          {via === null && !subtitleInSlot && (rowSignals !== null || (!skipBlankSlot && (inPlace || hasRest || head !== null))) && (
             <div
               data-slot="agent-row-detail"
               className={cn(
@@ -503,6 +562,7 @@ export function AgentCard({
                   )}
                 </>
               )}
+              {rowSignals}
             </div>
           )}
 
@@ -534,11 +594,43 @@ export function AgentCard({
             className="pointer-events-none absolute inset-x-3.5 bottom-0 w-auto"
           />
         )}
+        {signalProgress !== null && (
+          // The program's own progress, 2px (ADR 0206). A card keeps to the straight run between its corners, as the
+          // durable hairline does; a flat row is the whole width and follows its group's corner at the bottom.
+          <PaneSignalBar
+            progress={signalProgress}
+            className={cn("pointer-events-none absolute bottom-0 w-auto", flat ? cn("inset-x-0", LIST_ROW_CORNERS) : "inset-x-3.5")}
+          />
+        )}
         {/* THE ROW IS OPENING: a 2px bar along its top, drawn over the row's own box (no size, no
             position changes, DESIGN.md §2) while the pane's read is out past the glide's wait. It sits
             at the top because the pane's progress hairline owns the bottom. */}
         {opening && <span aria-hidden="true" className="row-opening pointer-events-none absolute inset-x-3.5 top-0" />}
       </Shell>
     </button>
+  );
+  if (seenMark === undefined) return card;
+  // THE MARK'S REACH sits over the row, in the row's box: a button cannot hold another button. A hold that starts on
+  // it is a hold on the row (the row's own long press is passed on; a list that moves rows owns the hold itself).
+  return (
+    <div data-row-box="" className="relative">
+      {card}
+      {unseen && (
+        <SeenMarkTarget
+          pane={agent}
+          scope={seenMark.scope}
+          onSeen={seenMark.onSeen}
+          hold={{
+            onPointerDown: hold.onPointerDown,
+            onPointerMove: hold.onPointerMove,
+            onPointerUp: hold.onPointerUp,
+            onPointerLeave: hold.onPointerLeave,
+            onPointerCancel: hold.onPointerCancel,
+            onContextMenu: hold.onContextMenu,
+            onClickCapture: hold.onClickCapture,
+          }}
+        />
+      )}
+    </div>
   );
 }

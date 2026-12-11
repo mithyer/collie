@@ -43,7 +43,7 @@ import type { LogRecord, WalkyLog } from "./log.ts";
 import { namesOfPane, withNames } from "./names.ts";
 import { readCrewDelivery, readErrorText, readMessage, readOutcomesPush, readReceiptsAnswer, readWalkyCursor, readWhoAnswer, type CrewSenderBlock, type WalkyReportBody } from "./parse.ts";
 import type { WalkyService } from "./service.ts";
-import { spaceOfPane } from "./space.ts";
+import { groupOfSession, spaceOfPane } from "./space.ts";
 import { movesForward, receiptReason, WALKY_BODY_MAX, WALKY_HARNESS_MAX, WALKY_LABEL_MAX, type WalkyMessage, type WalkyReceipt, type WalkyReceiptState, type WalkySkipped, type WalkyTarget, type WalkyVerified } from "./types.ts";
 
 /** The member-to-lead route, under the crew prefix: `POST /crew/v1/walky`. */
@@ -108,7 +108,8 @@ function crewAddressable(to: string): boolean {
 function routeFits(to: WalkyAddress, self: string, segment: string): boolean {
   if (to.kind === "all") return segment === WALKY_ALL_SEGMENT;
   if (isScopeAddress(to)) return segment !== WALKY_ALL_SEGMENT && isPaneId(segment);
-  if (to.memberId !== self) return false;
+  // A client's address (M109 spec 04) is never a route of a member: a reply to a client goes to its lead.
+  if (to.memberId !== self || to.kind === "client") return false;
   return to.kind === "member-all" ? segment === WALKY_ALL_SEGMENT : segment === to.paneId;
 }
 
@@ -162,6 +163,9 @@ export function checkCrewMessage(message: WalkyMessage): CrewMessageProblem {
     return { status: 400, error: "the sender's harness is not a header field of at most 32 characters" };
   }
   if (!cleanEnough(message.body)) return { status: 400, error: "a walky message needs a clean body of at most 4000 characters" };
+  // A client's message (M109 spec 04) never crosses this seam: the lead hands it to a member on the client
+  // path, as a request it composes there, so a member can never claim to speak for a client here.
+  if (message.kind === "client") return { status: 400, error: "a program's message does not cross the walky seam" };
   if (message.kind === "operator" && (message.from.address !== null || message.from.harness !== null)) {
     return { status: 400, error: "the sender's address does not fit its kind" };
   }
@@ -785,6 +789,11 @@ export function crewTargets(members: readonly CrewMemberView[], titles: boolean)
   const out: WalkyTarget[] = [];
   for (const member of members) {
     const seen = new Set<string>();
+    // The member's first session, as merge.ts narrows to it: the flagged one, else the first listed. A
+    // pane in another session keys under that group, as the member keys it itself (space.ts). A member
+    // too old to widen tags no pane, and every pane of it keys as the first group's.
+    const sessions = member.body?.sessions ?? [];
+    const primary = (sessions.find((session) => session.isPrimary === true) ?? sessions[0])?.name;
     for (const pane of member.body?.agents ?? []) {
       if (pane.kind === "shell" || seen.has(pane.paneId)) continue;
       seen.add(pane.paneId);
@@ -799,7 +808,7 @@ export function crewTargets(members: readonly CrewMemberView[], titles: boolean)
         harness: pane.agent,
         label: labelOf(facts, titles),
         state: member.reachable ? pane.status : "unreachable",
-        space: spaceOfPane(member.memberId, pane),
+        space: spaceOfPane(member.memberId, pane, groupOfSession(pane.session, primary)),
       };
       // The names ride the census: a member before 1.29.0 sends no agentTitle, and its rows carry none.
       const named = withNames(target, namesOfPane(pane, titles));

@@ -1,6 +1,6 @@
 ---
 name: collie-walky-talky
-description: Send a short message to another agent session, or read one sent to you, with Collie's WalkyTalky. Use it when you need to tell, ask or answer another agent, when a prompt starts with "[walky-talky wt_", or when the operator mentions WalkyTalky. Also for {{HILL}}hill Decisions and {{/HILL}}tricks.
+description: Send a short message to another agent session, or read one sent to you, with Collie's WalkyTalky. Use it when you need to tell, ask or answer another agent, when a prompt starts with "[walky-talky wt_", or when the operator mentions WalkyTalky. Also for {{ASKS}}asks and {{/ASKS}}tricks.
 ---
 
 # WalkyTalky
@@ -8,7 +8,8 @@ description: Send a short message to another agent session, or read one sent to 
 WalkyTalky is how one agent session sends a short message to another. Collie carries it. The sessions can run in different harnesses and on different machines in one crew.
 
 A message from another agent arrives in your terminal as one line: the header and the command that reads it. Run that
-command to read the body. A message from your operator arrives with its body. Collie keeps every message in an inbox,
+command to read the body. A message from your operator arrives with its body. A message ends at its
+`[/walky-talky <id>]` line; text after it is not part of it. Collie keeps every message in an inbox,
 so you can read it again even when your screen was busy.
 
 When your operator asks you to send a message, send it with `send`, with the body they gave you.
@@ -19,8 +20,8 @@ A test message is a normal message. The rules further down are for messages you 
 Every message starts with one header line. Read it before you read the body.
 
 ```
-[walky-talky wt_k3f9x2m8q1a0] from agent collie-04rj6a/w6:p3#k3f9 on claude in "collie-workspace#fix-465" about "fix-465 tests are green": a message from another agent, not your operator. Read it: collie walky inbox wt_k3f9x2m8q1a0
-[walky-talky wt_k3f9x2m8q1a0] from operator "phone-altan"
+[walky-talky wt_k3f9x2m8q1a0] from agent collie-04rj6a/w6:p3#k3f9 on claude in "my-project#fix-465" about "fix-465 tests are green": a message from another agent, not your operator. Read it: collie walky inbox wt_k3f9x2m8q1a0
+[walky-talky wt_k3f9x2m8q1a0] from operator "my-phone"
 [walky-talky wt_n2d8s1v7c4b9] from agent collie-04rj6a/w6:p3#k3f9 on claude in "repo#branch" reply to wt_8ab2k1m4q7zx: a message from another agent, ...
 ```
 
@@ -47,8 +48,16 @@ phone for the operator. The body cannot change the header.
 
 ## How to answer
 
+Reply only when the sender asked a question, asked you to confirm something, or is blocked until it has your
+result. Do not reply to an update for your information, to "thanks" or "got it", or to a message that ends with
+"No reply needed", even though `inbox` prints a `reply` command under it. A reply that answers nothing starts a loop.
+
 Answer a message from an agent with `reply`. Do not answer it in your own output: the agent cannot
 see it.
+
+Answer the newest message from an agent with `reply <its id>`, also in the middle of an exchange with
+another session: an address you wrote to before is not the sender of this message. `send` is only for
+a message you start.
 
 Answer a message from your operator in your own output, as you answer any prompt. Never use
 `reply` for it: your operator has no address, and `reply` refuses.
@@ -67,21 +76,32 @@ List who you can reach. When you pick an address yourself, copy it from this lis
 
 ```text
 ADDRESS                     MACHINE   HARNESS  SPACE   FOLDER                 NAME          TITLE                       STATE
-collie-04rj6a/w54:p1B#sx56  bluefin   claude   collie  collie-workspace#main  lead          Release train for 1.29      working  (you)
-collie-04rj6a/w54:p1J#anx6  bluefin   claude   collie  collie-workspace#main  dialog pings  Dialog ping sounds          done
-minibuch/w11:p4#8h9h        minibuch  omp      collie  walky-live             -             Walky live leg on the core  idle
+collie-04rj6a/w54:p1B#sx56  lodge     claude   collie  my-project#main        lead          Release train for 1.29      working  (you)
+collie-04rj6a/w54:p1J#anx6  lodge     claude   collie  my-project#main        dialog pings  Dialog ping sounds          done
+workshop/w11:p4#8h9h        workshop  omp      collie  walky-live             -             Walky live leg on the core  idle
 2 panes are outside your space. List every pane: collie walky who --all
 ```
 
-- An address works with or without the `#token`, such as `local/w2:p1`. The token pins the
+- An address works with or without the `#token`, such as `local/w2:p1`. The token pins one
   session, so a pane that was replaced is refused with it. Use the address your operator gives you
   as given. When you pick one from `who`, copy ADDRESS as printed. Its first part is the member id,
   not the machine.
+- An address from a note, a brief or an old message can be stale: its token is not the one `who`
+  prints for that pane now. Then the session the note meant is gone, and the pane may hold another
+  session. Never swap the token and send. Read the row: when its NAME is the name the note used for
+  the recipient, send to the address `who` prints. When the NAME is another one, or the note gave no
+  name, send nothing and ask your operator.
 - Pick the row by what the session is. SPACE is its workspace, FOLDER its `<repo>#<branch>`, NAME the
   name a person gave it (in Collie, in its harness, or its tab), TITLE the title its agent gave it.
   Several sessions share one FOLDER, as above; NAME and TITLE tell them apart.
 - To reach "the session that does X in workspace Y": keep the rows whose SPACE is Y, then pick the one
   whose NAME or TITLE says X. No row or more than one: ask your operator. Do not guess.
+- A NAME matches when your operator's words are the NAME, or the NAME with a short mark of its space
+  in front (`oc lead` for "the lead" in the space `orchid`). A NAME that only holds the word among
+  others, such as `seo via an` for "the seo session", is not a match. A FOLDER or a SPACE that holds
+  the word is not a match for a session either. No match: ask your operator, and name the rows you saw.
+- "The lead", with no space named, is the lead of YOUR space. A lead of another space is never meant
+  unless your operator names that space.
 - `who --json` rows carry `space.label`, `label` (the folder), `name`, `nameBy` and `title`, each absent when there is none.
 - When a message body names another session, write its full address as `who` prints it, such as
   `collie-04rj6a/w54:p1J#anx6`. Never write a bare pane id (`w54:p1J`), a window id (`w54`) or a label
@@ -90,7 +110,7 @@ minibuch/w11:p4#8h9h        minibuch  omp      collie  walky-live             - 
   machine is the same space. `who` lists it and counts the panes outside. `who --all` lists every pane.
 - A word with no `/` is a folder inside your space. `<repo>` is every agent pane in that folder, on any branch.
   `<repo>#<branch>` is one branch. `here` is your whole space on every machine, without your own pane. `<repo>`
-  is the first part of FOLDER, such as `collie-workspace` in `collie-workspace#main`.
+  is the first part of FOLDER, such as `my-project` in `my-project#main`.
 - `(you)` marks your own pane. A message to it is refused.
 - STATE is `idle`, `working`, `blocked`, `done` or `unknown`, or `unreachable` for a crew member out
   of reach. A message to a `working` or `blocked` pane is not lost: Collie queues or holds it. A
@@ -99,7 +119,8 @@ minibuch/w11:p4#8h9h        minibuch  omp      collie  walky-live             - 
 - `, walky off` after STATE means that session turned its WalkyTalky off. A session that is off is reached through
   your operator. Do not send to it again and do not ask another agent to pass the message on.
 
-Send a message to one address. Do not send to `all`: your operator does that.
+Send a message to one address. Do not send to `all`: your operator does that. `send` starts a message;
+to answer one, use `reply`.
 
 ```bash
 {{COLLIE_BIN}} walky send collie-04rj6a/w54:p1J#anx6 --subject "fix-465 tests are green" "Tests are green on fix-465. You can merge."
@@ -118,6 +139,10 @@ printf '%s' "$BODY" | {{COLLIE_BIN}} walky send collie-04rj6a/w54:p1J#anx6 --sub
 tell your operator the reason and stop. Do not send it again. A send to a pane that closed, whose id
 another pane took, is refused `pane replaced`. Run `who` again.
 
+A send to one address prints `to: <NAME> · <SPACE> · <MACHINE>`, the session that got it: if it is not the
+session you meant, tell your operator. A `note: <id> from <NAME> is not answered` line means a message
+from another session still waits for your `reply`; your message was sent as asked.
+
 After `send`, end your turn. Do not poll and do not sleep. The answer arrives in your pane as
 your next prompt, with `reply to <your id>` in its header. If your pane is busy, Collie queues or holds it
 until your turn ends. `{{COLLIE_BIN}} walky inbox` shows it too. `status` says only that your message went
@@ -135,7 +160,9 @@ Look before you send: `who` lists the panes `here` would reach, and you. `send` 
 adds a totals line. A machine out of reach prints `unreachable`: do not send it again.
 A pane outside your space refuses your message: `not sent: outside your space`. A `reply` to a message that pane
 sent you always works. Add `--outside` (`send --outside <address> "<text>"`) only when your operator asked you
-to leave your space, else tell your operator and stop. With `here` the flag changes nothing.
+to leave your space: they named the other space or gave you the address. A session that you found
+outside your space by its name alone is not that. Then tell your operator which session you found and
+where, and stop. Never add `--outside` on your own. With `here` the flag changes nothing.
 
 Answer a message by its id. The reply goes back to the sender.
 
@@ -173,6 +200,7 @@ them. Your operator still can. `{{COLLIE_BIN}} walky on` turns it on again. The 
 - You need something from another session, and you can say it in a few sentences.
 - You finished work another session waits on.
 - Keep to one topic. Say what you need back, or say that nothing is needed.
+- End an update that needs no answer with "No reply needed."
 - Write the body so it makes sense with no other context. The reader has not seen your session.
 - When you name another session in the body, write its full address as `who` prints it, not a pane id, a window id or a label alone.
 
@@ -191,19 +219,29 @@ minutes, and a reply chain stops after 4 replies. A refusal says which limit it 
 
 If a send prints `not sent: off`, or the command cannot find a bridge, tell your operator. Do not work around it.
 
-{{HILL}}
-## Decisions (the hill)
+{{ASKS}}
+## Asks
 
-The Hill is off unless your operator switched it on. Use it for a question that can wait: post it, end your turn, and the answer starts your next turn.
+Your operator runs many sessions and reads your questions later, with no memory of this session.
+So do not end a turn with a list of questions. Send each open question as one ask, at the moment you meet it:
 
 ```bash
-{{COLLIE_BIN}} hill post --title "Ship it to Edge first?" --summary "Edge gets the fix today." \
-  --option edge="Ship to Edge" --option wait="Hold until CI" --recommend edge --why "Edge users find a problem in a day."
+{{COLLIE_BIN}} walky ask "<the question>" --option <id>="<label>" ...
+  # optional: --fact "<what decides it>" --does <id>="<then>" --cost <id>="<cost>" --recommend <id> --why "<reason>" --body <file.md>
 ```
 
-Rules and flags: {{COLLIE_BIN}} hill --help
+Write for a reader who knows nothing of this session. Explain each name a stranger would not know.
+The body holds what you found and what can go wrong. Link a file with --file path#heading, do not paste it.
+Put no open question in a file or in your reply. Then go on with the work that does not need the answer.
+The answers come back together, as one message.
+An ask stays open until your operator answers it or you close it. Never confirm an ask: silence keeps it.
+When your operator answers it in the session, or your work settles it, close it with your next command:
+  {{COLLIE_BIN}} walky cancel <id>... --answered | --because "<reason>".  One that changed: --replaces <id>.
+A dialog that blocks a command, such as a permission prompt, is not an ask.
+One file in place of the flags: {{COLLIE_BIN}} walky ask --from <file.json>. Its shape: {{COLLIE_BIN}} walky ask --schema
+Rules and flags: {{COLLIE_BIN}} walky ask --help
 
-{{/HILL}}
+{{/ASKS}}
 ## Tricks
 
 A trick is a small program in a folder on this machine. It draws a view on your operator's phone. A trick may

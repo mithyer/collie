@@ -1072,11 +1072,15 @@ const FIXTURE_BINARY = new Map<string, number>([
   ["public/logo.png", 20480],
 ]);
 
-/** The fixture folder `dir`, answered the way the bridge answers it, or null for a folder it has none of. */
-export function fixtureFilesDir(dir: string): FilesListResponse | null {
+/**
+ * The fixture folder `dir`, answered the way the bridge answers it, or null for a folder it has none of. A pane's
+ * listing passes `cwdDir`, where the pane's own folder sits under the root (ADR 0203); a workspace's passes none.
+ */
+export function fixtureFilesDir(dir: string, cwdDir?: string | null): FilesListResponse | null {
   const entries = FIXTURE_FOLDERS.get(dir);
   if (entries === undefined) return null;
-  return { ...FILES_HEAD, available: true, root: FILES_ROOT, dir, entries, truncated: false };
+  const listing: FilesListResponse = { ...FILES_HEAD, available: true, root: FILES_ROOT, dir, entries, truncated: false };
+  return cwdDir === undefined ? listing : { ...listing, cwdDir };
 }
 
 /** The modification time every fixture file answers with, epoch ms (the version's second half). */
@@ -1186,9 +1190,11 @@ export const handlers = [
   }),
   // The Files view: a folder (`?dir=`, none for the root) or one file (`?path=`).
   http.get(/\/api\/(?:pane|workspace)\/[^/]+\/files$/, ({ request }) => {
-    const q = new URL(request.url).searchParams;
+    const url = new URL(request.url);
+    const q = url.searchParams;
     const path = q.get("path");
-    const answer = path !== null ? fixtureFileRead(path) : fixtureFilesDir(q.get("dir") ?? "");
+    // A pane's listing says where the pane sits under the root (ADR 0203): the fixture pane sits at the root.
+    const answer = path !== null ? fixtureFileRead(path) : fixtureFilesDir(q.get("dir") ?? "", url.pathname.includes("/api/pane/") ? "" : undefined);
     return answer === null ? HttpResponse.json(FIXTURE_FILES_UNKNOWN, { status: 404 }) : HttpResponse.json(answer);
   }),
   // One picture under the Files root, as bytes (ADR 0090): a fixture binary named `.png`.
@@ -1245,6 +1251,7 @@ export const handlers = [
   http.post(/\/api\/pane\/[^/]+\/keys$/, () => HttpResponse.json({ ok: true })),
   http.post(/\/api\/pane\/[^/]+\/close$/, () => HttpResponse.json({ ok: true })),
   http.post(/\/api\/pane\/[^/]+\/rename$/, () => HttpResponse.json({ ok: true })),
+  http.post(/\/api\/pane\/[^/]+\/seen$/, () => HttpResponse.json({ ok: true })),
   http.post("/api/tab", () => HttpResponse.json(fixtureNewTab)),
   http.post("/api/workspace", () => HttpResponse.json(fixtureNewSpace)),
   // The DEFAULT world is solo, so the census refuses exactly as a non-lead bridge does: 404 with the
@@ -1277,6 +1284,9 @@ export const handlers = [
   // that wants a list overrides these two with its own.
   http.get("/api/folders", () => HttpResponse.json({ recent: [], favourites: [], home: "" })),
   http.post("/api/folders/star", () => HttpResponse.json({ recent: [], favourites: [], home: "" })),
+  // The Folder field's completion: no matching folder, so typing in the field shows no list. A test
+  // that wants rows overrides it.
+  http.get("/api/folders/complete", () => HttpResponse.json({ folders: [], truncated: false })),
   // The prompt-cache rule catalog. Two rows are enough for every sheet case: one plain and one the
   // operator moved. A test that wants a different catalog overrides this handler.
   http.get("/api/cache-rules", () => HttpResponse.json({ rules: fixtureCacheRules })),
@@ -1286,11 +1296,11 @@ export const handlers = [
   }),
   http.post("/api/notifications/clear", () => HttpResponse.json({ clearedSlots: [] })),
   http.get("/api/notifications/prefs", () =>
-    HttpResponse.json({ blocked: true, done: false, individual: true, updates: true, cache: false, machines: true, decisions: true }),
+    HttpResponse.json({ blocked: true, done: false, individual: true, updates: true, cache: false, machines: true, decisions: true, words: true }),
   ),
   http.post<never, Partial<{ blocked: boolean; done: boolean; individual: boolean; updates: boolean; cache: boolean }>>("/api/notifications/prefs", async ({ request }) => {
     const patch = await request.json();
-    return HttpResponse.json({ blocked: true, done: false, individual: true, updates: true, cache: false, machines: true, decisions: true, ...patch });
+    return HttpResponse.json({ blocked: true, done: false, individual: true, updates: true, cache: false, machines: true, decisions: true, words: true, ...patch });
   }),
   // The prompt-cache watch list (ADR 0042). The default world watches NOTHING and has the global switch
   // off, which is a fresh install: a test that wants a watched pane overrides these three.

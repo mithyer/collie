@@ -3,18 +3,24 @@
 import { describe, expect, test } from "bun:test";
 import { dogrWorktreeRoute, type DogrWorktreeRouteDeps } from "./dogr-worktree-route.ts";
 
+/** What a test starts from. */
+interface Fixture {
+  /** The route's dependencies; a test may replace any of them. */
+  deps: DogrWorktreeRouteDeps;
+  /** The create requests the route forwarded. */
+  created: Request[];
+}
+
 /** A workspace and one Git-confirmed linked worktree. */
-function fixture(): { deps: DogrWorktreeRouteDeps; created: Request[] } {
+function fixture(): Fixture {
   const created: Request[] = [];
-  return {
-    created,
-    deps: {
-      spaces: [{ workspaceId: "w1", repoRoot: "/repo", folder: "/repo" }],
-      list: async () => ({ ok: true, worktrees: [{ path: "/worktree", branch: "feature", unavailable: false }] }),
-      resolve: async (path) => path === "/alias" ? "/worktree" : path,
-      create: async (request) => { created.push(request); return Response.json({ ok: true }); },
-    },
+  const deps: DogrWorktreeRouteDeps = {
+    spaces: [{ workspaceId: "w1", repoRoot: "/repo", folder: "/repo" }],
+    list: async () => ({ ok: true, worktrees: [{ path: "/worktree", branch: "feature", unavailable: false }] }),
+    resolve: async (path) => path === "/alias" ? "/worktree" : path,
+    create: async (request) => { created.push(request); return Response.json({ ok: true }); },
   };
+  return { created, deps };
 }
 
 /** Make a write request without any credentials or real computer path. */

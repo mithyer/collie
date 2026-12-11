@@ -242,6 +242,14 @@ describe("the merge", () => {
     expect(hooks.Notification[0].matcher).toBeUndefined();
     // A registration with no matcher writes no `matcher` key at all — not `null`, not `""`.
     expect(Object.keys(hooks.UserPromptSubmit[0])).toEqual(["hooks"]);
+    // The UserPromptSubmit and SessionStart groups carry the reminder of open asks beside the emitter (.adr/0178).
+    for (const event of ["UserPromptSubmit", "SessionStart"]) {
+      expect(hooks[event][0].hooks).toEqual([
+        { type: "command", command: COMMAND, timeout: 10 },
+        { type: "command", command: `${OWN} beacon asks ${HOOK_MARKER}`, timeout: 3 },
+      ]);
+    }
+    // The Stop group holds the emitter alone: the check at the end of a turn (.adr/0177) is gone.
     expect(hooks.Stop[0].hooks).toEqual([{ type: "command", command: COMMAND, timeout: 10 }]);
   });
 

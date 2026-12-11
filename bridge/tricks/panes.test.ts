@@ -158,7 +158,8 @@ describe("placing the Tricks Space in a body", () => {
     const src = readFileSync(join(import.meta.dir, "..", "server.ts"), "utf8");
     const snapshot = src.slice(src.indexOf("const localSnapshot = ("), src.indexOf("const watchedPaneIds = ()"));
     // `registry.list(...)` takes an argument and the call spans lines, so the position comes from a pattern.
-    const counts = snapshot.search(/sessions: withSessionLabels\(\s*registry\.list\(/u);
+    // The person's order of the groups (ADR 0202) wraps the labelled list.
+    const counts = snapshot.search(/sessions: orderedGroups\(\s*withSessionLabels\(\s*registry\.list\(/u);
     const added = snapshot.indexOf("const trickSessions = opts.tricks?.sessionPanes();");
     expect(counts).toBeGreaterThan(0);
     expect(added).toBeGreaterThan(counts);
@@ -268,5 +269,7 @@ describe("the one filter for real agent panes (review row 30)", () => {
     for (const file of ["crew/notify.ts", "hill/walky.ts"]) {
       expect(readFileSync(join(root, file), "utf8"), file).toContain("realAgentPanes(");
     }
-  });
+    // Same walk as the door's source test: it reads every source file of bridge/, and on a cold Windows file
+    // cache under load that took seconds, near bun's 5 s default; the time is file reads, so the bound is raised.
+  }, 60_000);
 });

@@ -84,6 +84,10 @@ export const ACK_MANIFEST = {
     channel: "inline",
     why: "An answer to a Decision on the hill (M96): the card says Sending, then the receipt in words, in place, until the next list takes the card away; a refusal, a gone target and a failed call stay on the card with the person's words, because a status line would be gone before the person read why the answer did not land.",
   },
+  sendHillAnswers: {
+    channel: "inline",
+    why: "Send of the answers marked for one session (Asks): the button holds disabled while the call runs, and a success shows the fold line (\"3 answers sent, 2 min ago\") where the asks were; an ask that closed meanwhile and a failed call land as lines beside the button, with every mark kept, because a status line would be gone before the person read which answer did not go.",
+  },
   cancelWalky: {
     channel: "inline",
     why: "The operator's Cancel on a held walky talky message it sent (M62 spec 03): the row's receipt turns to `cancelled by sender` on the next read, so a taken message says nothing more; an `already typed` answer and a failed call land as a line under the row, because the operator asked for something that did not happen.",
@@ -91,6 +95,10 @@ export const ACK_MANIFEST = {
   dropWalky: {
     channel: "inline",
     why: "The pane owner's Drop on a held walky talky message (M62 spec 03): the row's receipt turns to `dropped by the pane's owner` on the next read and the held mark goes; an `already typed` answer and a failed call land as a line under the row.",
+  },
+  dequeuePane: {
+    channel: "status",
+    why: "Edit on the chat's waiting card (ADR 0122, the 2026-11-22 addendum): a taken queue lands in the composer under the person's thumb, with the caret at its end, and the card goes, which is its own receipt; every other end (it already went out, cannot tell, a refusal) is one status line, because the text did not come back and the person must know why.",
   },
   deliverWalky: {
     channel: "inline",
@@ -110,7 +118,7 @@ export const ACK_MANIFEST = {
   },
   setTricksSwitch: {
     channel: "inline",
-    why: "The switch for tricks as a whole, a card in Settings, Tricks and the Hill: the switch itself is the receipt, it holds the new place while the call runs and the snapshot's `tricksOff` then confirms it; a failed call puts the switch back and lands as a line under it, because the operator asked for something that did not happen.",
+    why: "The switch for tricks as a whole, a card in Settings, Tricks: the switch itself is the receipt, it holds the new place while the call runs and the snapshot's `tricksOff` then confirms it; a failed call puts the switch back and lands as a line under it, because the operator asked for something that did not happen.",
   },
   setHillCrewState: {
     channel: "inline",
@@ -171,6 +179,14 @@ export const ACK_MANIFEST = {
   focusPane: {
     channel: "status",
     why: "The one act whose outcome lands on a screen the operator is not looking at (the terminal, ADR 0031) — nothing here can show it, so the phone has to say it.",
+  },
+  moveRow: {
+    channel: "silent",
+    why: "The sheet closes first and the row standing in its new place on the next poll is the answer (stampTopology brings it at once); a refusal is a status toast in the bridge's own words (components/move-rows.tsx).",
+  },
+  setPaneSeen: {
+    channel: "status",
+    why: "The sheet closes on success, so the status toast confirms the shared seen mark flipped before the next snapshot poll redraws the row.",
   },
   renamePane: {
     channel: "status",
@@ -398,7 +414,7 @@ export const ACK_MANIFEST = {
   },
   setSttHost: {
     channel: "inline",
-    why: "The Host speech provider card is the acknowledgement: the chosen row turns selected and the status line names the provider the host answered with. A refusal (another provider set up in a terminal, no model, Codex not signed in, the probe refused) is written inside that card, or inside the consent sheet while it is open, because the reason is about that one choice.",
+    why: "The Host speech provider card is the acknowledgement: the chosen row turns selected and the status line names the provider the host answered with. A refusal (another provider set up in a terminal, no model) is written inside that card, because the reason is about that one choice.",
   },
   answerAsk: {
     channel: "inline",
@@ -426,7 +442,7 @@ export const ACK_MANIFEST = {
   },
   addOfficialTrick: {
     channel: "echo",
-    why: "Add (or Update) on an official row in Settings → Tricks and the Hill swaps its word for Collie's spinner on the spot and stays busy until the trick shows among the installed ones, off (components/tricks-settings-card.tsx); a refused or lost post says why in the status line (offline, a code mismatch, another add running), because the reason is about that one trick.",
+    why: "Add (or Update) on an official row in Settings → Tricks swaps its word for Collie's spinner on the spot and stays busy until the trick shows among the installed ones, off (components/tricks-settings-card.tsx); a refused or lost post says why in the status line (offline, a code mismatch, another add running), because the reason is about that one trick.",
   },
   listRepoTricks: {
     channel: "inline",
@@ -439,6 +455,14 @@ export const ACK_MANIFEST = {
   tapTrick: {
     channel: "echo",
     why: "A trick's control swaps its glyph for Collie's spinner on the spot it was tapped until the receipt lands, and the trick's new parts redraw in place; a failed or unknown receipt is written in that part's own frame line, under the control, because it is about that one part (lib/tricks/part-frame.tsx).",
+  },
+  readPaneClipboard: {
+    channel: "echo",
+    why: "The copied-text chip on a pane's signals strip (components/pane-copy-chip.tsx): the tap puts the text on the clipboard and the chip itself turns to its copied state, which is the receipt where the person tapped; a text of several lines or a masked one opens the one sheet that asks first, which is its own answer; a read that fails lands in the status line (`Couldn't copy to clipboard`), and a copy the bridge no longer keeps says so there and the chip leaves, because the text did not come and the person must know why.",
+  },
+  setPaneParent: {
+    channel: "silent",
+    why: "The row menu's Move under… and Move out, and the drag (components/move-rows.tsx, sendParent): the sheet closes first and the row standing in its new place on the next read is the answer (stampTopology brings it at once), and a request the bridge already holds changes nothing; a refusal is a status toast in the bridge's own words.",
   },
 // `satisfies`, not an annotation: the KEYS stay known to the compiler (so a typo'd name is a type
 // error at any reader, rather than a silent `undefined`), while every entry is still checked against

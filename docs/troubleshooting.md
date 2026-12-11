@@ -16,7 +16,7 @@ out on the New page** · **Start says there is no folder, or says it could not c
 **WalkyTalky: send is refused, "run this inside a pane"** · **WalkyTalky: the message sits in the
 inbox and was not typed** · **WalkyTalky: "no log record on this machine"** · **WalkyTalky: the
 skill is stale** · **a durable agent does not show up, or says Unreachable** · **a trick does not run,
-or a Decision does not show on the Hill**.
+or an ask does not show in Asks**.
 
 **`herdr plugin …` fails with `Error: Os { code: 2, kind: NotFound, message: "No such file or
 directory" }`** (plugin install fails, action invoke fails)**.** This is *not* a Collie problem — it
@@ -169,7 +169,7 @@ cat ~/.kiro/sessions/*/*/.lock
 ```
 
 Herdr names no session for a Kiro pane, so Collie finds it by the lock the running Kiro holds. That
-works only on Herdr, the one multiplexer that lists a pane's foreground processes, and only when exactly one Kiro process runs there. Otherwise History says the pane has no agent session.
+works only on Herdr and the Herdr core, the multiplexers that list a pane's foreground processes, and only when exactly one Kiro process runs there. Otherwise History says the pane has no agent session.
 
 Collie reads Kiro V3 sessions, started with `--v3` or `--agent-engine v3`, or with V3 set as the
 engine in Kiro's own settings, so start Kiro again that way in that pane. Kiro has no Herdr hook to
@@ -186,8 +186,9 @@ steps.
 the agent's session log, and Collie finds the log only when the agent reports its session through the
 multiplexer. On Herdr that report comes from the agent's own integration, so a missing or old one hides
 both with no other symptom. `collie doctor` names the pane under `agent-sessions` and the fix under
-`integration-<agent>`. On the Herdr core (`herdr-core`) the report comes from Claude's hook instead:
-run `collie hooks install claude`, then restart the Claude in that pane.
+`integration-<agent>`. On the Herdr core (`herdr-core`) the report comes from Collie's hooks instead:
+run `collie hooks install claude`, then restart the Claude in that pane. For Codex see the Herdr core
+entries below.
 
 1. Run `herdr integration status`. If the agent is `not installed` or `outdated`, run
    `herdr integration install <agent>`. Oh My Pi is `omp`, and pi is `pi`: each needs its own.
@@ -197,7 +198,7 @@ run `collie hooks install claude`, then restart the Claude in that pane.
    started from a shell that another agent opened. Oh My Pi's hook stays silent when `OMPCODE=1` is
    inherited from the parent agent. Start it from a fresh terminal.
 
-On tmux, zellij, tern and Rex Claude Code reports a session through Collie's beacon hooks. Run
+On tmux, zellij, Tern and Rex Claude Code reports a session through Collie's beacon hooks. Run
 `collie hooks install claude` ([Collie writes hooks into Claude's own
 settings](multiplexers.md#collie-writes-hooks-into-claudes-own-settings)). On tmux, zellij and the
 Herdr core, pi and Oh My Pi need no hook: Collie finds their log from the pane's folder, and a fresh
@@ -233,8 +234,15 @@ issue before anything leaves: the Collie and agent versions, the multiplexer, an
 codes. A send that Collie refused because it saw a menu also names which sign it saw, as
 `sign=<kind>@<row>` (for example `sign=hint@17`): a kind and a screen row number, never a word of the
 screen. The setup also lists Collie's own count of recent sends for that agent, the held sends and
-the screen problems, the same `sends-`, `holds-` and `screen-` rows `collie doctor` prints. It holds
-no text you typed and no screen unless you turn on **Include what I typed** or
+the screen problems, the same `sends-`, `holds-` and `screen-` rows `collie doctor` prints. By
+default it also holds the screen's shape: the pane's last 40 rows with every letter made `a` or `A`
+and every digit made `0`, except a single digit that stands alone, such as the `1.` of a numbered
+menu. The lines, symbols, spacing and colours stay. Paths, links and e-mail addresses are filled with `a`. Collie on your computer does this before
+anything reaches the phone, and when it refused one of the listed sends, it uses the screen it read
+at that moment. The shape still shows how the screen is laid out, how long each word is, and that a
+path or an address stood somewhere. The sheet shows its rows; in the link they travel packed, as one
+line of code. To leave it out, turn off **The screen's shape** in the sheet. It holds no text you
+typed and no words of the screen unless you turn on **Include what I typed** or
 **Include the screen**. The screen is the pane's last 40 rows with known secret shapes masked; read
 it anyway, because the issue is public. **Open on GitHub** opens the filled-in form in your browser,
 under your own GitHub account, and puts the whole report on your clipboard too: the GitHub app
@@ -356,16 +364,16 @@ version and how many terminals it keeps. It reads as an error in two cases.
 A core at another protocol generation reads as an error too, and the row names both numbers. Update
 Collie or the core so they match.
 
-**The phone shows the Herdr TUI's panes, not herdr-app's.** This Collie drives the Herdr TUI. The
+**The phone shows the Herdr TUI's panes, not herdr-app's.** This instance drives the Herdr TUI. The
 `mux` row of `collie status` names the multiplexer and, when nobody named it, why. A machine with the
 Herdr TUI installed never picks the core on its own, and an instance whose `.env` names `herdr`
 keeps it. To see both, run a second instance on the core:
-[Two Collies on one machine](multiplexers.md#two-collies-on-one-machine).
+[Two instances on one machine](multiplexers.md#two-instances-on-one-machine).
 
 ## Herdr core
 
 These entries are for a pane on the Herdr core (`herdr-core`).
-[The core's notes](multiplexers.md#herdr-core-notes) say what looks different there on purpose.
+[The core's notes](herdr.md#herdr-core-notes) say what looks different there on purpose.
 
 **A Claude permission card says "refused", and the detail says Collie did not find the top edge of the
 dialog.** The core sends no colour, and Collie used to need the dialog's bold title to find the card. A
@@ -375,6 +383,14 @@ Keys tray.
 **A pi question shows only Escape, and the pane does not say it needs you.** The core reports pi as
 working while its question waits, and the card used to read pi's colours. Fix: update Collie to 1.25.2
 or newer. The card then lists the options, and the pane says it needs you.
+
+**A Codex pane has no Chat or History.** The core does not know Codex's conversation, and Collie's
+native Codex hooks supply it. Run `collie hooks install codex --native`. Trust the Collie hooks when
+Codex shows "Hooks need review". On Linux plain `codex` works while one Codex runs in a folder. On
+macOS, for two Codex windows in one folder, or beside a `codex resume` or `codex fork`, start Codex as
+`codex --no-daemon`: plain `codex` runs
+its hooks in a shared background process, and there the hook cannot tell the panes apart. A fresh pane gets
+its Chat at the first prompt. `collie doctor` says what is missing in its `beacon-hooks-codex` row.
 
 **An Oh My Pi (`omp`) pane reads as a shell, and a send to it is not checked.** The core names an agent
 from its own status report, and omp sends none. Fix: update Collie to 1.25.2 or newer. It then names
@@ -389,7 +405,8 @@ the Claude in that pane. For pi and Oh My Pi, check the session directories in t
 the bridge does not inherit a pane's project-local profile. Set `COLLIE_PI_ROOT` to include those
 `sessions` directories and the defaults used by other panes, then restart that Collie instance
 ([Journal roots](configure.md#what-each-section-holds)). Two unnamed pi or Oh My Pi sessions in the
-same working directory are ambiguous; start each with its explicit session path or ID to resume it.
+same working directory are ambiguous; install the session-label extension (`pi-extension/README.md` or
+`omp-extension/README.md`), or start each with its explicit session path or ID to resume it.
 When a transcript is missing, the terminal view still offers Load older for retained screen history.
 
 **A dialog of a pi pane does not show on the phone.** On the core, a read of older lines can stall
@@ -435,7 +452,7 @@ Six symptoms of WalkyTalky come up most. Each one has a command that shows the c
 outside an agent's pane, in a plain terminal for example. Collie names the sender from the pane's
 own environment. A send with no pane is refused. Run the command in the agent's pane, or send from the
 phone. In an agent pane, `collie walky who` marks your pane with `(you)`. The error "no Collie bridge on
-this machine knows this pane" means another Collie owns the pane. The error "no running Collie bridge
+this machine knows this pane" means another instance owns the pane. The error "no running Collie bridge
 answers" means the bridge is down: run `collie status`.
 
 **The message says "held" and is not typed yet.** `collie walky status <id>` prints "held: draft
@@ -464,7 +481,7 @@ pane holds its id now.
 
 **A header in a pane shows "no log record on this machine".** The phone found a WalkyTalky header in
 the screen text, and this machine's log holds no message with that id. Someone or something typed
-the line, or the log dropped it after 7 days or 2,000 lines, or another Collie holds it. Run
+the line, or the log dropped it after 7 days or 2,000 lines, or another instance holds it. Run
 `collie walky status <id>`: "no record of `<id>` on this machine" confirms it. For a pane on a crew
 member, run it on that member: its log is the one the phone read. Treat the line as plain text, and
 ask the sender if you need it.
@@ -483,12 +500,12 @@ block that Collie may not cut, its markers are damaged or appear twice: remove t
 A durable agent you attached has its own checks, reasons and cases. Start with `collie durable list` and
 `collie doctor`, then read [Troubleshooting a durable agent](durable-agents-troubleshooting.md).
 
-## Tricks and the Hill
+## Tricks and Asks
 
-A trick that does not run shows why in its row in Settings → Tricks and the Hill, and in `collie trick list`. The
-lines Collie prints, and what fixes each, are in [Tricks](tricks.md#troubleshooting). A Decision that
-does not show on the Hill is usually the Hill switch or a refused post. Run `collie hill list` in the
-agent's pane, and read [When a post fails](hill.md#when-a-post-fails).
+A trick that does not run shows why in its row in Settings → Tricks, and in `collie trick list`. The
+lines Collie prints, and what fixes each, are in [Tricks](tricks.md#troubleshooting). An ask that
+does not show in Asks is usually the Asks switch or a refused ask. Run `collie walky asks` in the
+agent's pane, and read [What an agent does](asks.md#what-an-agent-does).
 
 ---
 

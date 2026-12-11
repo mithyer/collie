@@ -1,8 +1,9 @@
 // Dogr's read and open routes for existing linked Git worktrees.
 // The dispatcher must run the same device gate as the ordinary workspace routes before calling these.
 // TEST:bridge/dogr-worktree-route.test.ts
-
+/* oxlint-disable anti-slop/no-runtime-typeof -- Every runtime check in this module parses the untrusted HTTP request body at the route boundary. */
 import { realpath } from "node:fs/promises";
+import type { JsonObject, JsonValue } from "./json.ts";
 import { listDogrWorktrees, type DogrWorktreeList } from "./dogr-worktree-list.ts";
 
 /** The snapshot facts this route needs; no path supplied by the phone identifies a repository. */
@@ -28,7 +29,7 @@ export interface DogrWorktreeRouteDeps {
 }
 
 /** An answer without paths in logs or redirects; browsers must not cache repository contents. */
-function answer(body: unknown, status = 200): Response {
+function answer(body: JsonValue, status = 200): Response {
   return Response.json(body, { status, headers: { "cache-control": "no-store" } });
 }
 
@@ -45,14 +46,15 @@ async function resolvePath(path: string): Promise<string | null> {
  */
 // TEST:bridge/dogr-worktree-route.test.ts
 export async function dogrWorktreeRoute(req: Request, deps: DogrWorktreeRouteDeps): Promise<Response> {
-  let fields: Record<string, unknown>;
+  let fields: JsonObject;
   if (req.method === "GET") {
     fields = { workspace: new URL(req.url).searchParams.get("workspace") };
   } else if (req.method === "POST") {
     try {
       const body: unknown = await req.json();
       if (body === null || typeof body !== "object" || Array.isArray(body)) return answer({ ok: false, code: "bad_request" }, 400);
-      fields = body as Record<string, unknown>;
+      // SAFETY: the check above proved a non-null, non-array object, and JSON.parse only yields JSON values.
+      fields = body as JsonObject;
     } catch {
       return answer({ ok: false, code: "bad_request" }, 400);
     }

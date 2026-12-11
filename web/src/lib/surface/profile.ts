@@ -173,6 +173,21 @@ export interface FooterRow {
 }
 
 /**
+ * Blank rows the harness may leave between its box's bottom edge and its own status rows, over a named
+ * footer run (`idle.volatile.below.edgeGap`). Claude Code keeps a row for a statusline that prints an
+ * empty line, or that has not printed yet, and draws its mode row under that row.
+ */
+export interface EdgeGap {
+  /** At most this many blank rows straight under the bottom edge: 1 or 2. */
+  readonly rows: number;
+  /**
+   * A regular expression source, matched on each row between the gap and the named footer run with its
+   * trailing space cut (Claude Code's mode row). A row it does not match fails the walk.
+   */
+  readonly statusRow: string;
+}
+
+/**
  * A row under a box that says the box belongs to another screen of the harness, not to the
  * conversation (`idle.volatile.below.otherScreens`).
  */
@@ -191,9 +206,15 @@ export interface OtherScreenRow {
  * trailing space cut; `pointer` and `entry` hold the command in the named group `command`.
  */
 export interface CommandListRows {
-  /** The highlighted entry: the pointer glyph, the command, and maybe its description. */
+  /**
+   * The highlighted entry: the pointer glyph, the command, and maybe its description. It may hold the
+   * named group `alias`: another name the harness lists beside the command and runs as that same
+   * command (`/clear (new)`, listed for a typed `/new`), written without the command's leading marks,
+   * which it takes from the command. Name the group only where the harness draws its aliases in that
+   * place and no other text can stand there.
+   */
   readonly pointer: string;
-  /** Any other entry: the command, and maybe its description. */
+  /** Any other entry: the command, and maybe its description; it may hold the group `alias` too. */
   readonly entry: string;
   /** A row of the list that is no entry, under an entry: a wrapped description, or a count row ("(1/24)"). */
   readonly wrapped: string;
@@ -421,6 +442,16 @@ export interface FrameLayout {
    */
   readonly maxWidgetRows?: number;
   /**
+   * The edges walk only: how many more rows the status row that is the bottom edge may wrap onto (#838).
+   * On a narrow pane a harness may wrap that row, and its next row has the bottom edge's shape too. Then
+   * the lowest row of that shape is no edge: when the row over it has the shape as well, and the upper
+   * row is full to the screen's width where the lower one goes on, the walk tries the box one row up, at
+   * most this many times, and the rows under the edge walk as status rows. A third row of the shape past
+   * the bound, or an upper row with room for the lower row's first word, finds no box. Optional: with
+   * none, only the lowest row is tried. At most {@link MAX_BOTTOM_WRAPS}.
+   */
+  readonly bottomWraps?: number;
+  /**
    * How the walk finds the box. `edges` (the default) walks up from the bottom edge: rows that are
    * no edge are the wrapped draft, the first edge row is the prompt row, the top edge is over it.
    * `interior` walks up from the bottom edge (or from the last row, with no bottom anchor) to the
@@ -589,6 +620,11 @@ export interface InlineHint {
 /** How the frame module walks to a box. `edges` is the walk up from a bottom edge to a prompt row and a top edge. */
 export type FrameWalk = "edges" | "interior";
 
+/** `identity.viewerInFront`: the flag a harness's session host names its viewer's pid after (bridge/surface/relay.ts). */
+export interface ViewerInFront {
+  readonly hostFlag: string;
+}
+
 export interface Profile {
   readonly id: string;
   readonly identity: {
@@ -596,6 +632,14 @@ export interface Profile {
     readonly versionCommand: readonly string[];
     /** A regular expression source. The first match in the command output is the version. */
     readonly versionRegex: string;
+    /**
+     * The harness can move a session into a host process of its own and leave a viewer in the pane
+     * (bridge/surface/relay.ts): the session host runs `binary` and names the viewer's pid as the argument
+     * after `hostFlag` (a long flag, `--` and lower-case letters, digits and dashes). Only a profile that
+     * declares it gets the parent walk, and only a host that names a viewer in the pane's foreground places
+     * an edge. Absent: an edge from outside the foreground is dropped, as for every other harness.
+     */
+    readonly viewerInFront?: ViewerInFront;
     /**
      * Other names a multiplexer reports for this harness (Herdr reports Antigravity as `agy` and as
      * `antigravity`). The bridge files each of them under this profile. Optional; never the id of a profile.
@@ -693,6 +737,13 @@ export interface Profile {
          */
         readonly losesText?: true;
         /**
+         * The last rows under the box may go to the box when a draft needs their room: Claude Code in a
+         * short pane drops its mode row and then its statusline. The Send Protocol then counts those
+         * rows as kept when the rows left are the first ones, unchanged and in order, and the box grew
+         * by at least as many rows. A row with new or changed text still counts. Optional.
+         */
+        readonly losesRows?: true;
+        /**
          * Rows the harness draws under its box that are neither a statusline nor a dialog, each with a
          * name and a regular expression source (Claude Code's agents panel and its hints). The frame
          * walk steps over them: a run of them at the bottom, set apart by a blank row, is a footer of
@@ -700,11 +751,20 @@ export interface Profile {
          */
         readonly footerRows?: readonly FooterRow[];
         /**
+         * Blank rows that may stand between the bottom edge and the status rows over a named footer
+         * run ({@link EdgeGap}): the frame walk accepts the gap only when a named run stands at the
+         * bottom and every row between the gap and that run matches `statusRow`. A popup, a dialog or
+         * a person's statusline text there still fails the walk. Needs `footerRows`. Optional.
+         */
+        readonly edgeGap?: EdgeGap;
+        /**
          * Rows that another screen of the harness draws under a box of its own, each with the
          * screen's name in plain words and a regular expression source (Claude Code's agents screen
          * and its key-hint row, "enter to return · ..."). A box with such a row under it is not the
          * conversation's box: once text is typed, a message never gets Enter there, whatever the
-         * row count under the box. Optional.
+         * row count under the box. The Surface reads such a box as `unreadable`, and a send is refused
+         * at S0. Claude also names its agents panel's mode row with an agent picked, where the keys act
+         * on the panel. Optional.
          */
         readonly otherScreens?: readonly OtherScreenRow[];
         /**
@@ -1013,6 +1073,12 @@ export interface Profile {
   readonly ask?: {
     /** An ask older than this, in ms, is voided once the screen no longer shows it. */
     readonly lifetimeMs: number;
+    /**
+     * A regular expression source for the harness's own overflow row: the row a dialog taller than the
+     * screen prints under its last option to say how many rows it hides. The reader never takes such a
+     * row as part of an option's label. Optional: without it every row under an option is read as before.
+     */
+    readonly overflowRow?: string;
   };
   /**
    * Hook event name to what it is for the Surface: an `edge` forces a re-read, an `ask` carries one.
@@ -1029,6 +1095,80 @@ export interface Profile {
    * profile without it holds nothing, and every permission stays a screen ask.
    */
   readonly hold?: HoldProfile;
+  /**
+   * The events Collie writes into the harness's own hook file when a person asks for it
+   * (`collie hooks install codex --native`, ADR 0197), each with the seconds that file gives Collie's
+   * command. Each event is an `edge` in `hooks` and a `start`, `prompt`, `stop` or `end` in
+   * `edges.events`; that edge kind also says the status the hook's beacon writes
+   * ({@link nativeHookStatus}). Optional: a profile without it has no such install.
+   */
+  readonly nativeHooks?: Readonly<Record<string, number>>;
+  /**
+   * How the harness reads a file reference typed in its box (ADR 0203). Optional: a profile without it
+   * has no proven form, and no client offers files for its panes.
+   */
+  readonly mention?: MentionProfile;
+}
+
+/** The edge kinds a native hook may have: the four that say where a session's turn stands. */
+export const NATIVE_HOOK_KINDS = ["start", "prompt", "stop", "end"] as const;
+export type NativeHookKind = (typeof NATIVE_HOOK_KINDS)[number];
+
+/** What a native hook's beacon says the agent is doing, by the event's edge kind: only a prompt is a turn. */
+export function nativeHookStatus(kind: NativeHookKind): "idle" | "working" {
+  return kind === "prompt" ? "working" : "idle";
+}
+
+/** One native hook event as a hook writer needs it: the event, its edge kind, its beacon status, its seconds. */
+export interface NativeHookEvent {
+  readonly event: string;
+  readonly kind: NativeHookKind;
+  readonly status: "idle" | "working";
+  readonly timeout: number;
+}
+
+/** The profile's native hook events, in the file's order. Empty for a profile without `nativeHooks`. */
+export function nativeHookEvents(profile: Profile): readonly NativeHookEvent[] {
+  return Object.entries(profile.nativeHooks ?? {}).flatMap(([event, timeout]) => {
+    const kind = profile.edges?.events[event];
+    const native = NATIVE_HOOK_KINDS.find((k) => k === kind);
+    return native === undefined ? [] : [{ event, kind: native, status: nativeHookStatus(native), timeout }];
+  });
+}
+
+/**
+ * The `mention` block (ADR 0203, ADR 0208): the text a harness's own file list writes into its box when a
+ * person picks a file, and what Collie does when a send ENDS on one. On most harnesses the list stays open
+ * for the last word of the box, and Enter then takes that list's highlight instead of sending. A profile
+ * names the block only where the form, the end and the start are proven by recordings, named in `note`
+ * (web/src/lib/surface/profiles/README.md, "File mentions", has the contract).
+ */
+export interface MentionProfile {
+  /**
+   * What the harness's own pick writes before the path (`@`), or `""` where it writes a plain path. 0 to 8
+   * code points, never white space, a quote, a control character or a line or paragraph separator.
+   */
+  readonly lead: string;
+  /**
+   * The sign that opens the harness's own file list for the word at the cursor (`@`). 1 to 8 code points, the
+   * same characters as `lead`. It equals `lead` where the pick writes the sign; Codex writes a plain path
+   * (`lead: ""`) and still opens its list on `@`.
+   */
+  readonly opens: string;
+  /**
+   * How a path with white space is written: `double` wraps it as `lead"path"`; null means such a name
+   * is not offered. A name with a `"` is never offered where quoting is on.
+   */
+  readonly quote: "double" | null;
+  /**
+   * What makes a send whose last word starts with `opens` safe. `submit`: the submit key ignores the
+   * harness's list (it needs `idle.volatile.below.popups`, whose `submitIgnores` says so), so nothing
+   * changes. `space`: the Send Protocol types one space after the text before the submit key, which closes
+   * the list.
+   */
+  readonly end: "submit" | "space";
+  /** Where the form and the end are proven: the recordings, a document, a test. */
+  readonly note: string;
 }
 
 /** A profile that failed its check. `path` names the field, for example `keys.clear.slack`. */
@@ -1048,6 +1188,7 @@ const FRAME_WALKS = ["edges", "interior"] as const;
 const SCROLL_KEEPS = ["tail"] as const satisfies readonly FrameScroll["keeps"][];
 const ENTER_MODES = ["queues", "steers", "submits", "ignored"] as const;
 const COMMAND_MODES = ["queues", "runs", "drops", "steers"] as const;
+const MENTION_ENDS = ["submit", "space"] as const;
 const SEMVER = /^\d+\.\d+\.\d+$/;
 const ISO_DAY = /^\d{4}-\d{2}-\d{2}$/;
 const RANGE = /^(\d+\.\d+\.\d+) - (\d+\.\d+\.\d+|\*)$/;
@@ -1318,6 +1459,20 @@ function footerRows(value: JsonValue | undefined): FooterRow[] {
   });
 }
 
+/** The most blank rows an edge gap may name: one is what Claude draws, two leaves room and no more. */
+const EDGE_GAP_MAX_ROWS = 2;
+
+/** `idle.volatile.below.edgeGap`: one or two rows, and a status row pattern that cannot match a blank row. */
+function edgeGap(value: JsonValue): EdgeGap {
+  const path = "idle.volatile.below.edgeGap";
+  const node = object(value, path);
+  const rows = whole(field(node, "rows", path), `${path}.rows`, 1);
+  if (rows > EDGE_GAP_MAX_ROWS) fail(`${path}.rows`, `must be at most ${String(EDGE_GAP_MAX_ROWS)}`);
+  const compiled = pattern(field(node, "statusRow", path), `${path}.statusRow`);
+  if (compiled.test("")) fail(`${path}.statusRow`, "must not match a blank row");
+  return { rows, statusRow: compiled.source };
+}
+
 /** `idle.volatile.below.otherScreens`: each row a unique name and a pattern that cannot match a blank row. */
 function otherScreens(value: JsonValue | undefined): OtherScreenRow[] {
   const path = "idle.volatile.below.otherScreens";
@@ -1410,19 +1565,26 @@ function commandListFooter(value: JsonValue, path: string): CommandListFooter {
   return { pattern: compiled.source, maxRows: whole(field(node, "maxRows", path), `${path}.maxRows`, 1) };
 }
 
-/** `idle.volatile.below`: its row counts, and `losesText` (only true, only beside hints), the hint rows, named footer rows, other screens' rows and command list only when the profile names them. */
+/** `idle.volatile.below`: its row counts, `losesText` (only true, only beside hints) and `losesRows` (only true), the hint rows, named footer rows, the edge gap (only beside named footer rows), other screens' rows and command list only when the profile names them. */
 function volatileBelow(node: JsonObject): Profile["idle"]["volatile"]["below"] {
   const maxRows = whole(field(node, "maxRows", "idle.volatile.below"), "idle.volatile.below.maxRows", 0);
   const footerMaxRows = whole(field(node, "footerMaxRows", "idle.volatile.below"), "idle.volatile.below.footerMaxRows", 0);
   if (node.losesText !== undefined && node.losesText !== true) fail("idle.volatile.below.losesText", "must be true when present");
   if (node.losesText === true && node.hints === undefined) fail("idle.volatile.below.losesText", "needs idle.volatile.below.hints: only a hint row may lose text");
-  const base: Profile["idle"]["volatile"]["below"] = node.losesText === true ? { maxRows, footerMaxRows, losesText: true } : { maxRows, footerMaxRows };
+  if (node.losesRows !== undefined && node.losesRows !== true) fail("idle.volatile.below.losesRows", "must be true when present");
+  const base: Profile["idle"]["volatile"]["below"] = Object.assign(
+    { maxRows, footerMaxRows },
+    node.losesText === true ? { losesText: true as const } : {},
+    node.losesRows === true ? { losesRows: true as const } : {},
+  );
   const withHints =
     node.hints === undefined
       ? base
       : { ...base, hints: list(node.hints, "idle.volatile.below.hints").map((item, i) => pattern(item, `idle.volatile.below.hints[${String(i)}]`).source) };
   const withFooter = node.footerRows === undefined ? withHints : { ...withHints, footerRows: footerRows(node.footerRows) };
-  const withScreens = node.otherScreens === undefined ? withFooter : { ...withFooter, otherScreens: otherScreens(node.otherScreens) };
+  if (node.edgeGap !== undefined && node.footerRows === undefined) fail("idle.volatile.below.edgeGap", "needs idle.volatile.below.footerRows: the gap stands only over a named footer run");
+  const withGap = node.edgeGap === undefined ? withFooter : { ...withFooter, edgeGap: edgeGap(node.edgeGap) };
+  const withScreens = node.otherScreens === undefined ? withGap : { ...withGap, otherScreens: otherScreens(node.otherScreens) };
   const withList = node.commandList === undefined ? withScreens : { ...withScreens, commandList: commandList(node.commandList) };
   return node.popups === undefined ? withList : { ...withList, popups: popupRows(node.popups) };
 }
@@ -1598,6 +1760,9 @@ function parseScroll(value: JsonValue, maxDraftRows: number): FrameScroll {
   return { keeps, rows, marker: pattern(node.marker, "idle.frame.scroll.marker").source };
 }
 
+/** The most rows `idle.frame.bottomWraps` may name: each one is a row of the bottom edge's shape the walk passes. */
+export const MAX_BOTTOM_WRAPS = 2;
+
 /** `idle.frame`: the three anchors, the bounds, and the interior walk's own fields when the profile names that walk. */
 function parseFrame(frameNode: JsonObject): FrameLayout {
   const walk = frameNode.walk === undefined ? "edges" : oneOf(frameNode.walk, "idle.frame.walk", FRAME_WALKS);
@@ -1628,8 +1793,13 @@ function parseFrame(frameNode: JsonObject): FrameLayout {
     }
     const edgeBottom = anchor(field(frameNode, "bottom", "idle.frame"), "idle.frame.bottom", null, true);
     if (edgeBottom.open === true) fail("idle.frame.bottom.open", "belongs to the interior walk");
-    return { ...base, bottom: edgeBottom };
+    if (frameNode.bottomWraps === undefined) return { ...base, bottom: edgeBottom };
+    const bottomWraps = whole(frameNode.bottomWraps, "idle.frame.bottomWraps", 1);
+    if (bottomWraps > MAX_BOTTOM_WRAPS) fail("idle.frame.bottomWraps", `must be at most ${String(MAX_BOTTOM_WRAPS)}`);
+    if (edgeBottom.blank === true) fail("idle.frame.bottomWraps", "needs a bottom edge that is not a blank row");
+    return { ...base, bottom: edgeBottom, bottomWraps };
   }
+  if (frameNode.bottomWraps !== undefined) fail("idle.frame.bottomWraps", "belongs to the edges walk");
   const interior = { ...base, bottom: anchor(field(frameNode, "bottom", "idle.frame"), "idle.frame.bottom", null, true), walk };
   if (maxWidgetRows !== undefined) {
     if (interior.bottom.open !== true) fail("idle.frame.maxWidgetRows", "belongs to an open box");
@@ -1652,17 +1822,29 @@ function parseFrame(frameNode: JsonObject): FrameLayout {
   return { ...withOwnPrompt, continuation: continuation.source };
 }
 
+/** `identity.viewerInFront`: exactly `{ "hostFlag": "--<name>" }`. Any other key, or a boolean, is refused. */
+function parseViewerInFront(value: JsonValue): ViewerInFront {
+  const node = object(value, "identity.viewerInFront");
+  for (const key of Object.keys(node)) {
+    if (key !== "hostFlag") fail(`identity.viewerInFront.${key}`, "is not a field of viewerInFront");
+  }
+  const hostFlag = text(field(node, "hostFlag", "identity.viewerInFront"), "identity.viewerInFront.hostFlag");
+  if (!/^--[a-z0-9][a-z0-9-]*$/u.test(hostFlag)) fail("identity.viewerInFront.hostFlag", "must be a long flag: two dashes, then lower-case letters, digits and dashes");
+  return { hostFlag };
+}
+
 export function parseProfile(raw: JsonValue): Profile {
   const root = object(raw, "profile");
   const id = text(field(root, "id", ""), "id");
   if (!/^[a-z][a-z0-9-]*$/.test(id)) fail("id", "must be lower-case letters, digits and dashes");
 
   const identityNode = object(field(root, "identity", ""), "identity");
-  const identity = {
+  const bare: Profile["identity"] = {
     binary: text(field(identityNode, "binary", "identity"), "identity.binary"),
     versionCommand: textList(field(identityNode, "versionCommand", "identity"), "identity.versionCommand", 1),
     versionRegex: pattern(field(identityNode, "versionRegex", "identity"), "identity.versionRegex").source,
   };
+  const identity = identityNode.viewerInFront === undefined ? bare : { ...bare, viewerInFront: parseViewerInFront(identityNode.viewerInFront) };
   let agentNames: readonly string[] | undefined;
   if (identityNode.agentNames !== undefined) {
     agentNames = textList(identityNode.agentNames, "identity.agentNames", 1);
@@ -1933,6 +2115,11 @@ export function parseProfile(raw: JsonValue): Profile {
       fail("ask.lifetimeMs", "must be a whole number of ms from 500 to 600000");
     }
     ask = { lifetimeMs };
+    if (askNode.overflowRow !== undefined) {
+      const row = pattern(askNode.overflowRow, "ask.overflowRow");
+      if (row.test("")) fail("ask.overflowRow", "must not match a blank row");
+      ask = { ...ask, overflowRow: row.source };
+    }
   }
 
   const hooksNode = object(field(root, "hooks", ""), "hooks");
@@ -1944,12 +2131,68 @@ export function parseProfile(raw: JsonValue): Profile {
 
   const hold = root.hold === undefined ? undefined : parseHold(root.hold, hooks);
 
+  const nativeHooks = root.nativeHooks === undefined ? undefined : parseNativeHooks(root.nativeHooks, hooks, edges);
+
   const parsedProfile: Profile = { id, identity: agentNames === undefined ? identity : { ...identity, agentNames }, versions, idle: idleBlock, keys, collapse, reservedLeads, probe, hooks };
   const withNotes = reservedLeadNotes === undefined ? parsedProfile : { ...parsedProfile, reservedLeadNotes };
   const withPaste = paste === undefined ? withNotes : { ...withNotes, paste };
   const withAsk = ask === undefined ? withPaste : { ...withPaste, ask };
   const withEdges = edges === undefined ? withAsk : { ...withAsk, edges };
-  return hold === undefined ? withEdges : { ...withEdges, hold };
+  const withHold = hold === undefined ? withEdges : { ...withEdges, hold };
+  const withNative = nativeHooks === undefined ? withHold : { ...withHold, nativeHooks };
+  return root.mention === undefined ? withNative : { ...withNative, mention: parseMention(root.mention, idleBlock) };
+}
+
+/**
+ * The `nativeHooks` block: event to the seconds the harness's hook file gives Collie's command. Each
+ * event must be an `edge` in `hooks` and map to a {@link NATIVE_HOOK_KINDS} kind in `edges.events`, so
+ * the event's status is data too and never a second table in code.
+ */
+function parseNativeHooks(value: JsonValue, hooks: Readonly<Record<string, HookKind>>, edges: EdgeProfile | undefined): Readonly<Record<string, number>> {
+  const node = object(value, "nativeHooks");
+  const events = Object.keys(node);
+  if (events.length === 0) fail("nativeHooks", "must name at least one event");
+  return Object.fromEntries(
+    events.map((event) => {
+      const at = `nativeHooks.${event}`;
+      if (hooks[event] !== "edge") fail(at, `names ${event}, which hooks does not list as an edge`);
+      const kind = edges?.events[event];
+      if (kind === undefined || !NATIVE_HOOK_KINDS.some((k) => k === kind)) fail(at, `names ${event}, which edges.events does not map to ${NATIVE_HOOK_KINDS.join(", ")}`);
+      const seconds = asJsonNumber(node[event]);
+      if (seconds === undefined || !Number.isInteger(seconds) || seconds < 1 || seconds > 60) fail(at, "must be a whole number of seconds from 1 to 60");
+      return [event, seconds];
+    }),
+  );
+}
+
+/**
+ * The `mention` block (ADR 0203, ADR 0208). `lead` is what the harness's pick writes before the path, a short
+ * sign or empty for a plain path; `opens` is the sign that opens its list, never empty. `end: "submit"` needs
+ * the popups block that says the submit key ignores the harness's list.
+ */
+function parseMention(value: JsonValue, idle: Profile["idle"]): MentionProfile {
+  const node = object(value, "mention");
+  const lead = asJsonString(field(node, "lead", "mention")) ?? fail("mention.lead", "must be a string");
+  if (!mentionSign(lead, 0)) fail("mention.lead", "must be 0 to 8 code points with no white space, quote or control character");
+  const opens = asJsonString(field(node, "opens", "mention")) ?? fail("mention.opens", "must be a string");
+  if (!mentionSign(opens, 1)) fail("mention.opens", "must be 1 to 8 code points with no white space, quote or control character");
+  const quoteNode = field(node, "quote", "mention");
+  if (quoteNode !== null && quoteNode !== "double") fail("mention.quote", 'must be "double" or null');
+  const end = oneOf(field(node, "end", "mention"), "mention.end", MENTION_ENDS);
+  if (end === "submit" && idle.volatile.below.popups?.submitIgnores !== true) fail("mention.end", "submit needs idle.volatile.below.popups");
+  const proof = text(field(node, "note", "mention"), "mention.note");
+  if (proof.trim().length === 0) fail("mention.note", "must not be empty");
+  return { lead, opens, quote: quoteNode === "double" ? "double" : null, end, note: proof };
+}
+
+/**
+ * A sign of the mention block (`lead`, `opens`): `min` to 8 code points, counted as code points and not
+ * UTF-16 units, with no white space, quote, control character or line or paragraph separator. The bridge's
+ * wire check (bridge/mention.ts) holds the same rule for `lead`.
+ */
+function mentionSign(sign: string, min: number): boolean {
+  const points = [...sign].length;
+  return points >= min && points <= 8 && !/[\s\p{Cc}"\u2028\u2029]/u.test(sign);
 }
 
 /**

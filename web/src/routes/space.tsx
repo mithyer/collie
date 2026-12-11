@@ -1,7 +1,12 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useParams, useRevalidator } from "react-router";
 
 import { RouteHeader, SettingsGear } from "@/components/app-header";
+import { PaneActionsSheet } from "@/components/pane-actions-sheet";
+import { canReorder } from "@/lib/order-move";
+import { tabNestKey, treeMoveIds, treeSpaceMoveRows } from "@/lib/pane-tree";
+import { sendMove, sendParent } from "@/components/move-rows";
+import { useOrder } from "@/hooks/use-order";
 import { ReadOnlyBanner } from "@/components/read-only-banner";
 import { SpaceStrip } from "@/components/space-strip";
 import { SpaceView } from "@/components/space-view";
@@ -20,11 +25,11 @@ import { homePath, newPath, panePath, spacePath } from "@/lib/nav";
 import { queueSidebarReveal } from "@/lib/new-over";
 import { useWidthClass } from "@/hooks/use-width-class";
 import { pickTabPane } from "@/lib/tab-pane-memory";
-import type { AgentView, WorkspaceView } from "@/lib/types";
-import { ambientHost } from "@/lib/hosts";
+import type { WorkspaceView } from "@/lib/types";
+import { ambientHost, paneScope } from "@/lib/hosts";
 import { scopeKey } from "@/lib/scope";
 import { setStatus } from "@/lib/status";
-import { isReadOnly } from "@/lib/types";
+import { isReadOnly, type AgentView } from "@/lib/types";
 import { usePairing } from "@/lib/pairing";
 import { useRootData } from "@/lib/route-data";
 
@@ -49,6 +54,19 @@ export function SpaceRoute() {
   }, [folderHost, folderSession]);
   // Either write gate refusing locks the tab strip's rename/close the same way (see ReadOnlyBanner).
   const { refused: notPaired } = usePairing();
+  const readOnly = isReadOnly(data.device) || notPaired;
+  // Moving a pane in its tab (ADR 0202): where the front machine takes `POST /api/order` and this device may write.
+  const orderRoute = useOrder(undefined);
+  const canMoveRows = canReorder({ route: orderRoute, writable: !readOnly && data.stale !== true });
+  const [held, setHeld] = useState<AgentView | null>(null);
+  // Whether the held row can move (lib/order-move.ts `canReorder`), as the list that drew it answered: its Move
+  // entries follow the same answer its drag did.
+  const [heldMovable, setHeldMovable] = useState(false);
+  const holdRow = useCallback((pane: AgentView, movable: boolean) => {
+    setHeld(pane);
+    setHeldMovable(movable);
+  }, []);
+  const herd = useMemo(() => [...data.agents, ...data.shellPanes], [data.agents, data.shellPanes]);
 
   // Tab selection is ephemeral view state (no deep-link need). Reset it when the space changes:
   // navigating /space/a → /space/b does NOT remount this route (same element, new param), so without
@@ -59,6 +77,7 @@ export function SpaceRoute() {
   if (tabSpace !== spaceId) {
     setTabSpace(spaceId);
     setTab(null);
+    setHeld(null);
   }
 
   const selectedWs = data.workspaces.find((w) => w.workspaceId === spaceId);
@@ -195,6 +214,10 @@ export function SpaceRoute() {
                 onOpen={paneOpen.open}
                 glideKeyOf={paneOpen.glideKeyOf}
                 onPress={paneOpen.press}
+                onHold={holdRow}
+              {...(!readOnly && data.stale !== true ? { onSeen: () => void revalidator.revalidate() } : {})}
+                {...(canMoveRows ? { onMove: (pane: AgentView, move) => sendMove(move, paneScope(data.scope, pane, data.servers, data.sessions), () => revalidator.revalidate()) } : {})}
+                {...(!readOnly && data.stale !== true ? { onParent: (pane: AgentView, parent: AgentView | null) => sendParent(pane.paneId, parent?.paneId ?? null, paneScope(data.scope, pane, data.servers, data.sessions), () => revalidator.revalidate()) } : {})}
                 host={navHost}
                 scope={data.scope}
                 servers={data.servers}
@@ -217,6 +240,28 @@ export function SpaceRoute() {
       <ToastViewport>
         <StatusArea />
       </ToastViewport>
+
+      <PaneActionsSheet
+        open={held !== null}
+        onClose={() => setHeld(null)}
+        pane={held}
+        scope={held === null ? data.scope : paneScope(data.scope, held, data.servers, data.sessions)}
+        readOnly={readOnly}
+        savedCopy={data.stale === true}
+        onRenamed={() => revalidator.revalidate()}
+        onClosed={() => revalidator.revalidate()}
+        herd={herd}
+        onSeenChange={() => revalidator.revalidate()}
+        // Put under another session, or out of its parent (ADR 0205): a space's list is always in place order.
+        parent={{ tabs: data.tabs }}
+        // Move up and down (ADR 0202): across the whole space when showing all tabs, or within the selected tab.
+        // A space's view nests by tab, so only roots take part, and a child drawn under its parent has none (ADR 0204).
+        {...(held !== null && heldMovable
+          ? tab === null
+            ? { move: { rows: treeSpaceMoveRows(herd, held, tabNestKey, data.tabs), axis: "y" as const } }
+            : { move: { ids: treeMoveIds(herd, held, tabNestKey), axis: "y" as const } }
+          : {})}
+      />
     </div>
   );
 }

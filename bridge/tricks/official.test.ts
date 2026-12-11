@@ -39,10 +39,12 @@ const REPO = "https://github.com/AltanS/collie-tricks";
 const C1 = "1".repeat(40);
 const H1 = "a".repeat(64);
 
-function entryFields(over: Partial<Record<keyof OfficialEntry, JsonValue>> = {}) {
+/** The list's JSON keys: the entry's own, with `asks` for the field the entry calls `decides` (ADR 0179). */
+type ListKey = Exclude<keyof OfficialEntry, "decides"> | "asks";
+function entryFields(over: Partial<Record<ListKey, JsonValue>> = {}) {
   return { id: "legs", name: "Legs", description: "Counts legs.", repo: REPO, dir: "legs", commit: C1, hash: H1, extras: H1, rules: null, contract: 1, places: ["belt"], previous: [], ...over };
 }
-const entry = (over: Partial<Record<keyof OfficialEntry, JsonValue>> = {}): JsonValue => entryFields(over);
+const entry = (over: Partial<Record<ListKey, JsonValue>> = {}): JsonValue => entryFields(over);
 const listOf = (...tricks: JsonValue[]): JsonValue => ({ v: 1, tricks });
 
 // ── the list ─────────────────────────────────────────────────────────────────
@@ -53,8 +55,8 @@ describe("the list this release carries", () => {
     if (!list.ok) throw new Error(list.reason);
     expect(list.entries.map((e) => e.id)).toEqual(["morph", "design-review", "pr-inbox", "running-builds"]);
     expect(list.entries.map((e) => e.name)).toEqual(["Morph", "Design Review", "PR Inbox", "Running Builds"]);
-    // One commit of the tricks repository's main pins them all (collie-tricks 270e386, the helper v8; Design Review and PR Inbox decide with "reply").
-    expect(new Set(list.entries.map((e) => e.commit))).toEqual(new Set(["270e38621edba959fd1e0acbc4df8dd3de8cbdcb"]));
+    // One commit of the tricks repository's main pins them all (collie-tricks 4e78f23, the helper v12; Design Review and PR Inbox ask with "reply").
+    expect(new Set(list.entries.map((e) => e.commit))).toEqual(new Set(["4e78f2394b6323f1b867ef3f8ca9684982cfff72"]));
     expect(list.entries.some((e) => e.id === "release-gates")).toBe(false);
     for (const e of list.entries) {
       expect(OFFICIAL_REPOS).toContain(e.repo);
@@ -67,11 +69,11 @@ describe("the list this release carries", () => {
     }
   });
 
-  test("morph is an agent view with no program: contract 2, its rules pinned by sha256, its two earlier commits carrying the same hash", () => {
+  test("morph is an agent view with no program: contract 2, its rules pinned by sha256, its three earlier commits carrying the same hash", () => {
     const list = shippedOfficialList();
     if (!list.ok) throw new Error(list.reason);
     const morph = list.entries.find((e) => e.id === "morph");
-    expect(morph).toMatchObject({ repo: REPO, dir: "morph", contract: 2, rules: "9ee603082182156a4dd0160b7b8eafbf6e83ceba02b8be6cda2f80f6b71d050f", previous: [{ commit: "9473ce07c1ce1a11ca49510671c71badbe2857ac", hash: morph?.hash }, { commit: "0c1e5d82346486815073fedcdb994bc4c2041b55", hash: morph?.hash }] });
+    expect(morph).toMatchObject({ repo: REPO, dir: "morph", contract: 2, rules: "9ee603082182156a4dd0160b7b8eafbf6e83ceba02b8be6cda2f80f6b71d050f", previous: [{ commit: "270e38621edba959fd1e0acbc4df8dd3de8cbdcb", hash: morph?.hash }, { commit: "9473ce07c1ce1a11ca49510671c71badbe2857ac", hash: morph?.hash }, { commit: "0c1e5d82346486815073fedcdb994bc4c2041b55", hash: morph?.hash }] });
     expect(morph?.description).toBe("Your agent answers with one screen you can tap, not a wall of text.");
   });
 
@@ -1197,23 +1199,23 @@ describe("the list pins the places of each trick (contract 2, the menu place)", 
 
   test("decides = reply (2026-11-12): the list carries it, the phone learns it before Add, and the add holds the folder to it", async () => {
     // The reader takes the one word, refuses another and an agent view that carries it, and renders it back.
-    const read = parseOfficialList(listOf(entry({ decides: "reply" })));
+    const read = parseOfficialList(listOf(entry({ asks: "reply" })));
     if (!read.ok) throw new Error(read.reason);
     expect(read.entries[0]?.decides).toBe("reply");
     expect(parseOfficialList(parseJson(renderOfficialList(read.entries)))).toEqual(read);
-    expect(renderOfficialList(read.entries)).toContain('"decides": "reply"');
-    expect(parseOfficialList(listOf(entry({ decides: "replies" }))).ok).toBe(false);
-    expect(parseOfficialList(listOf(entry({ contract: 2, places: ["agent-view"], rules: "a".repeat(64), decides: "reply" }))).ok).toBe(false);
+    expect(renderOfficialList(read.entries)).toContain('"asks": "reply"');
+    expect(parseOfficialList(listOf(entry({ asks: "replies" }))).ok).toBe(false);
+    expect(parseOfficialList(listOf(entry({ contract: 2, places: ["agent-view"], rules: "a".repeat(64), asks: "reply" }))).ok).toBe(false);
     const plain = parseOfficialList(listOf(entry()));
     if (!plain.ok) throw new Error(plain.reason);
-    expect(renderOfficialList(plain.entries)).not.toContain("decides");
+    expect(renderOfficialList(plain.entries)).not.toContain("asks");
     // The wire: `decidesReply` on the pinned entry only.
     const configDir = await tempDir();
     const wire = await officialWire(configDir, [{ ...fixtureEntry(REPO, C1, H1), decides: "reply" }, fixtureEntry(REPO, C1, H1, "other")]);
     expect(wire.map((w) => w.decidesReply)).toEqual([true, undefined]);
     if (!posix) return;
     // The add: a folder whose manifest says otherwise than the pin installs nothing.
-    const files = { "inbox/trick.toml": { text: MANIFEST("inbox", 'decides = "reply"\n') }, "inbox/program.sh": PROGRAM("one") };
+    const files = { "inbox/trick.toml": { text: MANIFEST("inbox", 'asks = "reply"\n') }, "inbox/program.sh": PROGRAM("one") };
     const repo = await fixtureRepo([files]);
     const code = await hashOf({ "trick.toml": files["inbox/trick.toml"], "program.sh": files["inbox/program.sh"] });
     const plainPin = fixtureEntry(repo.url, repo.shas[0] ?? "", code, "inbox", extrasOf({}));

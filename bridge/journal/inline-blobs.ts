@@ -85,6 +85,7 @@ export function configureInlineBlobs(dir: string | null, now: number = Date.now(
   directory = null;
   if (dir === null) return;
   try {
+    // `dir` is `<stateDir>/inline-blobs`, handed in by bridge/index.ts, so it sits inside a private root (bridge/private-roots-guard.test.ts).
     mkdirSync(dir, { recursive: true, mode: 0o700 });
   } catch {
     return;
@@ -147,6 +148,7 @@ export function inlineBlobRef(data: string): string | null {
       // Written beside its final name and moved in, so a reader never sees half a picture and a
       // crash leaves at worst a `.tmp` file that the next sweep removes.
       const staged = join(dir, `${name}.${process.pid}.tmp`);
+      // Inside `dir`, the `<stateDir>/inline-blobs` folder above, so it is born in a private root.
       writeFileSync(staged, bytes, { mode: 0o600 });
       renameSync(staged, path);
       written += 1;

@@ -13,9 +13,8 @@ import { AgentList } from "@/components/agent-list";
 import { AppHeaderHost, RouteHeader } from "@/components/app-header";
 import { DecisionCard } from "@/components/decision-card";
 import { DashboardTabBar } from "@/components/dashboard-tab-bar";
-import { HillCrewStateBar } from "@/components/hill-crew-state";
+import { HillCrewStateMenu } from "@/components/hill-crew-state";
 import { HillHeader, HillOff, HillView } from "@/components/hill-view";
-import { HillSwitchCard } from "@/components/hill-switch-card";
 import { ChatApprovalCard } from "@/components/session-trick-card";
 import { TrickDashboardStrip } from "@/components/trick-place-items";
 import { HILL_IDLE, type HillAnswerState } from "@/hooks/use-hill-answer";
@@ -76,6 +75,7 @@ import {
 import { RootRouter } from "../harness";
 import { isNet, MotionHill, NETS, type Net } from "../hill-motion";
 import { Card, CardControls, Group, Section, Segmented, type SectionDef } from "../layout";
+import { HillRowStandalone } from "./hill-row-preview";
 
 export const DEF: SectionDef = {
   id: "hill",
@@ -228,13 +228,12 @@ function HillPhone({ open, closed, kept = NO_KEPT, unfold = false }: { open: rea
     if (unfold) root.current?.querySelector<HTMLButtonElement>('[data-slot="hill-answered"] button[aria-expanded="false"]')?.click();
   }, [unfold]);
   const sorted = sortOpenDecisions([...open]);
-  const nowCount = sorted.filter((d) => d.priority === "now").length;
   return (
     <div ref={root}>
       <Phone height={760}>
         <RootRouter data={homeSolo}>
           <AppHeaderHost bridge="connected" error={false}>
-            <HillHeader count={sorted.length} nowCount={nowCount} onBack={noSend} />
+            <HillHeader count={sorted.length} onBack={noSend} />
             <div data-pg-scroll className="min-h-0 flex-1 overflow-y-auto p-4">
               <HillView
                 open={sorted}
@@ -261,7 +260,7 @@ function ClearBody() {
   const [closed, setClosed] = useState<readonly HillDecision[]>(closedRows.slice(0, 3));
   return (
     <AppHeaderHost bridge="connected" error={false}>
-      <HillHeader count={0} nowCount={0} onBack={noSend} />
+      <HillHeader count={0} onBack={noSend} />
       <div data-pg-scroll className="min-h-0 flex-1 overflow-y-auto p-4">
         <HillView
           open={[]}
@@ -308,24 +307,29 @@ function CrewStateBody({ initial, told: firstTold }: { initial: HillCrewState; t
   const [told, setTold] = useState<number | null>(firstTold);
   return (
     <AppHeaderHost bridge="connected" error={false}>
-      <HillHeader count={quietOpen.length} nowCount={0} onBack={noSend} />
+      <HillHeader
+        count={quietOpen.length}
+        onBack={noSend}
+        mode={
+          <HillCrewStateMenu
+            value={value}
+            saved={value}
+            told={told}
+            setBy={{ by: "Pixel 9", at: Date.now() - 12 * 60 * 1000 }}
+            canWrite
+            busy={false}
+            failed={false}
+            telling={false}
+            tellFailed={false}
+            onChange={(next) => {
+              setValue(next);
+              setTold(null);
+            }}
+            onTell={() => setTold(3)}
+          />
+        }
+      />
       <div data-pg-scroll className="min-h-0 flex-1 overflow-y-auto p-4">
-        <HillCrewStateBar
-          value={value}
-          saved={value}
-          told={told}
-          setBy={{ by: "Pixel 9", at: Date.now() - 12 * 60 * 1000 }}
-          canWrite
-          busy={false}
-          failed={false}
-          telling={false}
-          tellFailed={false}
-          onChange={(next) => {
-            setValue(next);
-            setTold(null);
-          }}
-          onTell={() => setTold(3)}
-        />
         <HillView open={sortOpenDecisions([...quietOpen])} closed={[]} kept={NO_KEPT} renderCard={(decision) => <PlaygroundCard key={decision.id} decision={decision} />} />
       </div>
     </AppHeaderHost>
@@ -333,12 +337,20 @@ function CrewStateBody({ initial, told: firstTold }: { initial: HillCrewState; t
 }
 
 function CrewStatePhone({ initial, told = null }: { initial: HillCrewState; told?: number | null }) {
+  const root = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    // The menu is the state's whole picture here: it stands open once mounted, as a tap on the bell opens it.
+    const id = window.setTimeout(() => root.current?.querySelector<HTMLButtonElement>('[data-slot="hill-crew-state-button"]')?.click(), 400);
+    return () => window.clearTimeout(id);
+  }, []);
   return (
-    <Phone height={620}>
-      <RootRouter data={homeSolo}>
-        <CrewStateBody initial={initial} told={told} />
-      </RootRouter>
-    </Phone>
+    <div ref={root}>
+      <Phone height={620}>
+        <RootRouter data={homeSolo}>
+          <CrewStateBody initial={initial} told={told} />
+        </RootRouter>
+      </Phone>
+    </div>
   );
 }
 
@@ -358,7 +370,7 @@ function ClearMenuPhone() {
       <Phone height={620}>
         <RootRouter data={homeSolo}>
           <AppHeaderHost bridge="connected" error={false}>
-            <HillHeader count={1} nowCount={0} onBack={noSend} />
+            <HillHeader count={1} onBack={noSend} />
             <div data-pg-scroll className="min-h-0 flex-1 overflow-y-auto p-4">
               <HillView
                 open={sortOpenDecisions([SPOKEN_OPEN[0]!])}
@@ -382,7 +394,7 @@ function HillOffPhone() {
     <Phone height={620}>
       <RootRouter data={homeSolo}>
         <AppHeaderHost bridge="connected" error={false}>
-          <HillHeader count={0} nowCount={0} onBack={noSend} off={!on} />
+          <HillHeader count={0} onBack={noSend} off={!on} />
           <div data-pg-scroll className="min-h-0 flex-1 overflow-y-auto p-4">
             {on ? <HillView open={[]} closed={[]} kept={NO_KEPT} renderCard={() => null} /> : <HillOff canWrite busy={false} onTurnOn={() => setOn(true)} />}
           </div>
@@ -393,12 +405,11 @@ function HillOffPhone() {
   );
 }
 
-/** The row in Settings → Tricks and the Hill, in a 390px column, with a switch that flips in place. `waiting`: open Decisions (any arms the first tap off). */
+/** The Hill's row, the first of the trick list in Settings → Tricks, in a 390px column, with a switch that flips in place. `waiting`: open Decisions (any arms the first tap off). */
 function SwitchRow({ initial, waiting = 0 }: { initial: boolean; waiting?: number }) {
-  const [on, setOn] = useState(initial);
   return (
     <div className="w-[390px] max-w-full bg-background p-4">
-      <HillSwitchCard on={on} disabled={false} waiting={waiting} onToggle={setOn} />
+      <HillRowStandalone initial={initial} waiting={waiting} />
     </div>
   );
 }
@@ -503,7 +514,7 @@ function MatchView({ c }: { c: HillCase }) {
   return (
     <RootRouter data={homeSolo}>
       <AppHeaderHost bridge="connected" error={false}>
-        <HillHeader count={c.open.length} nowCount={c.open.filter((d) => d.priority === "now").length} onBack={noSend} />
+        <HillHeader count={c.open.length} onBack={noSend} />
         <div data-pg-scroll className="min-h-0 flex-1 overflow-y-auto p-4">
           <HillView open={c.open} closed={c.closed} kept={NO_KEPT} renderCard={(d) => <MatchCard key={d.id} decision={d} />} />
         </div>
@@ -569,7 +580,6 @@ function MatchDashboard({ c }: { c: HillCase }) {
           blockedCount={herd.filter((pane) => pane.status === "blocked").length}
           readyUnseen={false}
           hill={c.open.length}
-          hillNow={c.open.some((d) => d.priority === "now")}
           onOpenHill={noSend}
           tabbarParts={[]}
           sessions={[]}
@@ -915,11 +925,11 @@ export function HillSection() {
 
       <Group title="The switch">
         <Card state="hill-switch-on" label="43: Settings row, on">
-          <CardHead n={43} title="Settings → Tricks and the Hill: the Hill on" />
+          <CardHead n={43} title="Settings → Tricks: the Hill on" />
           <SwitchRow initial />
         </Card>
         <Card state="hill-switch-off" label="44: Settings row, off">
-          <CardHead n={44} title="Settings → Tricks and the Hill: the Hill off (the default)" />
+          <CardHead n={44} title="Settings → Tricks: the Hill off (the default)" />
           <SwitchRow initial={false} />
         </Card>
         <Card state="hill-switch-armed" label="67: Settings row, 3 waiting">
@@ -1026,15 +1036,15 @@ export function HillSection() {
 
       <Group title="The crew state">
         <Card state="hill-crew-here" label="59: crew state, here">
-          <CardHead n={59} title="Here: agents post as usual" />
+          <CardHead n={59} title="Here: the bell alone, and its menu with Here chosen" />
           <CrewStatePhone initial="here" />
         </Card>
         <Card state="hill-crew-quiet" label="60: crew state, quiet">
-          <CardHead n={60} title="Quiet, Tell all sessions now offered" />
+          <CardHead n={60} title="Quiet: the crossed bell and the word, Tell all sessions now offered" />
           <CrewStatePhone initial="quiet" />
         </Card>
         <Card state="hill-crew-away" label="61: crew state, away">
-          <CardHead n={61} title="Away, Tell all sessions now offered" />
+          <CardHead n={61} title="Away: the crossed bell and the word, Tell all sessions now offered" />
           <CrewStatePhone initial="away" />
         </Card>
         <Card state="hill-crew-told" label="62: crew state, told">

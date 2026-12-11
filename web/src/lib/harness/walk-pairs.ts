@@ -61,6 +61,11 @@ export const WALK_PAIRS: readonly WalkPair[] = [
   ["omp", "omp--v18-10-ask-batch.txt", "omp--v18-10-ask-batch-moved.txt"],
   ["omp", "omp--v18-16-0-ask-single-glyph-hide--w200.txt", "omp--v18-16-0-ask-single-glyph-hide-moved--w200.txt"],
   ["omp", "omp--v18-18-2-ask-batch--w120.txt", "omp--v18-18-2-ask-batch-moved--w120.txt"],
+  // omp 19.0.0's Ask form (#866): one Down from the first option, in the live lab of 2026-11-26.
+  ["omp", "omp--v19-0-0-ask-single--w120.txt", "omp--v19-0-0-ask-single-moved--w120.txt"],
+  // omp 19.1.1's Ask form (#866), in the live lab of 2026-11-30: one Down from the first option, with the model's `◉` default and with none.
+  ["omp", "omp--v19-1-1-ask-default--w120.txt", "omp--v19-1-1-ask-default-moved--w120.txt"],
+  ["omp", "omp--v19-1-1-ask-nodefault--w120.txt", "omp--v19-1-1-ask-nodefault-moved--w120.txt"],
   // omp 18.16.0's plan review (omp/plan-review.ts): one `Down`, and a two-`Down` walk under the slider.
   ["omp", "omp--v18-16-0-plan-review--w80.txt", "omp--v18-16-0-plan-review-moved--w80.txt"],
   ["omp", "omp--v18-16-0-plan-review-slider--w140.txt", "omp--v18-16-0-plan-review-slider-moved--w140.txt"],
@@ -146,6 +151,10 @@ export const WALK_PAIRS: readonly WalkPair[] = [
   ["pi", "pi--v130-gentle-review-consent.txt", "pi--v130-gentle-review-consent-moved.txt"],
   // gentle-pi 4.6.0 on pi 1.5.0 (issue 712): the hanging Effect paragraph and the status row under the footer; moved is derived (fixtures README).
   ["pi", "pi--v150-gentle-review-consent--w119.txt", "pi--v150-gentle-review-consent-moved--w119.txt"],
+  // Beside Gentle Shell's side rail (issue 710), read from the rows cut at the rail; all derived (fixtures README).
+  ["pi", "pi--v150-gentle-rail-choice--w198.txt", "pi--v150-gentle-rail-choice-moved--w198.txt"],
+  ["pi", "pi--v150-gentle-rail-confirm--w198.txt", "pi--v150-gentle-rail-confirm-moved--w198.txt"],
+  ["pi", "pi--v150-gentle-rail-review-consent--w198.txt", "pi--v150-gentle-rail-review-consent-moved--w198.txt"],
   // A test selector under Gentle Shell 4.5.1 (pi 1.4.0) on herdr-core, its pointer on each of two choices (issue 660).
   ["pi", "pi--v140-gentle-float-dialog--w100.txt", "pi--v140-gentle-float-dialog-moved--w100.txt"],
   // Kiro V3 2.33.0: the startup workspace trust dialog, before and after one Down at each width.
@@ -181,6 +190,12 @@ export const WALK_PAIRS: readonly WalkPair[] = [
   ["kiro", "kiro--v3-replace-trusted-allow-w120.txt", "kiro--v3-replace-trusted-deny-w120.txt"],
   // Codex 0.167.0 hook-trust prompt (codex/hooks.ts): the pointer on Review hooks, then on Trust all.
   ["codex", "codex--v0167-hooks-review--w80.txt", "codex--v0167-hooks-review-moved--w80.txt"],
+  // Codex 0.162.1 `/model` and `/permissions` pickers (codex/picker.ts): the pointer one row down.
+  // The moved files are derived from the captures (README), no second capture exists yet.
+  ["codex", "codex--v0162-picker-model.txt", "codex--v0162-picker-model-moved.txt"],
+  ["codex", "codex--v0162-picker-permissions.txt", "codex--v0162-picker-permissions-moved.txt"],
+  // Codex 0.172.0 reasoning-effort list (2026-11-30): captured, the pointer one Down from row 2.
+  ["codex", "codex--v0172-picker-effort.txt", "codex--v0172-picker-effort-moved.txt"],
   // pi 1.3.0 `/login` (2026-11-15): the method list and the Anthropic method list, each with the pointer moved one row.
   ["pi", "pi--v130-login-methods--w61.txt", "pi--v130-login-methods-moved--w61.txt"],
   ["pi", "pi--v130-login-anthropic-methods--w61.txt", "pi--v130-login-anthropic-methods-moved--w61.txt"],

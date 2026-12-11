@@ -114,7 +114,7 @@ export type ProposeAnswer = { ok: true; kind: "proposal" | "version"; id: string
 /**
  * Where the person finds the card (package I, 2026-11-17), for the proposer's words: `session` while the
  * card is tied to the proposer's live session (the phone draws it in that session's chat view), `hill`
- * while the Hill is on (the Hill shows it too). Settings, Tricks and the Hill always lists it.
+ * while the Hill is on (the Hill shows it too). Settings, Tricks always lists it.
  */
 export interface ProposalWhere {
   session: boolean;
@@ -485,7 +485,7 @@ export class TrickProposals {
     if (!posted.ok) {
       await rm(dir, { recursive: true, force: true });
       if (posted.code === "bad_supersedes") return refused("answering", "Your person is answering your last proposal of this trick right now. Try again in a moment.");
-      return refused("failed", `The Hill did not take the card, so nothing was proposed: ${posted.error}`);
+      return refused("failed", `Asks did not take the card, so nothing was proposed: ${posted.error}`);
     }
     if (old !== null) {
       state.open = state.open.filter((row) => row !== old);

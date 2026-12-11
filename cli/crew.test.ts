@@ -8,7 +8,7 @@ import { StandbyTricksStore } from "../bridge/crew/standby-tricks.ts";
 import { parseHillList, StandbyHillStore } from "../bridge/crew/standby-hill.ts";
 import { decision } from "../bridge/hill/fixtures.ts";
 import { adoptAtBoot, readAdoptMarker } from "../bridge/crew/carry-boot.ts";
-import { hillDir, HillStore } from "../bridge/hill/store.ts";
+import { DECISIONS_FILE, hillDir, HillStore } from "../bridge/hill/store.ts";
 import { switchesPath } from "../bridge/tricks/paths.ts";
 import { parseSwitches } from "../bridge/tricks/switches.ts";
 
@@ -70,6 +70,10 @@ import { mintWarrant } from "../bridge/crew/warrant.ts";
 import { leadDeputyLines } from "./crew-status-deputy.ts";
 import { dialableBridgeHost } from "./tailnet.ts";
 import { hostFor } from "../bridge/host.ts";
+import { isolateTestProcess } from "./test-isolation.ts";
+
+// A scratch HOME and no Herdr for every test here (round 9 point 2, cli/test-isolation.ts).
+isolateTestProcess();
 
 // The crew verbs, against fakes for every seam. NOTHING here reaches a service manager, a tailnet, a
 // real trust store or a network: `restart`/`serve`/`unserve` are counters, the transport is a
@@ -1222,13 +1226,13 @@ describe("collie join", () => {
     expect(JSON.parse(plain.requests[0]!.body).label).toBe("laptop-box");
 
     const named = harness(null, [jsonReply(ENROLLED, 200, "desk")], {
-      ctx: context({ COLLIE_INSTANCE: "hc", COLLIE_PORT: "8794" }, { instance: "hc", port: 8794 }),
+      ctx: context({ COLLIE_INSTANCE: "collie-hc", COLLIE_PORT: "8794" }, { instance: "collie-hc", port: 8794 }),
     });
     expect(await cmdJoin(named.deps, joinArgs)).toBe(EXIT.OK);
     expect(JSON.parse(named.requests[0]!.body).label).toBe("laptop-box-hc");
 
     const flagged = harness(null, [jsonReply(ENROLLED, 200, "desk")], {
-      ctx: context({}, { instance: "hc", port: 8794 }),
+      ctx: context({}, { instance: "collie-hc", port: 8794 }),
     });
     expect(await cmdJoin(flagged.deps, [...joinArgs, "--label", "nas"])).toBe(EXIT.OK);
     expect(JSON.parse(flagged.requests[0]!.body).label).toBe("nas");
@@ -1348,6 +1352,7 @@ describe("the `collie pack` deprecation notice", () => {
     const status: Subcommand = {
       name: "status",
       summary: "stand-in",
+      instanceFlag: "lane",
       run: (_args, s) => {
         s.io.out("dispatched");
         return EXIT.OK;
@@ -1358,9 +1363,10 @@ describe("the `collie pack` deprecation notice", () => {
       return EXIT.OK;
     };
     return [
-      { name: "crew", summary: "stand-in crew", subcommands: [status], run: bare },
+      { name: "crew", summary: "stand-in crew", instanceFlag: "lane", subcommands: [status], run: bare },
       {
         name: "pack",
+        instanceFlag: "lane",
         summary: "same as `crew`",
         internal: true,
         subcommands: [crewAliasRow(status)],
@@ -2959,7 +2965,7 @@ describe("the lead's tricks at a handover (CREW_PROTOCOL §25)", () => {
     await putOnTrick(lead, { id: "legs", name: "Leg day", auto: true });
     const deputy = await machine("deputy");
     await carryAll(lead, new StandbyTricksStore(deputy.stateDir));
-    const list = parseHillList({ seq: 1, on: true, decisions: [JSON.parse(JSON.stringify(decision("dc_carried00001")))], closed: [], tricks: {} });
+    const list = parseHillList({ seq: 1, on: true, decisions: [JSON.parse(JSON.stringify(decision("ak_carried00001")))], closed: [], tricks: {} });
     if (list === null) throw new Error("bad list");
     await new StandbyHillStore(deputy.stateDir).applyList({ from: "desk", crewId: CREW.crewId, list });
     const h = harness(peerStore(), [jsonReply({ demoted: "desk", roster: [] }, 200, "desk")], {
@@ -2969,7 +2975,7 @@ describe("the lead's tricks at a handover (CREW_PROTOCOL §25)", () => {
     expect(text(h.io)).toContain(`✓ "desk"'s 1 trick and 1 open question come along: this machine takes them up when it restarts as the lead`);
     // The bridge that runs now holds its own Hill in memory: this command writes neither file.
     expect(existsSync(switchesPath(deputy.stateDir))).toBe(false);
-    expect(existsSync(join(hillDir(deputy.stateDir), "decisions.json"))).toBe(false);
+    expect(existsSync(join(hillDir(deputy.stateDir), DECISIONS_FILE))).toBe(false);
     expect(await readAdoptMarker(deputy.stateDir)).toMatchObject({ lead: "desk", by: "handover" });
     // The restart is that boot: it adopts both, by handover.
     const lines: AuditEntry[] = [];
@@ -2978,7 +2984,7 @@ describe("the lead's tricks at a handover (CREW_PROTOCOL §25)", () => {
     await adoptAtBoot({ stateDir: deputy.stateDir, configDir: deputy.configDir, tricks, hill, leads: true, self: "laptop", machine: "laptop", now: () => T0, audit: (e) => void lines.push(e), log: () => {}, followSkill: null });
     const switches = parseSwitches(await readFile(switchesPath(deputy.stateDir), "utf8")).switches;
     expect(switches.on.get("legs")).toMatchObject({ by: "handover", from: "desk", auto: true });
-    expect(new HillStore(hillDir(deputy.stateDir)).get("dc_carried00001")?.state).toBe("open");
+    expect(new HillStore(hillDir(deputy.stateDir)).get("ak_carried00001")?.state).toBe("open");
     // What the promote brought is audited on this machine, by handover, as the tap's is by takeover.
     expect(lines.map((l) => [l.action, l.detail?.from, l.detail?.by])).toEqual([
       ["tricks.carried", "desk", "handover"],

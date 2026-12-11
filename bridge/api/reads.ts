@@ -1,5 +1,5 @@
 // THE SIX READS OF THE LOCAL API (M105 spec 03, decisions 4, 12, 15 to 17; spec 04, decision 6):
-// `sessions`, `brief`, `read`, `accounts`, `hill.list` and `machines`. They fill the six rows of the
+// `sessions`, `brief`, `read`, `accounts`, `asks.list` and `machines`. They fill the six rows of the
 // operation table that operations.ts declares and leaves to a handler (`TableDeps.reads`).
 //
 // READ ONLY, BY CONSTRUCTION. A handler gets the bridge only through `ApiWorld` (world.ts), the one
@@ -144,6 +144,8 @@ export const SENDER_COLLIE = "Collie";
 export const SENDER_AGENT = "agent";
 /** The sender label of a trick's card whose name is empty. */
 export const SENDER_TRICK = "trick";
+/** The label of a program's ask (M109 spec 04), which `asks.list` never lists. */
+export const SENDER_PROGRAM = "program";
 
 /** An epoch-ms time as an ISO date, or undefined when it is no date. */
 function isoDate(at: number): string | undefined {
@@ -299,7 +301,7 @@ export function buildReads(deps: ReadsDeps): ReadHandlers {
     return { ok: true, answer: { session: found.id, text: capped.text, lines, truncated: screen.truncated || capped.cut } };
   };
 
-  // HOUSEKEEPING (security read 1, note 2). `accounts` and `hill.list` read through the same getters the
+  // HOUSEKEEPING (security read 1, note 2). `accounts` and `asks.list` read through the same getters the
   // phone's routes read through, and those getters do the bookkeeping the phone's reads do: the walky token
   // stamp of the Hill's look (at most every 10 s) and the agent's own status command behind the accounts
   // cache. No operation changes what a person sees or types; these two reads do the same housekeeping as
@@ -343,6 +345,9 @@ export function buildReads(deps: ReadsDeps): ReadHandlers {
     switch (from.kind) {
       case "collie":
         return SENDER_COLLIE;
+      // A program's ask never reaches this list (world.ts `hillOpen` leaves it out); a fixed word if it ever did.
+      case "client":
+        return SENDER_PROGRAM;
       case "trick":
         return clip(from.label) || SENDER_TRICK;
       case "agent": {
@@ -369,7 +374,6 @@ export function buildReads(deps: ReadsDeps): ReadHandlers {
           machine: decision.from.memberId,
           sender: { kind: decision.from.kind, label: senderLabel(decision.from) },
           title: clip(decision.title),
-          urgency: decision.priority,
         };
         // One bad date leaves that card's date out, never the list.
         const date = isoDate(decision.at);
@@ -400,5 +404,5 @@ export function buildReads(deps: ReadsDeps): ReadHandlers {
 
   const machines = async (): Promise<OpResult> => ({ ok: true, answer: { machines: deps.machines().map(machineRow) } });
 
-  return { sessions, brief, read, accounts, "hill.list": hillList, machines };
+  return { sessions, brief, read, accounts, "asks.list": hillList, machines };
 }

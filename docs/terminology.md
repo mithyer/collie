@@ -3,28 +3,89 @@
 The words Collie uses, in plain words. Each entry is short and links to the page that covers it.
 Where another tool uses a different word for the same thing, the entry says so.
 
-## Collie (an instance)
+## The levels
 
-One running bridge process. It serves one phone URL and watches one terminal, and it can show
-durable agents beside it. A host can run more than one, each with its own port and state folder
+Collie orders what it shows in levels, from the outside to the inside.
+
+```
+Crew
+└─ Machine              desk
+   └─ Instance          one running Collie
+      └─ Group          work
+         └─ Space       website
+            └─ Tab      main
+               └─ Pane  shows a session: Claude Code
+```
+
+| Level | What it is |
+| --- | --- |
+| [Crew](#crew) | The lead plus its members: the machines that one phone URL reaches together. |
+| [Machine](#machine) | One computer in a crew. It can run several instances. |
+| [Instance](#instance) | One running Collie bridge process. |
+| [Group](#group) | A named set of spaces that one instance keeps apart from the others. |
+| [Space](#space) | A group of tabs, with a folder. |
+| [Tab](#tab) | A group of panes. |
+| [Pane](#pane) | One screen you can open. It holds an agent or a plain shell. |
+| [Session](#session) | One run of an agent, with its history. A pane shows it. |
+
+What each terminal calls each level:
+
+| Level | Herdr | tmux | zellij | Rex |
+| --- | --- | --- | --- | --- |
+| Group | session | one, not shown | one, not shown | one, not shown |
+| Space | workspace | session | session (exactly one) | session |
+| Tab | tab | window | tab | window |
+| Pane | pane | pane | terminal pane | block |
+
+A durable agent is a group, and it lays out its own spaces, tabs and panes.
+
+## Instance
+
+One running Collie bridge process. It serves one phone URL and watches one terminal
+([mux](#terminal-mux)), and it can show durable agents beside it. An instance for durable agents alone
+has no terminal. A host can run more than one instance, each with its own port and state folder
 ([Multiple Collie instances on one host](deployment.md#multiple-collie-instances-on-one-host)).
-In a crew, the instances of one host show as one machine
-([A machine can run several Collies](crew.md#a-machine-can-run-several-collies)).
+`COLLIE_INSTANCE` names one by its short part. An instance's name is its full name: `collie` for the
+first instance on a host, `collie-<name>` for another, such as `collie-next` (`COLLIE_INSTANCE=next`). In a crew, each instance is one member, and the instances of one host show
+as one [machine](#machine)
+([A machine can run several instances](crew.md#a-machine-can-run-several-instances)). Older text called
+an instance "a Collie".
+
+## Machine
+
+One computer in a [crew](#crew). It can run several [instances](#instance). The app groups the instances
+that report the same host name into one machine, and the Crew page draws one card per machine, with a line
+for each instance ([A machine can run several instances](crew.md#a-machine-can-run-several-instances)).
+An instance with no crew shows as one machine too.
 
 ## Session
 
 One run of an agent, with its own history. A pane shows it, and Chat reads it from the harness
 ([Sessions](sessions.md)). In the app and in these docs, "session" alone means this and nothing else.
 
-Herdr, tmux, zellij and Rex call their own top-level group a session too. Collie shows that group as a
-[space](#space), and older versions of the app said "session" for it. A trick's own screen is a
-[page](#page), never a session.
+Herdr, the Herdr core, tmux, zellij, Rex, Tern and tuios use the word "session" for something of
+their own. In Herdr and in the Herdr core it is a [group](#group). In tmux, zellij, Rex, Tern and tuios
+it is a [space](#space). Older versions of the app said "session" for a group, and then "space". A
+trick's own screen is a [page](#page), never a session.
+
+## Group
+
+A named set of spaces that one [instance](#instance) keeps apart from the others. On Herdr a
+group is a Herdr session, with its own server and its own socket. One instance serves every Herdr
+session it finds, and the switcher in the header lists them as **Groups** and **All groups**
+([Multi-session](configure.md#multi-session)). A [durable agent](#durable-agent) is a group too: it
+sits in the same list under its own name, and it lays out spaces of its own. On tmux, zellij, Rex,
+Tern, tuios and the Herdr core, an instance has exactly one group, and the app does not show it. The
+Herdr core can run several named sessions, but one instance drives one of them. A group is not a
+[session](#session), and it is not a [space](#space).
 
 ## Space
 
-A group of tabs, with a folder. It is the top level on the phone. A Herdr workspace is a space, a
-tmux session is a space, a zellij session is a space, a Rex session is a space, and a [durable agent](#durable-agent) is a space.
-The switcher in the header says **Spaces** and **All spaces**. A space is not a [session](#session).
+A group of tabs, with a folder. It is the level below a [group](#group) on the phone. A Herdr
+workspace is a space, a tmux session is a space, a zellij session is a space (there is only one), a
+Rex, Tern or tuios session is a space, and a [durable agent](#durable-agent) lays out spaces of its
+own. The **Spaces** list and the filter on the dashboard list spaces. A space is not a
+[session](#session), and it is not a group.
 
 ## Tab
 
@@ -110,8 +171,8 @@ shells and agents. Other tools call it a multiplexer, or a mux. You choose it wi
 ([Terminals](multiplexers.md#pointing-collie-at-a-multiplexer)).
 
 The Herdr TUI (`herdr`) and the Herdr core (`herdr-core`) are two products. `hc` is the core's
-command line, and herdr-app is the window that draws its terminals. One Collie drives one of them
-([herdr-core notes](multiplexers.md#herdr-core-notes)).
+command line, and herdr-app is the window that draws its terminals. One instance drives one of them
+([herdr-core notes](herdr.md#herdr-core-notes)).
 
 ## Durable agent
 
@@ -132,7 +193,7 @@ Settings has eleven pages, each with one line on the index that says what it hol
 (theme, light or dark, language, fonts, text sizes), **Chat and terminal** (what a pane shows),
 **Keys and touch** (Enter sends, the Keys pad, shortcuts, gestures, haptics, zen), **Notifications**,
 **Voice**, **Dashboard and projects** (pane order, repo search, worktree folder), **Profiles**,
-**Tricks and the Hill** (the Tricks switch, your tricks, the Hill), **Devices and machines** (pairing,
+**Tricks** (the Tricks switch, your tricks, Asks), **Devices and machines** (pairing,
 paired devices, your machines, the connection), **Privacy and data** (saved chat copies, telemetry)
 and **Updates and about**. The search at the top of Settings finds a setting by its name, and says
 where a setting is when it lives in a pane's own sheet. The pages used to be Appearance, Harness
@@ -179,7 +240,8 @@ are not stored, logged or sent anywhere else
 
 One limit that an agent reports, with the share used and the time it resets. For Claude and Codex it
 is usually the 5-hour window, shown as "5 hours", and the 7-day window, shown as "Week". A plan that
-reports one limit shows one ([Usage windows](configure.md#usage-windows)).
+reports one limit shows one. Collie takes it from what the agent states, never from its login
+([Usage windows](configure.md#usage-windows)).
 
 ## Plugin (Claude Code)
 
@@ -198,13 +260,13 @@ anything and sounds like "package", while a crew has a lead by nature.
 
 ## Lead
 
-The Collie your phone talks to. It merges the lists of its members and relays their panes
+The instance your phone talks to. It merges the lists of its members and relays their panes
 ([Crews](crew.md)).
 
 ## Member (peer)
 
-One Collie that joined a crew. The two words mean the same thing. "Member" is the crew's word, and
-"peer" is the word for a Collie that runs beside another one
+One instance that joined a crew. The two words mean the same thing. "Member" is the crew's word, and
+"peer" is the word for an instance that runs beside another one
 ([Crews](crew.md#how-a-crew-is-wired)).
 
 ## Deputy
@@ -220,6 +282,55 @@ routes and is never published. The lead's silence arms it, and your own pairing 
 exists only when `COLLIE_STANDBY_PORT` is set on the lead and on the deputy
 ([The standby door](deployment.md#the-standby-door--a-crews-failover-path)).
 
+## Console
+
+The screen that `collie console` opens in a terminal, for a person: one instance's service, its
+doctor's findings with the command for each, and every verb with its usage. It is read only and
+experimental ([`collie console`](commands.md#collie-console-experimental)). It is not the app on your
+phone, and not `collie-tui`, the separate terminal client for agent sessions.
+
+## Local door
+
+A Unix socket in the state folder through which a program of your own user account uses Collie as a
+paired phone does, with no pairing: it reads panes, sends and answers a dialog. Linux only, off until
+`collie door on`, and `collie door off` closes it. A caller in a pane where an agent works is refused
+([The local door](local-door.md)). It is not the standby door.
+
+## Client token
+
+A credential for a program, not a phone: a name, a level (`see`, `read`, `send` or `control`) and an expiry.
+`collie token mint <name>` makes one, and the program sends it in the `Authorization` header to the
+web port, or `collie api` does. The level decides which routes it reaches
+([The API over HTTP](api.md)). It is not a paired device ([Client tokens](tokens.md)).
+
+## A program's message
+
+A WalkyTalky message that a program sent with a [client token](#client-token) at level `send`: the sender
+kind `client`. The agent sees `from client "<name>"` and that a program wrote it, never the operator. Its
+replies go into the token's own mailbox. On the phone it is a card of its own, `From a program: <name>`
+([A program's message](tokens.md#a-programs-message)).
+
+## A program's ask
+
+A question with options that a program put in Asks with a [client token](#client-token) at level `send`:
+the sender kind `client`. The phone shows it under **Programs**, as "A program asks: `<name>`". The answer
+goes to that token as data and is never typed into a session ([A program's ask](asks.md#a-programs-ask)).
+
+## MCP server
+
+Collie's tools for an agent's client, such as Claude Code or Codex, over the Model Context Protocol:
+`sessions`, `read_session` and `wait_for`, read only, and for a `send` token also `send_message` and `inbox`. The client runs `collie mcp`, or calls
+`POST /api/mcp` on the web port, with a [client token](#client-token); the token's level decides which
+tools it sees. Text a tool quotes from a session sits between two `collie-quote` marks
+([The MCP server](mcp.md)).
+
+## Owner token
+
+A [client token](#client-token) of kind `owner`, for a client you use yourself: `collie token mint <name>
+--owner`. It does what you do on the phone for your sessions, writes included, on this machine's panes only,
+and nothing about pairing, devices, tokens, updates, settings or push. Of tricks it reads only the list and
+the parts, as a `read` token does ([Client tokens](tokens.md#your-own-client)).
+
 ## Release line
 
 The kind of release a machine takes. **Stable** is the default and takes final releases only, for
@@ -234,10 +345,11 @@ The one sentence on the update card, under an **Urgent** label, that says why a 
 It is rare. An urgent patch keeps the daily update cadence, and its version stays an ordinary patch
 ([From the phone](upgrading.md#from-the-phone)).
 
-## Question card (ask)
+## Question card
 
 A question that a durable agent raises. The phone shows it as a card, and one tap answers it
-once. Collie never answers for you ([Durable agents](durable-agents.md#what-the-phone-shows)).
+once. Collie never answers for you ([Durable agents](durable-agents.md#what-the-phone-shows)). It is not
+an [ask](#ask): an ask is a question an agent sends to [Asks](#asks).
 
 ## Belt
 
@@ -340,9 +452,9 @@ receipts in its state folder
 A [WalkyTalky](#walkytalky) message has a receipt too. It says whether the message is queued, typed
 into the pane, waiting in the inbox or refused, and why ([Receipts](walky-talky.md#receipts)).
 
-Your answer to a [Decision](#decision) has a receipt as well. The card says whether the answer was
+Your answer to a card of a trick or of Collie has a receipt as well. The card says whether the answer was
 typed into the session, is waiting for its turn, was refused, or was taken by the trick that asked
-([Receipts](hill.md#receipts)). A tap on a [trick](#trick)'s button keeps a receipt too, so a tap
+([Receipts](asks.md#receipts)). A tap on a [trick](#trick)'s button keeps a receipt too, so a tap
 that is sent again runs once.
 
 ## Conversation
@@ -393,7 +505,7 @@ seconds. A terminal gives a closed pane's id to the next pane, so Collie gives e
 four characters too. A [WalkyTalky](#walkytalky) address carries it after a `#`, for example
 `local/w6:p3#k3f9`, and reaches that pane only. A new pane that takes the same pane id is a new
 pane instance, with a new token and an empty [inbox](#inbox) ([Addresses](walky-talky.md#addresses)).
-It is not a Collie instance: that word means one running bridge ([Collie (an instance)](#collie-an-instance)).
+It is not an [instance](#instance), which is one running bridge.
 
 ## Pair limit
 
@@ -411,20 +523,21 @@ what it shows, in Collie's own look. Tricks are an experiment: they run only whi
 as you ([Tricks](tricks.md)). There are two kinds, a [program trick](#program-trick) and an
 [agent view](#agent-view). The old word for a trick was "mod". The mods folder of herdr-app is a
 different thing, a panel of that app
-([The Collie panel for herdr-app](multiplexers.md#the-collie-panel-for-herdr-app)).
+([The Collie panel for herdr-app](herdr.md#the-collie-panel-for-herdr-app)).
 
 ## Tricks switch
 
-The one switch for tricks as a whole on a machine, in Settings → Tricks and the Hill and in
+The one switch for tricks as a whole on a machine, in Settings → Tricks and in
 `collie tricks on|off|status`. Tricks are an experiment, so it is off until you switch it on. While it
-is on, that page shows the list of tricks under it. While it is off no trick runs or draws, and each
+is on, that page shows the list of tricks under it, with Asks as the first row. While it is off the
+Asks row stays on its own, and no trick runs or draws, and each
 trick keeps its own switch for when you switch it on
 ([Switch tricks on or off](tricks.md#switch-tricks-on-or-off)).
 
 ## Program trick
 
 A trick with a program on your machine. The bridge runs it on a timer or on your tap, reads the one
-JSON document it prints, and the phone draws the parts in it. It can also ask you on the Hill
+JSON document it prints, and the phone draws the parts in it. It can also ask you in Asks
 ([Example 1: a program trick](tricks.md#example-1-a-program-trick)).
 
 ## Agent view
@@ -444,7 +557,7 @@ shows it whole, and a change to it always asks you again
 ## Official tricks
 
 The tricks in Collie's own repository. Each release names the exact version of each one, and Add, in
-Settings → Tricks and the Hill or with `collie trick add <name>`, fetches that version and nothing else. They
+Settings → Tricks or with `collie trick add <name>`, fetches that version and nothing else. They
 arrive off, like every trick ([Official and community tricks](tricks.md#official-and-community-tricks)).
 
 ## Community tricks
@@ -458,7 +571,7 @@ you add one by its address, and its row says "ColliePWA did not check this code.
 A spot on the phone where a trick can show (a surface). A program trick draws in seven: `belt`,
 `session` (shown as Page), `dashboard`, `status`, `tabbar`, `menu` (rows in a session's settings) and
 `float` (a small moving picture over the app, "Moving pictures from tricks" in Settings → Look and feel).
-An agent view is the eighth, `agent-view`. The Hill is built in, and a trick posts there without
+An agent view is the eighth, `agent-view`. Asks is built in, and a trick asks there without
 naming it. A place is not a [space](#space). Each place is
 described in [Places](tricks-reference.md#places).
 
@@ -498,7 +611,7 @@ sometimes say "rights" for the same thing ([What a trick may and may not do](tri
 ## Access (of a trick)
 
 How much of Collie's [local API](#local-api) a trick reads: `none` (the default), `see` or `read`. `see`
-holds your machines, your sessions and their states, your usage and the Hill, and never the text of a
+holds your machines, your sessions and their states, your usage and Asks, and never the text of a
 screen. `read` adds what is on a session's screen. The trick says it with `access` in `trick.toml`, and it
 is a [power](#power): a version that raises it waits for your yes. The level is what the trick declares,
 and the bridge checks it for each read through the [run token](#run-token)
@@ -516,7 +629,7 @@ which still answers the routes that return a session's text. Collie does not sto
 
 ## Details page
 
-The page that opens when you tap a trick's name in Settings → Tricks and the Hill, or the info button in the header of
+The page that opens when you tap a trick's name in Settings → Tricks, or the info button in the header of
 the trick's own page. It used to be a sheet, the About sheet. It shows the trick's description
 and its own text, then the facts Collie knows: where it draws, what it reads, which environment names it
 asks for, what a text search of its code found, and where it came from
@@ -529,31 +642,69 @@ A value a trick asks you for, such as a repository or a branch. The trick lists 
 setting is your data: the trick gets it, Collie runs nothing with it
 ([Settings a trick asks you for](tricks-authoring.md#settings-a-trick-asks-you-for)).
 
-## Decision
+## Asks
 
-One question that an agent or a trick puts on the Hill, with the options you pick from. You answer it by
-tapping an option, and the answer goes back to the session that asked, as your own message. A Decision
-is not a [question card](#question-card-ask): that card is a durable agent's own question
-([Decisions](hill.md#what-a-decision-is)).
+The list of open questions from all your sessions, on the phone. It is the fourth item of the Dashboard's
+bottom bar, and on a large screen a button beside Actions in the Dashboard's header. One crew has one
+Asks list, on the lead. Its switch is the first row of the trick list in Settings → Tricks. No ask and no
+card in it has a priority or sends a notification ([Asks](asks.md)).
+
+## Ask
+
+One question that an agent leaves for you with `collie walky ask`. It stays open until you answer it or
+the agent takes it back. It shows the question, what the agent knows, the answers it offers and a card
+for your own answer. You mark an answer on the ask's screen. Nothing goes back to the agent until you
+tap Send, and one Send answers every marked ask of one session in one message. A trick can ask too. An
+ask is not a [question card](#question-card), which is a durable agent's own question
+([What an ask is](asks.md#what-an-ask-is)).
+
+## Board
+
+The first page of [Asks](#asks): one card for each session that has an open ask, with a row for each
+question. The sessions stand in the order of their prompt cache, warm ones first. A row opens the ask.
+Cards that are not asks of an agent, such as an ask from a trick, stand in a last group under "Other
+cards" ([What you see on the phone](asks.md#what-you-see-on-the-phone)).
+
+## Ask back
+
+The button in an ask's bottom bar for a question that is not clear to you. You write what is missing, and
+the agent gets "I need more context" with your words. It then sends the ask again with a better
+background ([What you see on the phone](asks.md#what-you-see-on-the-phone)).
+
+## Context page
+
+The page behind an ask's Context row: the agent's background in Markdown, its pictures, and its files,
+which open in the Files view. Back goes up one level, to the answers
+([What you see on the phone](asks.md#what-you-see-on-the-phone)).
+
+## Reminder of open asks
+
+The short note an agent reads next to each prompt you send in its session, listing its open asks, so that
+it closes one your prompt settled. It comes from Collie's hooks on Claude Code, adds no model call, and
+needs Asks on ([How an agent is reminded](asks.md#how-an-agent-is-reminded)).
+
+## Crew state
+
+Here, Quiet or Away: how much you want to hear now. Only you set it, in the Mode menu under the bell in the
+header of [Asks](#asks) or with `collie asks state`. It never refuses an ask
+([Here, Quiet and Away](asks.md#here-quiet-and-away)).
+
+## Choice block
+
+The part of an agent view that asks one question, with 1 to 5 options. A tap on an option sends it to
+that session, and Collie marks the pick, never the agent ([Write a trick](tricks-authoring.md)).
 
 ## Proposal card
 
 The card of a trick that an agent wrote for you. It is titled "Switch on the trick `<id>`?", and it
 shows what the trick asks for, the warnings of the text search, and every file of its code. Nothing
 runs before your yes. The yes is a hold of 1.5 seconds, or two presses of a key. Reading the code is
-up to you ([A trick an agent proposes](hill.md#a-trick-an-agent-proposes)).
+up to you ([A trick an agent proposes](asks.md#a-trick-an-agent-proposes)).
 
 ## Version card
 
 The card of a new version of a trick that a proposal made. It asks "Use the new version of `<id>`?",
-and the code is replaced only on your yes ([A trick an agent proposes](hill.md#a-trick-an-agent-proposes)).
-
-## Hill
-
-The page of Decisions that wait for you, grouped Now, Today and Later, with the answered ones below.
-It is the fourth item of the Dashboard's bottom bar, and on a large screen a button beside Actions in
-the dashboard's header. One crew has one Hill, on the lead. "Hill" is the
-view's name and stays the same in every language ([The Hill](hill.md)).
+and the code is replaced only on your yes ([A trick an agent proposes](asks.md#a-trick-an-agent-proposes)).
 
 ## Event
 
@@ -572,7 +723,8 @@ The files a trick asks to run on: when one of them changes, the trick runs again
 
 A read-only Unix socket on the machine that a trick's run reads with `t.api`: list the sessions, read a
 screen with secrets masked, follow the [events](#event). It is on while tricks are switched on, and it
-answers only a connection that names a live [run token](#run-token). `collie api` lists its operations.
+answers only a connection that names a live [run token](#run-token). `collie api` is not its client: it
+reads the web port with a [client token](#client-token).
 It is experimental, and it is closed to other users, other machines and browser pages
 ([The local API](commands.md#the-local-api-experimental)).
 

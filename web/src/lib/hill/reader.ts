@@ -9,7 +9,7 @@
 //
 // The caps of the contract are not checked here. The bridge cleans and caps every string before it
 // stores one, and a long title is still a title: the card truncates it. What is checked is what
-// would make a card lie: an unknown state, a priority or a text mode outside the closed lists, an
+// would make a card lie: an unknown state or a text mode outside the closed lists, an
 // option without an intent, a link that is not http or https. A view (M96) is the one exception: it is
 // read with the same rules the bridge holds a post to (`parseDecisionView`). One that fails whole is
 // read again node by node (`readDecisionView`): a top-level node the rules refuse is dropped, the rest
@@ -24,27 +24,33 @@ import { asJsonBoolean, asJsonNumber, asJsonObject, asJsonString, type JsonObjec
 import { DECISION_VIEW_LIMITS, parseDecisionView, type View } from "@/lib/tricks/schema";
 
 import {
+  ASK_PRIORITY_FIXED,
+  HILL_ASK_FILE_PATH_MAX,
+  HILL_ASK_FILES_MAX,
+  HILL_ASK_HEADING_MAX,
+  HILL_ASK_MARKS,
   HILL_GROUP_HASH_RE,
   HILL_GROUP_PARTS,
   HILL_MEDIA_BYTES_MAX,
   HILL_MEDIA_ID_RE,
   HILL_MEDIA_MAX,
   HILL_MEDIA_MIMES,
-  HILL_PRIORITIES,
   HILL_RESERVED_INTENTS,
   HILL_STATES,
   HILL_TEXT_MODES,
   HILL_TRICK_DELIVERIES,
+  askMarkOrDefault,
   cardName,
   hillCollieRef,
   isHillCrewState,
+  type HillAsk,
+  type HillAskFile,
   type HillCrewStateView,
   type HillDecision,
   type HillGroup,
   type HillList,
   type HillMedia,
   type HillOption,
-  type HillPriority,
   type HillReceipt,
   type HillState,
   type HillTextMode,
@@ -55,7 +61,8 @@ const DELIVERIES: readonly NonNullable<HillReceipt["delivery"]>[] = ["typed", "h
 const ANSWER_DELIVERIES: readonly NonNullable<HillDecision["answer"]>["delivery"][] = ["typed", "held", "unknown", "none"];
 /** The most pixels one side of an image may have: a picture past it is left out, as one past the bytes cap is. */
 const HILL_MEDIA_PX_MAX = 8192;
-const FROM_KINDS: readonly HillDecision["from"]["kind"][] = ["agent", "trick", "collie"];
+// `client` (M109 spec 04, build 2): a program's ask. An older phone build drops a decision of a kind it does not list.
+const FROM_KINDS: readonly HillDecision["from"]["kind"][] = ["agent", "trick", "collie", "client"];
 
 /** A string field, or null when the field is null or absent. `undefined` when it is there and is not a string. */
 function nullableString(value: JsonValue | undefined): string | null | undefined {
@@ -106,9 +113,53 @@ function readOption(value: JsonValue): HillOption | null {
   const option: HillOption = { intent, label };
   const detail = asJsonString(o.detail);
   if (detail !== undefined && detail !== "") option.detail = detail;
+  const cost = asJsonString(o.cost);
+  if (cost !== undefined && cost !== "") option.cost = cost;
   const confirm = asJsonString(o.confirm);
   if (confirm !== undefined && confirm !== "") option.confirm = confirm;
   return option;
+}
+
+/**
+ * One linked file of an ask, or null when it does not fit. The path is a pointer under the ask's root: relative,
+ * `/`-separated, and never climbing out (the bridge checks it too; a phone does not open a path it would refuse).
+ */
+function readAskFile(value: JsonValue): HillAskFile | null {
+  const o = asJsonObject(value);
+  const path = asJsonString(o?.path);
+  if (o === undefined || path === undefined || path === "" || path.length > HILL_ASK_FILE_PATH_MAX) return null;
+  if (path.startsWith("/") || path.includes("\\") || path.includes("\0") || path.split("/").some((part) => part === "..")) return null;
+  const file: HillAskFile = { path };
+  const heading = asJsonString(o.heading);
+  if (heading !== undefined && heading !== "" && heading.length <= HILL_ASK_HEADING_MAX) file.heading = heading;
+  const line = asJsonNumber(o.line);
+  if (line !== undefined && Number.isSafeInteger(line) && line > 0) file.line = line;
+  return file;
+}
+
+/**
+ * The `ask` field of an Ask (`collie walky ask`), or undefined when it does not fit: the decision then draws as the
+ * plain card it also is, with its question and its options, in the list of cards that are no ask. A file that does not
+ * fit is left out and the ask stays, as a picture is.
+ */
+export function readAsk(value: JsonValue | undefined): HillAsk | undefined {
+  const o = asJsonObject(value);
+  const words = asJsonBoolean(o?.words);
+  if (o === undefined || words === undefined) return undefined;
+  const root = nullableString(o.root);
+  const rawFiles = arrayOf(o.files);
+  if (root === undefined || rawFiles === undefined) return undefined;
+  const files = rawFiles.map(readAskFile).filter((file) => file !== null).slice(0, HILL_ASK_FILES_MAX);
+  const rawConfirmed = asJsonNumber(o.confirmedAt);
+  const confirmedAt = rawConfirmed !== undefined && Number.isSafeInteger(rawConfirmed) && rawConfirmed > 0 ? rawConfirmed : undefined;
+  // A mark that is no known word reads as `unchecked`: never a `carried` the bridge did not say.
+  const mark = o.mark === undefined ? askMarkOrDefault(undefined, confirmedAt) : (oneOf(HILL_ASK_MARKS, o.mark) ?? "unchecked");
+  const ask: HillAsk = { words, files, root, mark };
+  if (confirmedAt !== undefined) ask.confirmedAt = confirmedAt;
+  // The session that asked ended and the pane stays (.adr/0180): a time the bridge set, or no mark at all.
+  const rawEnded = asJsonNumber(o.endedAt);
+  if (rawEnded !== undefined && Number.isSafeInteger(rawEnded) && rawEnded > 0) ask.endedAt = rawEnded;
+  return ask;
 }
 
 /** The parsed address, or null when `href` is not an absolute URL. */
@@ -243,15 +294,13 @@ export function readHillDecision(value: JsonValue): HillDecision | null {
   const id = asJsonString(o.id);
   const requestId = asJsonString(o.requestId);
   const from = readFrom(o.from);
-  const priority: HillPriority | undefined = oneOf(HILL_PRIORITIES, o.priority);
-  const priorityAsked: HillPriority | undefined = oneOf(HILL_PRIORITIES, o.priorityAsked) ?? priority;
   const title = asJsonString(o.title);
   const summary = asJsonString(o.summary);
   const body = o.body === undefined ? "" : asJsonString(o.body);
   const text: HillTextMode | undefined = o.text === undefined ? "optional" : oneOf(HILL_TEXT_MODES, o.text);
   const state: HillState | undefined = oneOf(HILL_STATES, o.state);
   const at = asJsonNumber(o.at);
-  if (id === undefined || requestId === undefined || from === null || priority === undefined || priorityAsked === undefined) return null;
+  if (id === undefined || requestId === undefined || from === null) return null;
   if (title === undefined || title === "" || summary === undefined || body === undefined || text === undefined) return null;
   if (state === undefined || at === undefined) return null;
 
@@ -299,8 +348,9 @@ export function readHillDecision(value: JsonValue): HillDecision | null {
     requestId,
     from,
     about,
-    priority,
-    priorityAsked,
+    // The wire still carries a priority (an older member or lead sends one); the phone ranks and draws nothing by it.
+    priority: ASK_PRIORITY_FIXED,
+    priorityAsked: ASK_PRIORITY_FIXED,
     title,
     summary,
     body,
@@ -331,6 +381,9 @@ export function readHillDecision(value: JsonValue): HillDecision | null {
   // The person wrote to the posting session after it asked (1.29.0): a time, on an agent's open card only.
   const spokeAfter = asJsonNumber(o.spokeAfter);
   if (spokeAfter !== undefined && Number.isSafeInteger(spokeAfter) && spokeAfter > 0 && state === "open" && from.kind === "agent") decision.spokeAfter = spokeAfter;
+  // An ask (`collie walky ask`): the field that makes the Decision one. Whole or not at all.
+  const ask = o.ask === undefined || o.ask === null ? undefined : readAsk(o.ask);
+  if (ask !== undefined) decision.ask = ask;
   return decision;
 }
 

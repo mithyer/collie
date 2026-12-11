@@ -400,3 +400,56 @@ as before. Shared code names no harness.
 Trail: `bridge/surface/protocol.ts` (`belowCount`, `lostWordsOnly`, `excusedBelow`, `readBelow`) ·
 `bridge/surface/protocol.codex-below-loses-text.test.ts` · `web/src/lib/surface/profile.below-loses-text.test.ts` ·
 `web/src/fixtures/panes/codex--v0171-goal-achieved-*--w120.txt`.
+
+## Note 2026-11-23: a bottom edge that wrapped (#838)
+
+A profile may say its bottom edge, a status row, wraps onto more rows on a narrow pane
+(`idle.frame.bottomWraps`, Codex: 1): when the row over the lowest edge-shaped row has the edge's shape
+too and is full where the lower one goes on, the box is tried one row up, every other check of the frame
+holds as written, and the modal cues still read the wrapped rows. The Codex adapter's composer, which
+decides the unread-dialog card, asks the frame module for the same wrap. Trail: `web/src/lib/surface/frame.ts`
+(`wrappedEdgeFrame`, `wrapsOnto`) · `web/src/lib/surface/cues.ts` (`belowRows`) ·
+`web/src/lib/harness/codex/chrome.ts` (`wrappedStatus`) · `web/src/lib/surface/frame.bottom-wraps.test.ts` ·
+`web/src/lib/harness/codex/status-wrap.test.ts` · `bridge/surface/protocol.codex-status-wrap.test.ts`.
+
+## Addendum 2026-11-25: the last rows under the box may go to the box (#868)
+
+Claude Code in a pane under 16 rows gives the rows under its box to a draft that needs them, last row first: the mode row once the
+box holds three rows (two rows under 14), then the statusline. Both come back when the box is empty. The count of rows under the box
+fell, and a send typed its text and ended `typed_not_submitted` (changed): a long message after #857 made the scrolled box readable,
+and a two-row message in a 12-row pane. The statusline is the person's own text, so no hint pattern can name it.
+
+**A profile may say its last rows under the box may go to the box (`idle.volatile.below.losesRows: true`).** A later read with fewer
+rows under the box keeps the count when the rows that count there are the first rows of S0's, unchanged and in order, and the box grew
+by at least the rows that went. `belowCount` adds them back, so every compare against S0 reads the same rule. A row with new or changed
+text, a row gone from the middle, and rows gone while the box kept its height count as before. Only Claude sets it.
+
+The rule only excuses rows that left, from the end, while the box took their room. It never lets a new row or a new word under the box
+through, and the box must still hold the typed text.
+
+Trail: `bridge/surface/protocol.ts` (`belowCount`, `rowsGivenToBox`) · `bridge/surface/protocol.claude-short-pane.test.ts` ·
+`web/src/lib/surface/profile.below-loses-rows.test.ts`.
+
+## Addendum 2026-12-01: one blank row under the box over the agents panel (#885)
+
+Claude Code keeps one row under its bottom rule for a statusline that prints an empty line, or that has not printed yet (lab,
+2.1.333, 2026-12-01). The mode row stands under that blank row, and the agents panel under a second blank row. The walk over a named
+footer run asked the status rows to reach the bottom edge, so it failed there. The panel rows then read as a checkbox list, the send was
+refused `unconfirmed`, and the panel's ticking timers stayed in the rows hash, so the confirm tap was refused `stale_surface`.
+
+**A profile may name a gap under the edge (`idle.volatile.below.edgeGap`: `rows` and `statusRow`).** Over an accepted named run, up to
+`rows` blank rows may stand straight under the bottom edge when every row between them and the run matches `statusRow`. Claude names
+one row and its mode row. Then the panel is chrome again, out of the cue read and out of both hashes. A popup, a dialog or a person's
+statusline text after the gap fails the walk as before, and so does a second blank row.
+
+The same day, after review: Claude's `statusRow` takes the plain mode row only. With the panel focused (`↑/↓ to select`) or an agent
+picked in it (`enter to view · …`) the keys act on the panel, so the gap does not hold there and the screen is not free; each hint
+after the mode is named, no open tail. `rows` is at most 2. The lab evidence (where the blank row comes from, what ticks, the views the
+panel opens) is in `web/src/fixtures/panes/README.md`, section "Claude Code 2.1.333 agents panel under a blank row". An agent's own view
+(issue 879) draws `◯ main` in its panel; the profile names that row in `otherScreens`, and the protocol now refuses a send at S0
+(`not_free`) when S0 sees another screen, before any key. Later the same day: the conversation's panel with an agent picked
+(`enter to view · x to stop · …` on the mode row, where Enter opens the agent's view and `x` stops it) is named there too, and the fold
+reads a box with an `otherScreens` row under it as `unreadable`, so neither screen is ever free (`otherScreenUnder` in `frame.ts`).
+
+Trail: `web/src/lib/surface/frame.ts` (`walkBelowNamed`, `gapStatus`) · `web/src/lib/surface/profile.below-edge-gap.test.ts` ·
+`bridge/surface/protocol.claude-agents-gap.test.ts` · `web/src/lib/surface/fold.rules.test.ts`.

@@ -88,6 +88,15 @@ let currentUpload: UploadCapability | null = null;
 // Unlike the rest of this store it moves at runtime: the setup tap starts a download and the poll
 // reports it, so `noteWhistleStatus` (below) writes the newest answer back.
 let currentWhistle: WhistleStatus | null = null;
+// The seen route's number (`paneSeen`, ADR 0201) of the front machine, and of each member below. `undefined` until
+// a read succeeds AND on a bridge older than the field: both mean "no route that a client can name yet", so
+// the Mark seen row stays out of a menu until a bridge has said it takes it.
+let currentPaneSeen: number | undefined;
+// The order route's number (`order`, ADR 0202), on the same terms: no Move entry and no drag until a bridge says it.
+let currentOrder: number | undefined;
+// The relation contract's number (`paneRelation`, ADR 0204 and 0205): 2 or more means the machine takes a person's choice of
+// a pane's parent. The same terms again: no way to put a session under another one until a bridge says it can.
+let currentPaneRelation: number | undefined;
 let inflight: Promise<void> | null = null;
 // Bumped by the test reset. A read that started before a reset and answers after it must not write
 // into the fresh state: its answer is the previous case's `/api/config`, and it would land on top of
@@ -139,6 +148,9 @@ export function loadOperatorCommands(): Promise<void> {
       rememberStt(cfg.stt);
       currentUpload = cfg.upload ?? null;
       currentWhistle = cfg.whistle ?? null;
+      currentPaneSeen = cfg.paneSeen;
+      currentOrder = cfg.order;
+      currentPaneRelation = cfg.paneRelation;
       loaded = true;
       everLoaded = true;
       emit();
@@ -218,6 +230,12 @@ export function getMuxConfig(): MuxConfig | null {
 //    tries again.
 
 const hostMux = new Map<string, MuxConfig | null>();
+// The same read's `paneSeen`: a member's own number, as the lead publishes it (the lower of the two).
+const hostPaneSeen = new Map<string, number | undefined>();
+// The same read's `order` (ADR 0202): a member's own number, the lower of the member's and the lead's.
+const hostOrder = new Map<string, number | undefined>();
+// The same read's `paneRelation` (ADR 0205): a member's own number, capped at the lead's.
+const hostPaneRelation = new Map<string, number | undefined>();
 const hostMuxInflight = new Map<string, Promise<void>>();
 
 /**
@@ -234,6 +252,9 @@ export function loadHostMuxConfig(host: string): Promise<void> {
       // member's machine-wide answer is never filed under one of its sessions.
       const cfg = await fetchConfig({ host });
       hostMux.set(host, cfg.mux ?? null);
+      hostPaneSeen.set(host, cfg.paneSeen);
+      hostOrder.set(host, cfg.order);
+      hostPaneRelation.set(host, cfg.paneRelation);
       emit();
     } catch {
       // Additive feature — see the header. Nothing is cached, so a later mount asks again.
@@ -252,6 +273,32 @@ export function loadHostMuxConfig(host: string): Promise<void> {
  */
 export function getHostMuxConfig(host: string): MuxConfig | null {
   return hostMux.get(host) ?? null;
+}
+
+/**
+ * The version of the seen route a machine reads (`paneSeen` of `/api/config`, ADR 0201): the front machine's
+ * when no host is named, a member's own otherwise. `undefined` means no route to offer: an older bridge or
+ * member, or a read that has not landed yet. A client hides its Mark seen row from that, never from a failed tap.
+ */
+export function getPaneSeen(host?: string): number | undefined {
+  return host === undefined ? currentPaneSeen : hostPaneSeen.get(host);
+}
+
+/**
+ * The version of the order route a machine reads (`order` of `/api/config`, ADR 0202), as {@link getPaneSeen}
+ * reads `paneSeen`. `undefined` means no move to offer: the rows show no Move entry and take no drag.
+ */
+export function getOrder(host?: string): number | undefined {
+  return host === undefined ? currentOrder : hostOrder.get(host);
+}
+
+/**
+ * The version of the relation contract a machine reads (`paneRelation` of `/api/config`, ADR 0205), as {@link getOrder}
+ * reads `order`. 2 or more: the machine takes a person's choice of a pane's parent. Below 2, or `undefined`: no
+ * Move under entry and no drop onto a row for that machine's rows.
+ */
+export function getPaneRelation(host?: string): number | undefined {
+  return host === undefined ? currentPaneRelation : hostPaneRelation.get(host);
 }
 
 // ── ONE SESSION's OWN BLOCK (M55) ───────────────────────────────────────────────────────────────
@@ -419,6 +466,9 @@ export function useOperatorQuickReplies(): readonly OperatorQuickReplyRow[] {
 /** Test helper — reset module state between cases. */
 export function __resetOperatorCommands(): void {
   hostMux.clear();
+  hostPaneSeen.clear();
+  hostOrder.clear();
+  hostPaneRelation.clear();
   hostMuxInflight.clear();
   sessionMux.clear();
   sessionMuxInflight.clear();
@@ -431,6 +481,9 @@ export function __resetOperatorCommands(): void {
   currentStt = null;
   seededStt = false;
   currentWhistle = null;
+  currentPaneSeen = undefined;
+  currentOrder = undefined;
+  currentPaneRelation = undefined;
   currentUpload = null;
   inflight = null;
   generation++;

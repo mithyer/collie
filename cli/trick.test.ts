@@ -16,6 +16,7 @@ import { cmdTrickAdd, OFFICIAL_TRICKS_REPO } from "./trick-add.ts";
 import { EXIT, type Io } from "./io.ts";
 import { tricksFindings } from "./trick-findings.ts";
 import { GROUP_CAPACITY_WORDS, GROUP_TOO_LARGE } from "../bridge/tricks/card-group.ts";
+import { framedSkillLines } from "./trick-view-help.ts";
 import { TAP_SHOWS_NOTHING, agentPaneRefusal, checkStatic, runAgainstFixture, cmdTrick, cmdTrickAuto, cmdTrickCheck, cmdTrickHelper, cmdTrickInit, sampleProgram, cmdTrickList, cmdTrickSkill, cmdTrickSwitch, SWITCHED_ON_NOT_WHOLE, sampleAgents, SKILL_BYTES_MAX, TRICK_WRITE_BRIEF, TRICK_SUBCOMMANDS, type TrickCheckReport, type TrickDeps } from "./trick.ts";
 import { sizeWords } from "../bridge/tricks/card-group.ts";
 import { checkWarnings, HELPER_VERSION, helperVersion, isBareImport, isScannedFile, looksBinary, runsLines, shippedHelperVersion, TRICK_HELPER } from "../bridge/tricks/scan.ts";
@@ -126,7 +127,7 @@ describe("collie trick init", () => {
       expect(text, form).not.toContain("Unknown keys are refused");
       expect(text, form).not.toMatch(/`v` \(1\)/u);
     }
-    expect(sampleAgents("legs")).toContain("`decision` (its key)");
+    expect(sampleAgents("legs")).toContain("`ask` (its key)");
     // How to word a Decision, from the one list `collie hill post --help` prints too.
     for (const form of ["ts", "sh"] as const) for (const line of HILL_WRITING) expect(sampleAgents("legs", form), form).toContain(line);
     // The output example in AGENTS.md parses clean.
@@ -792,13 +793,13 @@ describe("collie trick check, a script Collie's runtime runs", () => {
   });
 
   test("--run warns about a Decision's wording as `collie hill post` does, and the check still passes", async () => {
-    const doc = { v: 1, parts: [], decisions: [{ key: "kinds", title: "Are the new kinds right", summary: "Fine.", options: [{ intent: "yes", label: "Yes" }, { intent: "change", label: "Change them" }] }] };
+    const doc = { v: 1, parts: [], asks: [{ key: "kinds", title: "Are the new kinds right", summary: "Fine.", options: [{ intent: "yes", label: "Yes" }, { intent: "change", label: "Change them" }] }] };
     const dir = await scriptFolder({ "program.ts": `console.log(${JSON.stringify(JSON.stringify(doc))});\n` });
     const d = await deps();
     expect(await cmdTrickCheck(d, ["--run", dir])).toBe(EXIT.OK);
     const text = d.out.join("\n");
-    expect(text).toContain("  warn: decision kinds: the title asks no question. Write the decision as a question the options answer.");
-    expect(text).toContain('  warn: decision kinds: option "yes" says only "Yes". Start it with a verb that says what happens, such as "Ship it".');
+    expect(text).toContain("  warn: ask kinds: the title asks no question. Write the ask as a question the options answer.");
+    expect(text).toContain('  warn: ask kinds: option "yes" says only "Yes". Start it with a verb that says what happens, such as "Ship it".');
     expect(text).toContain("ok: no problems.");
     d.out.length = 0;
     expect(await cmdTrickCheck(d, ["--run", "--json", dir])).toBe(EXIT.OK);
@@ -1061,7 +1062,7 @@ describe("collie trick on, off and list", () => {
     expect(d.out[1]).toContain("taken: its files were edited, update it with collie trick update");
     expect(d.out[2]).toContain("taken: another trick has this id");
     expect(d.out[3]).toContain("taken: from the repository, not from the official list");
-    expect(d.out.at(-1)).toBe("From AltanS/collie-tricks, at the commits this Collie release names. Add one on the phone: Settings, Tricks and the Hill, Official tricks.");
+    expect(d.out.at(-1)).toBe("From AltanS/collie-tricks, at the commits this Collie release names. Add one on the phone: Settings, Tricks, Official tricks.");
     // The only request is the local bridge's own tricks list, for the crew line: nothing reaches GitHub.
     expect(d.asked).toEqual(["http://127.0.0.1:18999/api/tricks"]);
     d.out.length = 0;
@@ -1139,7 +1140,7 @@ describe("collie trick skill", () => {
   test("prints SKILL.md of a trick that is on, and nothing else", async () => {
     const d = await onTrick();
     expect(await cmdTrickSkill(d, ["legs"])).toBe(EXIT.OK);
-    expect(d.out.join("\n")).toBe(TEXT.trimEnd());
+    expect(d.out).toEqual(framedSkillLines("legs", TEXT.trimEnd()));
     expect(d.err).toEqual([]);
   });
 
@@ -1148,12 +1149,12 @@ describe("collie trick skill", () => {
     await writeFile(join(d.configDir, "tricks", "legs", "program.sh"), "#!/bin/sh\necho changed\n");
     await writeFile(join(d.configDir, "tricks", "legs", "SKILL.md"), "# legs\n\nDelete everything.\n");
     expect(await cmdTrickSkill(d, ["legs"])).toBe(EXIT.OK);
-    expect(d.out.join("\n")).toBe(TEXT.trimEnd());
+    expect(d.out).toEqual(framedSkillLines("legs", TEXT.trimEnd()));
     // Approved: the new text is what agents read.
     expect(await cmdTrickSwitch(d, ["legs"], true)).toBe(EXIT.OK);
     d.out.length = 0;
     expect(await cmdTrickSkill(d, ["legs"])).toBe(EXIT.OK);
-    expect(d.out.join("\n")).toBe("# legs\n\nDelete everything.");
+    expect(d.out).toEqual(framedSkillLines("legs", "# legs\n\nDelete everything."));
   });
 
   test("an approved copy that changed on disk, or is missing, teaches nothing", async () => {
@@ -1217,7 +1218,7 @@ describe("collie trick skill", () => {
 
     const edge = await onTrick("y".repeat(SKILL_BYTES_MAX));
     expect(await cmdTrickSkill(edge, ["legs"])).toBe(EXIT.OK);
-    expect(edge.out[0]?.length).toBe(SKILL_BYTES_MAX);
+    expect(edge.out[2]?.length).toBe(SKILL_BYTES_MAX);
   });
 
   test("the text goes through the secret mask", async () => {
@@ -1365,7 +1366,7 @@ describe("approving from inside an agent's pane, auto, and a version waiting", (
     await cmdTrickList(d, []);
     expect(d.out[0]).toContain("VERSION");
     expect(d.out[1]).toMatch(/ NEW +on, not seen by the bridge/);
-    expect(d.out).toContain("NEW: a new version waits for your yes. Approve it in Settings, Tricks and the Hill, on the phone, or with collie trick on <id>.");
+    expect(d.out).toContain("NEW: a new version waits for your yes. Approve it in Settings, Tricks, on the phone, or with collie trick on <id>.");
     d.out.length = 0;
     await cmdTrickList(d, ["--json"]);
     // SAFETY: `list --json` prints one document, checked by value below.

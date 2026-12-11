@@ -1,5 +1,7 @@
 import type { JsonObject, JsonValue } from "./json.ts";
 import { appendFile, rename, stat } from "node:fs/promises";
+import { doorCallerNow } from "./door/mark.ts";
+import { clientNow } from "./client-mark.ts";
 
 // Append-only audit trail of write-level actions (a socket call can type into a real terminal, so
 // who-did-what-when is worth recording). One JSONL line per action at `<stateDir>/audit.log`
@@ -44,7 +46,7 @@ const METADATA_KEYS: ReadonlySet<string> = new Set([
   // (`lead`, `member`, `bridge`, `hook`), and the outcome beside the reason, an enum as well.
   "by",
   "checked",
-  // The hill (M96): a decision id the bridge mints (`dc_` and 12 characters), never typed by a person.
+  // The hill (M96): a decision id the bridge mints (`ak_` and 12 characters), never typed by a person.
   "decisionId",
   // The hill's answer: what walky reported (`typed`, `held`, `unknown`, `none`), an enum the bridge writes.
   "delivery",
@@ -67,10 +69,18 @@ const METADATA_KEYS: ReadonlySet<string> = new Set([
   // The state dir name of the sibling instance a walky talky row came from (bridge/walky/siblings.ts):
   // `collie`, `collie-next`. The bridge reads it off the hook target registry, never a person's text.
   "recordedBy",
+  // The old `hill.test` line (the test ask is gone, ADR 0179 addendum; the line stays readable): why a notification
+  // would not be sent for it, an enum the bridge wrote (`yes` or a ring-block code), never a person's text.
+  "rings",
   // A worktree create's id (ADR 0089): a UUID the phone mints, never typed by a person.
   "requestId",
   // A pairing's route (bridge/pair-audit.ts): the class of the peer address, an enum, never the address.
   "route",
+  // A start placed beside a pane (M110): the placement kind (`pane`) and the side (`right`, `down`), enums the
+  // bridge writes, and the anchor pane's id, the same kind of value the envelope's `paneId` keeps.
+  "placement",
+  "direction",
+  "anchorPaneId",
   "saved",
   "sent",
   "size",
@@ -106,7 +116,17 @@ export interface AuditEntry {
    * and every line on a solo instance). `"crew"` ⇒ it arrived over a crew link, i.e. a lead forwarded
    * it (CREW_PROTOCOL.md §12) — written on the PEER, whose terminals actually moved.
    */
-  via?: "crew";
+  via?: "crew" | "door" | "token";
+  /**
+   * The program that called through the local door (ADR 0181), when `via` is `"door"`: its label (its
+   * own word, cleaned), and the pid and uid the kernel named. Never a paired device of a person.
+   */
+  caller?: { readonly label: string; readonly pid: number; readonly uid: number; readonly exe?: string; readonly argv0?: string };
+  /**
+   * The client token the action came with (M109 spec 01), when `via` is `"token"`: its name and its public
+   * id, and the program name the caller claims to be (its own word). Never the token or its hash.
+   */
+  client?: { readonly kind?: "owner"; readonly name: string; readonly id: string; readonly claims?: string; readonly namedBy?: "lead" };
   /**
    * Who forwarded it: the originating crew member id, as proven by the link's two factors (§8.1).
    * Peer-side counterpart of {@link AuditEntry.host}, which is what the LEAD writes on the same event
@@ -229,9 +249,9 @@ function sanitize(
 
 /**
  * Render one entry to a single JSONL line (no trailing newline). Stable field order
- * (ts, action, host?, paneId?, session?, device?, via?, from?, detail) — `host` sits right after
+ * (ts, action, host?, paneId?, session?, device?, via?, caller?, from?, detail) — `host` sits right after
  * `action` since it is the outermost component of the `(host, session, paneId)` triple
- * (CREW_PROTOCOL.md §4), and `via`/`from` sit next to `device` because all three answer "who did
+ * (CREW_PROTOCOL.md §4), and `via`/`caller`/`from` sit next to `device` because all four answer "who did
  * this" — so lines are grep/diff-friendly; optional attribution is omitted (not null) when absent,
  * keeping a zero-peer line byte-identical to today's (CREW_PROTOCOL.md §11). Pure — `now` (epoch ms)
  * is injected so tests are deterministic.
@@ -247,6 +267,21 @@ export function formatAuditLine(
   if (entry.session !== undefined) line.session = entry.session;
   if (entry.device != null) line.device = entry.device;
   if (entry.via !== undefined) line.via = entry.via;
+  if (entry.caller !== undefined) {
+    const { label, pid, uid, exe, argv0 } = entry.caller;
+    const who: JsonObject = { label, pid, uid };
+    if (exe !== undefined) who.exe = exe;
+    else if (argv0 !== undefined) who.argv0 = argv0;
+    line.caller = who;
+  }
+  if (entry.client !== undefined) {
+    const { kind, name, id, claims, namedBy } = entry.client;
+    const who: JsonObject = kind === undefined ? { name, id } : { kind, name, id };
+    if (claims !== undefined) who.claims = claims;
+    // The lead's word (M109 spec 04b): this machine never saw the token, its lead named the client.
+    if (namedBy === "lead") who.namedBy = namedBy;
+    line.client = who;
+  }
   if (entry.from !== undefined) line.from = entry.from;
   line.detail = sanitize(entry.detail ?? {}, content);
   return JSON.stringify(line);
@@ -347,6 +382,19 @@ export function fileAuditAppender(
  * to the injected append, swallowing any failure (format or write) so a full disk or a bad entry can
  * never break the user action it was auditing.
  */
+/**
+ * The stamp of a line written while a door request runs (ADR 0181): `via: "door"` and the caller, read
+ * from the request's async context (bridge/door/mark.ts). Empty outside one, so every other line is
+ * byte-identical to before. An entry that names its own `via` keeps it.
+ */
+function doorStamp(): Partial<AuditEntry> {
+  const caller = doorCallerNow();
+  if (caller !== null) return { via: "door", caller };
+  // A client token's request (M109 spec 01, bridge/client-mark.ts): its name and id, never its secret.
+  const client = clientNow();
+  return client === null ? {} : { via: "token", client };
+}
+
 export class AuditLog {
   private readonly now: () => number;
   private readonly content: AuditContent;
@@ -391,7 +439,11 @@ export class AuditLog {
   record(entry: AuditEntry): void {
     let line: string;
     try {
-      line = formatAuditLine({ ...this.defaults, ...entry }, this.now(), this.content);
+      const stamp = doorStamp();
+      // A client its lead named over the crew link (M109 spec 04b): the line keeps `via: "crew"` and `from`, and
+      // names the client beside them, so it says both who forwarded it and whose word the client's label is.
+      const kept = this.defaults.via === "crew" && stamp.via === "token" ? { client: stamp.client } : stamp;
+      line = formatAuditLine({ ...this.defaults, ...kept, ...entry }, this.now(), this.content);
     } catch (err) {
       console.warn(`[audit] could not format ${entry.action}: ${errorText(err)}`);
       return;

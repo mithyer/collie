@@ -44,7 +44,7 @@ Claude Code running. Run `herdr` again to reattach.
 
 Run `zellij -s claude`, start `claude`, detach with `Ctrl o` then `d`, and reattach with
 `zellij attach claude`. Collie mirrors only one zellij session. See
-[zellij notes](multiplexers.md#zellij-notes).
+[zellij notes](zellij.md#zellij-notes).
 
 ## Run several Claude Code sessions at once
 
@@ -94,7 +94,7 @@ take up to a minute on a large repo. If the phone loses the reply, the page says
 it again. Look at the dashboard first. **Try again** sends the same request, so Collie answers with
 the worktree it already made and does not make a second one. Collie makes the worktree with git,
 on the machine you pick, and opens it as a new space. So the switch needs git on that machine and a
-multiplexer that opens a space: Herdr, the Herdr core, tmux, tuios, tern or Rex. On zellij, or on a
+multiplexer that opens a space: Herdr, the Herdr core, tmux, tuios, Tern or Rex. On zellij, or on a
 machine with no git, it stays on the page, off, and says why. When the checkout is made but the space
 does not open, the checkout stays, and the same request again only opens it. This holds in Herdr's
 folder and in a folder you picked. A retry opens a finished checkout only: a folder that holds
@@ -114,16 +114,19 @@ the machine does not know is left out. Every other space draws as before.
 
 Running multiple sessions creates multiple waiting prompts. Collie groups panes by workspace and
 marks the ones that need input: a red wash on the row, a dot on the workspace heading, and a count
-on the line at the top, which jumps to the first of them. Hold a row to pin that pane to the top. The
+on the line at the top, which jumps to the first of them. Hold a row and lift for its menu, where
+you can pin that pane to the top. Hold a row until it presses in, then drag it, to move it among the
+panes of its tab; a finger that moves at once scrolls the list instead. The
 clock and hourglass beside the count order the list by recent activity or by the cache that goes
-cold first. On tmux, zellij and tern, these marks require the beacon hooks from
+cold first. On tmux, zellij and Tern, these marks require the beacon hooks from
 [step 3](#3-run-claude-code-in-a-pane).
 
 A green dot, and the green count at the top, mean a pane that finished and that nobody has looked at
 yet. Open the pane in Collie, or send to it, and its dot becomes a ring and it leaves the green
 count. Work in the pane at your desk does not count as looking: only what you do in Collie stamps the
 mark. The mark is one for all your devices, so a pane you opened on the phone rests on the tablet too
-([ADR 0003](../.adr/0003-one-shared-seen.md)).
+([ADR 0003](../.adr/0003-one-shared-seen.md)). A row that shows the unseen square clears it with a tap
+on the square: the pane is marked seen and does not open.
 
 ## Drive it from your phone with Collie
 
@@ -144,8 +147,8 @@ changes.
 ## What you need
 
 - A Linux or macOS host with Claude Code installed.
-- A terminal multiplexer: Herdr, the Herdr core, tmux, zellij, tuios, tern or Rex (experimental). Herdr, tuios and Rex detect
-  agents directly. On tmux, zellij and tern, Collie uses beacon hooks, which require Linux.
+- A terminal multiplexer: Herdr, the Herdr core, tmux, zellij, tuios, Tern or Rex (experimental). Herdr, tuios and Rex detect
+  agents directly. On tmux, zellij and Tern, Collie uses beacon hooks, which require Linux.
 - Tailscale installed on the host and phone, with HTTPS enabled on your tailnet. For other setups,
   see [Deployment](deployment.md).
 - An iPhone or an Android phone.
@@ -274,9 +277,9 @@ What it does not do:
 - Windows keeps the screen path. `collie harness link` refuses there.
 - When an administrator sets `allowManagedHooksOnly`, Claude Code runs no plugin hooks. The plugin
   then stays idle and Collie types as before. `collie doctor` says so on its `link-claude` line.
-- The link is for your user account, shared by every Collie on the machine. `collie uninstall`
-  removes it only with the last Collie that is installed. `COLLIE_INSIDE=off` in a Collie's `.env`
-  turns sending by data off for that Collie alone.
+- The link is for your user account, shared by every [instance](terminology.md#instance) on the machine. `collie uninstall`
+  removes it only with the last instance that is installed. `COLLIE_INSIDE=off` in an instance's `.env`
+  turns sending by data off for that instance alone.
 
 The `collie harness` verbs need Collie 1.29.0 or later. An older Collie does not know `collie
 harness` and prints its usage error. `collie link` and `collie unlink` with a word after them were

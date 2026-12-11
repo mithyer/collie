@@ -28,6 +28,8 @@ import { MENU_SIGN_KINDS, type MenuSign } from "../../web/src/lib/surface/menu-s
 import { ASK_CHANNELS } from "../../web/src/lib/surface/surface.ts";
 import { readSendCap, readSurfaceWords, RECEIPT_DETAIL_MAX, REQUEST_ID, SEND_LATES, SEND_MODES, SEND_OUTCOMES, SEND_REASONS, SEND_WORDS, type ReadMark, type SendMode, type SendReceipt, type SendStep } from "../../web/src/lib/surface/send.ts";
 import { SENT_MAX_LINE, sentLineOf } from "../secret-line.ts";
+import { clientNow } from "../client-mark.ts";
+import { doorCallerNow } from "../door/mark.ts";
 
 /** How long a settled request is kept, so a retry after a long network gap still finds its receipt. */
 export const REQUEST_KEEP_MS = 7 * 24 * 60 * 60 * 1000;
@@ -75,7 +77,75 @@ export interface SendRecord {
    * the screen road, as on every record before 1.29 and every send with no data try.
    */
   readonly path?: "data" | "screen";
+  /**
+   * The program that sent it through the local door (ADR 0181): its label (its own word, cleaned) and the
+   * pid and uid the kernel named. Absent on a send from the phone, and on every record an older Collie wrote.
+   */
+  readonly caller?: RecordCaller;
+  /**
+   * How a send of the owner's own client came (M109 spec 04a): `token`, beside {@link SendRecord.client}.
+   * Absent on a send from the phone and through the door, and on every record an older Collie wrote.
+   */
+  readonly via?: "token";
+  readonly client?: RecordClient;
   readonly receipt?: SendReceipt;
+}
+
+/**
+ * The owner's client that sent or answered (M109 spec 04a): the token's name and public id, and the program
+ * name it claims to be (its own word). Never the token or its hash. Where the door writes its caller.
+ */
+export interface RecordClient {
+  readonly kind: "owner";
+  readonly name: string;
+  readonly id: string;
+  readonly claims?: string;
+  /** `lead` on a crew member: the lead checked the token and named the client (M109 spec 04b). */
+  readonly namedBy?: "lead";
+}
+
+/** A stored client read back, every field checked; undefined when it is not one. */
+function parseClient(value: JsonValue | undefined): RecordClient | undefined {
+  const node = asJsonObject(value);
+  if (node === undefined || node.kind !== "owner") return undefined;
+  const name = asJsonString(node.name);
+  const id = asJsonString(node.id);
+  if (name === undefined || name === "" || name.length > 40 || id === undefined || id === "" || id.length > 16) return undefined;
+  const claims = asJsonString(node.claims);
+  const named: RecordClient = claims === undefined || claims === "" || claims.length > 40 ? { kind: "owner", name, id } : { kind: "owner", name, id, claims };
+  return node.namedBy === "lead" ? { ...named, namedBy: "lead" } : named;
+}
+
+/** The owner's client of the running request, as a record keeps it; null for every other caller. */
+function ownerClientNow(): RecordClient | null {
+  const client = clientNow();
+  if (client === null || client.kind !== "owner") return null;
+  const named: RecordClient = client.claims === undefined ? { kind: "owner", name: client.name, id: client.id } : { kind: "owner", name: client.name, id: client.id, claims: client.claims };
+  return client.namedBy === "lead" ? { ...named, namedBy: "lead" } : named;
+}
+
+/** A door caller as a record keeps it (bridge/door/mark.ts `DoorCallerRecord`). */
+export interface RecordCaller {
+  readonly label: string;
+  readonly pid: number;
+  readonly uid: number;
+  readonly exe?: string;
+  /** The caller's `argv[0]` base name, its own word, kept only when `exe` could not be read. */
+  readonly argv0?: string;
+}
+
+/** A stored caller read back, every field checked; undefined when it is not one. */
+function parseCaller(value: JsonValue | undefined): RecordCaller | undefined {
+  const node = asJsonObject(value);
+  if (node === undefined) return undefined;
+  const label = asJsonString(node.label);
+  const pid = asJsonNumber(node.pid);
+  const uid = asJsonNumber(node.uid);
+  if (label === undefined || label === "" || label.length > 40 || pid === undefined || uid === undefined) return undefined;
+  const exe = asJsonString(node.exe);
+  if (exe !== undefined && exe !== "" && exe.length <= 255) return { label, pid, uid, exe };
+  const argv0 = asJsonString(node.argv0);
+  return argv0 === undefined || argv0 === "" || argv0.length > 255 ? { label, pid, uid } : { label, pid, uid, argv0 };
 }
 
 export interface AcceptInput {
@@ -107,6 +177,11 @@ export interface AskRecord {
   readonly optionId: string;
   readonly acceptedAt: number;
   readonly phase: "accepted" | "settled";
+  /** The door caller that answered (see {@link SendRecord.caller}); absent on the phone's answer. */
+  readonly caller?: RecordCaller;
+  /** The owner's client that answered (see {@link SendRecord.via}); absent on the phone's answer. */
+  readonly via?: "token";
+  readonly client?: RecordClient;
   readonly receipt?: AskReceipt;
 }
 
@@ -236,6 +311,8 @@ function parseReceipt(value: JsonValue | undefined): SendReceipt | undefined {
   const menu = menuSignOf(node.menuSign);
   if (menu !== undefined) whole.menuSign = menu;
   if (node.textAlreadyTyped === true) whole.textAlreadyTyped = true;
+  // `foreground` is lenient like `late`: any other value is dropped, and the receipt stays.
+  if (node.foreground === "shell") whole.foreground = "shell";
   if (acknowledged !== undefined) whole.acknowledged = acknowledged;
   if (detail !== undefined) whole.detail = detail;
   if (saw !== undefined) whole.saw = saw;
@@ -286,6 +363,10 @@ export function parseSendRecord(raw: JsonValue | undefined): SendRecord | null {
   if (runAt !== undefined) record = { ...record, runAt };
   const path = asJsonString(node.path);
   if (path === "data" || path === "screen") record = { ...record, path };
+  const caller = parseCaller(node.caller);
+  if (caller !== undefined) record = { ...record, caller };
+  const client = node.via === "token" ? parseClient(node.client) : undefined;
+  if (client !== undefined) record = { ...record, via: "token", client };
   if (node.receipt !== undefined) {
     const receipt = parseReceipt(node.receipt);
     if (receipt === undefined) return null;
@@ -356,7 +437,10 @@ function parseAskRecord(raw: JsonValue | undefined): AskRecord | null {
   const phase = pick(node.phase, ["accepted", "settled"] as const);
   if (id === undefined || session === undefined || paneId === undefined || paneGeneration === undefined) return null;
   if (hash === undefined || optionId === undefined || acceptedAt === undefined || phase === undefined) return null;
-  const record: AskRecord = { id, session, paneId, paneGeneration, hash, optionId, acceptedAt, phase };
+  const caller = parseCaller(node.caller);
+  const base: AskRecord = caller === undefined ? { id, session, paneId, paneGeneration, hash, optionId, acceptedAt, phase } : { id, session, paneId, paneGeneration, hash, optionId, acceptedAt, phase, caller };
+  const client = node.via === "token" ? parseClient(node.client) : undefined;
+  const record: AskRecord = client === undefined ? base : { ...base, via: "token", client };
   if (node.receipt === undefined) return record;
   const receipt = parseAskReceipt(node.receipt);
   return receipt === undefined ? null : { ...record, receipt };
@@ -434,6 +518,12 @@ export class RequestStore {
     const line = input.secret === true ? null : sentLineOf(input.text);
     if (line !== null) record = { ...record, line };
     if (this.collie !== undefined) record = { ...record, collie: this.collie };
+    // A send through the local door names its caller (ADR 0181), read from the request's context.
+    const caller = doorCallerNow();
+    if (caller !== null) record = { ...record, caller };
+    // A send of the owner's own client (M109 spec 04a) names it, where the door names its caller.
+    const client = ownerClientNow();
+    if (client !== null) record = { ...record, via: "token", client };
     this.write(record);
     return { kind: "new", record };
   }
@@ -665,7 +755,10 @@ export class RequestStore {
       const same = known.hash === input.hash && known.optionId === input.optionId;
       return same ? { kind: "replay", record: known } : { kind: "answered", record: known };
     }
-    const record: AskRecord = { ...input, acceptedAt: this.now(), phase: "accepted" };
+    const caller = doorCallerNow();
+    const base: AskRecord = caller === null ? { ...input, acceptedAt: this.now(), phase: "accepted" } : { ...input, acceptedAt: this.now(), phase: "accepted", caller };
+    const client = ownerClientNow();
+    const record: AskRecord = client === null ? base : { ...base, via: "token", client };
     this.writeAsk(record);
     return { kind: "new", record };
   }

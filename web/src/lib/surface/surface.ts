@@ -13,7 +13,7 @@ export type SurfaceReason = "no-match" | "contested" | "stale" | "torn";
  * screen reads as (a cue rule, a fold rule, a lift rule). A profile change is not a reader change: the
  * profile's own version range says which binary it covers.
  */
-export const SURFACE_VERSION = 2;
+export const SURFACE_VERSION = 3;
 
 export type AskKind = "permission" | "question" | "menu";
 /**
@@ -41,6 +41,12 @@ export interface Ask {
   readonly channel: AskChannel;
   /** A short hash over the kind and the dialog's own signature (option labels in order included). */
   readonly hash: string;
+  /**
+   * `missing`: the read held no top edge of this dialog (a dialog taller than the screen), so the
+   * bridge refuses every answer to it (bridge/surface/ask.ts, `NO_EDGE_DETAIL`) and the phone draws
+   * no option buttons for it. Absent on every other ask.
+   */
+  readonly edge?: "missing";
 }
 
 export type SurfaceTurn = "idle" | "running" | "unknown";

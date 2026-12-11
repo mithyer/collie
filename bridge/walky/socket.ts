@@ -4,7 +4,11 @@
 // token: the socket's mode is the credential, as the hold socket's is.
 //
 // Requests (`v: 1`, plus `markers`: the raw multiplexer markers the CLI read from its environment):
-//   send    { id, to, body, replyTo, wake?, outside?, subject? }   → { ok, receipts, target?, subjectLeftOut? }
+//   send    { id, to, body, replyTo, wake?, outside?, subject? }   → { ok, receipts, target?, subjectLeftOut?, recipient?, unanswered? }
+//                                       (`recipient`: the one pane an agent's send reached, as `who` lists it; `unanswered`: the
+//                                        newest message from another session that this pane has not answered with `reply`, from
+//                                        the last 10 minutes. Both only for a send to one pane address that is no reply, and
+//                                        never in a refusal. The CLI prints them as the `to:` and `note:` lines.)
 //   inbox   { all, ack, id? }           → { ok, pane, messages }   (`id`: that one message)
 //   who     {}                          → { ok, self, ownSpace?, targets, note?, selfOff? }   (`ownSpace`: the asking pane's space, M98)
 //   status  { id }                      → { ok, receipts, message, elsewhere, deliveries?, totals? }
@@ -26,6 +30,20 @@
 //   hill.spoken.clear {}                       → { ok, cleared }    (1.29.0: withdraw and clear the open cards answered
 //                                                                     in the session; types nothing; refused from an
 //                                                                     agent's pane, and on a member)
+// Asks (2026-11-22, `collie walky ask`), hill ops too, so a refusal carries `hill: true`:
+//   ask.post   { requestId, title, summary, options, ask: { words, files } } → { ok, decision } | { ok: false, error, code }
+//   ask.list   {}                               → { ok, decisions }  (the asker's own OPEN asks, oldest first)
+//   ask.status { id }                           → { ok, decision }   (as hill.status)
+//   ask.cancel { id, answered?, because? }      → { ok, decision }   (withdrawn: "answered in the session", or
+//                                                                     "by the poster[: <reason>]")
+//   ask.cancel { ids: [1 to 5], answered?, because? } → { ok, results: [{ id, ok, decision } | { id, ok: false, error }] }
+//                                                                    (one result per id, in order; one bad id stops none)
+//   ask.remind { event: "prompt", promptHash, at, sessionId? } | { event: "start", source, sessionId? }
+//                                               → { ok, remind: "full" | "short", asks: [{ id, title }] } | { ok, remind: "none" }
+//                                                                    (.adr/0178: `collie beacon asks`; never a refusal. `sessionId`:
+//                                                                     the hook payload's `session_id`; the bridge answers a list and
+//                                                                     applies `/clear` only for the pane's current agent session,
+//                                                                     so a call with none, or another, gets "none")
 // A trick handed to the lead (crew slice 8), answered only by a bridge built with it:
 //   trick.propose { requestId, files }        → { ok, kind, id, hash, decision, replaced } | { ok: false, error, code, propose: true }
 //     From an agent's pane the proposer is that session; from a bare shell or with no markers, a terminal.
@@ -64,6 +82,7 @@ import type { BeaconMarker } from "../beacon/types.ts";
 import { HOST, type Host } from "../host.ts";
 import type { HillCrewState, HillCrewStateView, HillDecision, HillRefusalCode } from "../../web/src/lib/hill/wire.ts";
 import type { HillService } from "../hill/service.ts";
+import type { AskRemindItem } from "../hill/remind.ts";
 import type { LocalProposer } from "../tricks/propose-door.ts";
 import type { ProposeAnswer } from "../tricks/proposals.ts";
 import { PROPOSE_TOO_MANY_PARTS, proposalParseable, type ProposeRefusalCode } from "../tricks/propose-wire.ts";
@@ -77,7 +96,7 @@ import { unknownOp } from "./refusals.ts";
 import type { WalkyDelivery, WalkyService } from "./service.ts";
 import type { TakeBack, WalkyPane } from "./deliver.ts";
 import type { WalkySpace } from "./space.ts";
-import type { WalkyEntry, WalkyMessage, WalkyReceipt, WalkyTarget } from "./types.ts";
+import type { WalkyEntry, WalkyMessage, WalkyReceipt, WalkyRecipient, WalkyTarget, WalkyUnanswered } from "./types.ts";
 
 /** What the socket answers a send that names no pane. */
 export const SEND_NEEDS_A_PANE = "run this inside a pane, or send from the phone";
@@ -86,7 +105,7 @@ export const CANCEL_NEEDS_A_PANE = "run this inside the pane that sent it, or ca
 /** What the socket answers `off` or `on` from outside an agent pane: the flag is the asker's own (M89). */
 export const SWITCH_NEEDS_A_PANE = "run this inside an agent pane";
 /** What the socket answers a hill operation from outside an agent pane (M96): a decision belongs to a session. */
-export const HILL_NEEDS_A_PANE = "run this inside an agent's pane: a decision belongs to the session that posts it";
+export const HILL_NEEDS_A_PANE = "run this inside an agent's pane: an ask belongs to the session that sends it";
 
 /** What the socket answers an agent view operation from outside an agent pane: a screen belongs to a session. */
 export const VIEW_NEEDS_A_PANE = "run this inside an agent's pane: a view's screen belongs to the session that draws it";
@@ -98,7 +117,7 @@ export type ViewSocket = Pick<AgentViewService, "start" | "show" | "clear" | "st
  * What the socket needs of the hill (M96). Absent: the bridge answers the four operations as unknown. The
  * `ask` calls answer from this bridge, or on a crew member from its lead (CREW_PROTOCOL §22).
  */
-export type HillSocket = Pick<HillService, "agentSender" | "postFields" | "askStatus" | "askWithdraw" | "askList" | "clear" | "askCrewState" | "setCrewState" | "clearSpoken">;
+export type HillSocket = Pick<HillService, "agentSender" | "postFields" | "askStatus" | "askWithdraw" | "askList" | "clear" | "askCrewState" | "setCrewState" | "clearSpoken" | "askPost" | "askOpen" | "askCancel" | "askRemind">;
 
 /** The socket of one state dir. */
 export function walkySocketPath(stateDir: string): string {
@@ -165,10 +184,20 @@ export interface WalkyServerDeps {
   readonly propose?: ProposeSocket;
 }
 
+/** The answer of a send that was taken: `receipts`, and each optional field only when the service named it. */
+interface TakenSend {
+  ok: true;
+  receipts: readonly WalkyReceipt[];
+  target?: WalkyTarget;
+  subjectLeftOut?: true;
+  recipient?: WalkyRecipient;
+  unanswered?: WalkyUnanswered;
+}
+
 /** What one request is answered with. */
 export type WalkyAnswer =
   | { readonly ok: false; readonly error: string; readonly missing?: string }
-  | { readonly ok: true; readonly receipts: readonly WalkyReceipt[]; readonly target?: WalkyTarget; readonly subjectLeftOut?: true }
+  | { readonly ok: true; readonly receipts: readonly WalkyReceipt[]; readonly target?: WalkyTarget; readonly subjectLeftOut?: true; readonly recipient?: WalkyRecipient; readonly unanswered?: WalkyUnanswered }
   | {
       readonly ok: true;
       readonly receipts: readonly WalkyReceipt[];
@@ -190,6 +219,11 @@ export type WalkyAnswer =
   | { readonly ok: true; readonly decisions: readonly HillDecision[] }
   | { readonly ok: true; readonly crewState: HillCrewStateView }
   | { readonly ok: true; readonly cleared: number }
+  // A cancel of several asks (Asks build 2): one result per id.
+  | { readonly ok: true; readonly results: readonly AskCancelResult[] }
+  // The reminder that rides on the prompt (.adr/0178).
+  | { readonly ok: true; readonly remind: "full" | "short"; readonly asks: readonly AskRemindItem[] }
+  | { readonly ok: true; readonly remind: "none" }
   // A trick proposal (crew slice 8).
   | { readonly ok: true; readonly kind: "proposal" | "version"; readonly id: string; readonly hash: string; readonly decision: string | null; readonly replaced: string | null }
   | { readonly ok: false; readonly error: string; readonly code: ProposeRefusalCode; readonly propose: true }
@@ -239,9 +273,14 @@ export async function answerRequest(
       }
       const answer = await service.send({ id: request.id, to: request.to, body: request.body, replyTo: request.replyTo, wake: request.wake, outside: request.outside, subject: request.subject }, { kind: "agent", pane });
       if (!answer.ok) return answer;
-      const sent: WalkyAnswer = answer.target === undefined ? { ok: true, receipts: answer.receipts } : { ok: true, receipts: answer.receipts, target: answer.target };
-      // M98 spec 07: the CLI says so when the subject was left out. Absent otherwise, as from every older bridge.
-      return answer.subjectLeftOut === true ? { ...sent, subjectLeftOut: true } : sent;
+      // Each field after `receipts` rides only when the service gave it, as it is absent from every older bridge's
+      // answer: the subject left out (M98 spec 07), the recipient and the unanswered notice (the `to:` and `note:` lines).
+      const sent: TakenSend = { ok: true, receipts: answer.receipts };
+      if (answer.target !== undefined) sent.target = answer.target;
+      if (answer.subjectLeftOut === true) sent.subjectLeftOut = true;
+      if (answer.recipient !== undefined) sent.recipient = answer.recipient;
+      if (answer.unanswered !== undefined) sent.unanswered = answer.unanswered;
+      return sent;
     }
     case "who": {
       const self = pane === null ? null : service.addressOf(pane.paneId, pane.instance);
@@ -297,8 +336,9 @@ export async function answerRequest(
       return { ok: true, off: service.setOff(pane, request.op === "off", "session") };
     case "pane":
       // What the asking pane runs, from the pane its markers place: an agent's session, or a bare shell.
-      // `collie trick on` and `collie pair` refuse only for an agent (cli/trick.ts, cli/pairing.ts); with
-      // no markers there is no pane to say. `session` and `paneId` are where the bridge placed it: `pair`
+      // `collie pair` and `collie door on` refuse only for an agent (cli/pairing.ts, cli/door.ts); `collie trick
+      // on` and the other person-only verbs refuse unless this says a shell (`paneNotProvenShell`, cli/walky.ts).
+      // With no markers there is no pane to say. `session` and `paneId` are where the bridge placed it: `pair`
       // carries them to the audit line of the pairing its code makes.
       if (pane === null) return { ok: false, error: "needs a pane" };
       return { ok: true, agent: pane.agent, session: pane.session, paneId: pane.paneId };
@@ -306,7 +346,13 @@ export async function answerRequest(
     case "hill.status":
     case "hill.withdraw":
     case "hill.list":
+    case "ask.post":
+    case "ask.list":
+    case "ask.status":
+    case "ask.cancel":
       return await answerHill(service, request, pane, hill);
+    case "ask.remind":
+      return answerRemind(service, request, pane, hill);
     case "hill.clear":
       // Answered above, before any pane is placed; kept so the switch stays exhaustive.
       return hill === undefined ? { ok: false, error: unknownOp(request.op) } : answerClear(hill);
@@ -424,7 +470,7 @@ async function viewAnswerOf({ request, trick, session, views }: { request: Extra
 /** Clear every closed decision: the count, or a refusal when the write failed (nothing was cleared). */
 function answerClear(hill: HillSocket): WalkyAnswer {
   const cleared = hill.clear(null);
-  if (cleared === null) return { ok: false, error: "the Hill could not be saved on this machine; nothing was cleared", hill: true };
+  if (cleared === null) return { ok: false, error: "Asks could not be saved on this machine; nothing was cleared", hill: true };
   return { ok: true, cleared: cleared.cleared.length };
 }
 
@@ -478,7 +524,12 @@ async function answerSpokenClear(service: WalkyService, markers: WalkyRequest["m
  * decision this bridge does not hold from the sender answers `not here` with the sentence in `missing`,
  * so the CLI asks the next bridge on the machine, as it does for a walky message id.
  */
-async function answerHill(service: WalkyService, request: Extract<WalkyRequest, { op: "hill.post" | "hill.status" | "hill.withdraw" | "hill.list" }>, pane: WalkyPane | null, hill: HillSocket | undefined): Promise<WalkyAnswer> {
+async function answerHill(
+  service: WalkyService,
+  request: Extract<WalkyRequest, { op: "hill.post" | "hill.status" | "hill.withdraw" | "hill.list" | "ask.post" | "ask.list" | "ask.status" | "ask.cancel" }>,
+  pane: WalkyPane | null,
+  hill: HillSocket | undefined,
+): Promise<WalkyAnswer> {
   if (hill === undefined) return { ok: false, error: unknownOp(request.op) };
   if (pane === null || !pane.agent) {
     service.noteRefusal("no pane");
@@ -486,21 +537,60 @@ async function answerHill(service: WalkyService, request: Extract<WalkyRequest, 
   }
   const sender = hill.agentSender(pane, service.addressOf(pane.paneId, pane.instance));
   switch (request.op) {
-    case "hill.post": {
-      const answer = await hill.postFields(sender, request.fields);
+    case "hill.post":
+    case "ask.post": {
+      const answer = request.op === "hill.post" ? await hill.postFields(sender, request.fields) : await hill.askPost(sender, request.fields, { session: pane.session, paneId: pane.paneId });
       if (answer.ok) return answer;
       return answer.code === null ? { ok: false, error: answer.error, hill: true } : { ok: false, error: answer.error, hill: true, code: answer.code };
     }
-    case "hill.status":
-    case "hill.withdraw": {
-      const answer = request.op === "hill.status" ? await hill.askStatus(sender, request.id) : await hill.askWithdraw(sender, request.id);
-      if (answer.ok) return answer;
-      return answer.missing ? { ok: false, error: "not here", hill: true, missing: answer.error } : { ok: false, error: answer.error, hill: true };
+    case "ask.cancel": {
+      const how = { answered: request.answered, because: request.because };
+      // From this pane: a stamped ask is cancelled only from its own conversation (.adr/0180).
+      const where = { session: pane.session, paneId: pane.paneId };
+      if (request.single) return oneAnswer(await hill.askCancel(sender, request.ids[0]!, how, where));
+      // Several ids: one result each, in order. The same id twice is closed once and then says it is closed.
+      const results: AskCancelResult[] = [];
+      for (const id of request.ids) {
+        const answer = await hill.askCancel(sender, id, how, where);
+        results.push(answer.ok ? { id, ok: true, decision: answer.decision } : { id, ok: false, error: answer.error });
+      }
+      return { ok: true, results };
     }
-    case "hill.list": {
-      const answer = await hill.askList(sender);
+    case "hill.status":
+    case "hill.withdraw":
+    case "ask.status":
+      return oneAnswer(request.op === "hill.withdraw" ? await hill.askWithdraw(sender, request.id) : await hill.askStatus(sender, request.id));
+    case "hill.list":
+    case "ask.list": {
+      const answer = request.op === "hill.list" ? await hill.askList(sender) : await hill.askOpen(sender, { session: pane.session, paneId: pane.paneId });
       return answer.ok ? { ok: true, decisions: answer.decisions } : { ok: false, error: answer.error, hill: true };
     }
+  }
+}
+
+/** One ask cancelled of several (`ask.cancel` with `ids`). */
+export type AskCancelResult = { readonly id: string; readonly ok: true; readonly decision: HillDecision } | { readonly id: string; readonly ok: false; readonly error: string };
+
+/** One decision's answer on the socket: the decision, `not here` with the sentence, or the refusal. */
+function oneAnswer(answer: Awaited<ReturnType<HillSocket["askStatus"]>>): WalkyAnswer {
+  if (answer.ok) return answer;
+  return answer.missing ? { ok: false, error: "not here", hill: true, missing: answer.error } : { ok: false, error: answer.error, hill: true };
+}
+
+/**
+ * `ask.remind` (.adr/0178), asked by `collie beacon asks` from a prompt or a session start, for the session
+ * of the pane the markers placed. It never refuses: "none" is the answer to every case but a list, so the
+ * hook prints nothing. A pane that is not an agent's, or no pane here, is "none" too: the hook then asks the
+ * next bridge on the machine.
+ */
+function answerRemind(service: WalkyService, request: Extract<WalkyRequest, { op: "ask.remind" }>, pane: WalkyPane | null, hill: HillSocket | undefined): WalkyAnswer {
+  if (hill === undefined) return { ok: false, error: unknownOp("ask.remind") };
+  try {
+    if (pane === null || !pane.agent) return { ok: true, remind: "none" };
+    const answer = hill.askRemind(hill.agentSender(pane, service.addressOf(pane.paneId, pane.instance)), { session: pane.session, paneId: pane.paneId }, request.event);
+    return answer.kind === "list" ? { ok: true, remind: answer.form, asks: answer.asks } : { ok: true, remind: "none" };
+  } catch {
+    return { ok: true, remind: "none" };
   }
 }
 

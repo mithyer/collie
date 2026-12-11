@@ -58,6 +58,7 @@ import {
   type MuxSnapshot,
   type MuxSpaceRequest,
   type MuxSubscription,
+  type MuxSplitRequest,
   type MuxTabRequest,
   type MuxWatchOptions,
 } from "../types.ts";
@@ -96,7 +97,7 @@ const HERDR_CORE_CAPABILITIES = declareCapabilities({
     agentDetection:
       "herdr-core names the agent in a terminal from the agent's own status report. A program that sends no report is named from the process in the foreground, through the same table (omp sends none), and then has no status. A shell, or a process Collie has no harness for, reads as a shell.",
     agentSessionRef:
-      "herdr-core keeps an agent's status but not its conversation id. The agent's own hook supplies it: install the hooks with `collie hooks install claude`. A `<harness>.session_file` terminal label is read as a discovery hint (ADR 0024), not reported as a ref.",
+      "herdr-core keeps an agent's status but not its conversation id. The agent's own hook supplies it: install the hooks with `collie hooks install claude`, and for Codex `collie hooks install codex --native`. A `<harness>.session_file` terminal label is read as a discovery hint (ADR 0024), not reported as a ref.",
     sendKeys:
       "herdr-core presses keys by name. A Super or Command chord, Ctrl+Enter, and a modified key it has no name for (such as Ctrl+$) are refused.",
     renamePane: "herdr-core has no command that renames a terminal.",
@@ -540,6 +541,11 @@ export class HerdrCoreMux implements MuxAdapter {
     }
   }
 
+  /** Declared absent (M110): herdr-app owns the split tree of a tab, and a terminal Collie starts cannot ask it for a place */
+  splitPane(_request: MuxSplitRequest): Promise<MuxOutcome<MuxCreatedPane>> {
+    return Promise.resolve(muxUnsupported("splitPane", "herdr-app owns the split tree of a tab, and a terminal Collie starts cannot ask it for a place"));
+  }
+
   /**
    * A new tab: a shell started with herdr-app's labels for this space and a new tab id, which
    * herdr-app shows as a new tab ("an id Herdr doesn't know becomes a new space or tab", AGENTS.md).
@@ -717,6 +723,15 @@ export class HerdrCoreMux implements MuxAdapter {
 }
 
 /**
+ * How long {@link HerdrCoreMux.foregroundProcesses} may trail a process that just took a terminal. It
+ * answers from the last snapshot. The core reads the foreground about twice a second, and its
+ * `foreground` event pokes a fresh snapshot at once; with the event stream down the poll runs every 1.5 s
+ * (`COLLIE_POLL_MS`). So a new foreground shows within about 2.2 s, and a hook edge an agent typed into
+ * the terminal's shell sends before that is held this long instead of dropped (bridge/surface/edges.ts).
+ */
+export const HERDR_CORE_FOREGROUND_LAG_MS = 3000;
+
+/**
  * herdr-core's entry in the mux registry.
  *
  * `endpoint` is the core's client socket (`COLLIE_MUX_ENDPOINT_HERDR_CORE`). Empty means the one an
@@ -735,6 +750,7 @@ export const herdrCoreMuxFactory: MuxAdapterFactory = {
   beaconMatcher(target: MuxTarget) {
     return herdrCoreBeaconMatcher(HERDR_CORE_MUX, herdrCoreSocketFor(target.endpoint));
   },
+  foregroundLagMs: HERDR_CORE_FOREGROUND_LAG_MS,
   describeTarget(endpoint: string) {
     return `socket ${herdrCoreSocketFor(endpoint)}`;
   },

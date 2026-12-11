@@ -5,7 +5,6 @@ import { ActionRow } from "@/components/action-sheet-rows";
 import { BrandMark } from "@/components/brand-mark";
 import { useCrew } from "@/components/crew-provider";
 import { DecisionCard, KeptWords } from "@/components/decision-card";
-import { HillPriorityGlyph, PRIORITY_WORD_INK } from "@/components/hill-priority";
 import { Icon } from "@/components/icons/icon";
 import type { IconKey } from "@/components/icons/keys";
 import { SectionHeader } from "@/components/section-header";
@@ -18,22 +17,21 @@ import { BottomSheet } from "@/components/ui/sheet";
 import { useArm, useDisarmOn } from "@/hooks/use-arm";
 import { useHillAnswer } from "@/hooks/use-hill-answer";
 import { useLocale } from "@/hooks/use-locale";
-import { HILL_PRIORITIES, type HillDecision, type HillState } from "@/lib/hill/wire";
-import { answeredInSession, answerLine, closedWord, priorityWord } from "@/lib/hill/words";
+import type { HillDecision, HillState } from "@/lib/hill/wire";
+import { answeredInSession, answerLine, closedWord } from "@/lib/hill/words";
 import { hillDraft, noteHillDraft } from "@/lib/hill/store";
+import { headerAsksWords } from "@/lib/hill/asks-board";
 import { hostSlot } from "@/lib/hosts";
 import { t, tn } from "@/lib/i18n";
 import { useTricksState } from "@/lib/tricks/store";
 import { cn } from "@/lib/utils";
 
-// THE HILL (M96): the open Decisions agents and tricks posted, as cards, grouped by priority (Now,
-// Today, Later), and under them a fold "Answered" with the closed ones the bridge serves. One view, its
-// own route (`/hill`), reached from the Hill item, the fixed fourth item of the Dashboard's bottom bar. "Hill" is the view's
-// name, the same in every language. The look is calm, by priority (the owner's pick, C1, 2026-11-09).
+// THE HILL (M96): the open asks and cards, and under them a fold "Answered" with the closed ones the bridge serves. No card has
+// a priority (ADR 0179 addendum), so the cards that are not asks stand in one list under "Other cards", oldest first. One view,
+// its own route (`/asks`), reached from the Asks item, the fixed fourth item of the Dashboard's bottom bar. The look is calm (the owner's pick, C1, 2026-11-09).
 //
 // NOTHING ARRIVES OR LEAVES WITH A JUMP (2026-11-10). A card that leaves the open list collapses where it
-// stood and the cards below glide up (`PresenceList`, ui/presence.tsx), taking its 12px gap with it; a
-// priority group whose last card it was leaves with it as one motion, its 28px gap with it; the closed
+// stood and the cards below glide up (`PresenceList`, ui/presence.tsx), taking its 12px gap with it; the closed
 // row arrives at the top of Answered by growing from nothing; the clear hill and the open cards trade
 // places in one band (`CollapseSwap`); and Answered itself is an item of the column's presence list, so
 // it grows in the first time there is something under it and, when the last closed row leaves (a Clear
@@ -45,13 +43,37 @@ import { cn } from "@/lib/utils";
 
 /**
  * The header: back to the Dashboard, the Hill's mountain mark, the title, and one line under it that
- * is always there ("3 open · 1 now", or "All clear"), so a count arriving or leaving moves nothing.
+ * is always there ("3 open", or "All clear"), so a count arriving or leaving moves nothing.
  * `held` is the first list still on its way (routes/hill.tsx): the line keeps its place and says
  * nothing, because "All clear" would be a claim about a hill nobody has read yet.
  */
-export function HillHeader({ count, nowCount, onBack, off = false, held = false }: { count: number; nowCount: number; onBack: () => void; off?: boolean; held?: boolean }) {
+export function HillHeader({
+  count,
+  onBack,
+  off = false,
+  held = false,
+  asks,
+  mode,
+}: {
+  count: number;
+  onBack: () => void;
+  off?: boolean;
+  held?: boolean;
+  /** How many asks are open and in how many sessions: the line then says "5 open in 3 sessions". */
+  asks?: { count: number; sessions: number; programs?: number };
+  /** The mode control (components/hill-crew-state.tsx), at the right end of the band. */
+  mode?: ReactNode;
+}) {
   useLocale();
-  const line = off ? t("hill.off.line") : held ? "\u00a0" : count === 0 ? t("hill.clear") : nowCount > 0 ? `${tn("hill.open", count)} · ${t("hill.now", { count: nowCount })}` : tn("hill.open", count);
+  const line = off
+    ? t("hill.off.line")
+    : held
+      ? "\u00a0"
+      : asks !== undefined && asks.count > 0
+        ? headerAsksWords(asks.count, asks.sessions, asks.programs ?? 0)
+        : count === 0
+          ? t("hill.clear")
+          : tn("hill.open", count);
   return (
     <RouteHeader
       width="column"
@@ -67,26 +89,17 @@ export function HillHeader({ count, nowCount, onBack, off = false, held = false 
           >
             <Icon name="back" className="size-5" />
           </Button>
-          {/* The mark is a disc because it is as wide as it is tall (DESIGN.md §3). While a `now` Decision is
-              open its ring and its mountain take the warm accent, as C1 draws them (DESIGN.md §4, "The
-              Hill's warm accent"); the count line says it in words. */}
-          <span
-            aria-hidden
-            data-slot="hill-mark"
-            data-now={nowCount > 0 ? "" : undefined}
-            className={cn(
-              "flex size-9 shrink-0 items-center justify-center rounded-full border bg-card",
-              nowCount > 0 ? "border-status-working/60 text-status-working" : "border-border text-foreground",
-            )}
-          >
+          {/* The mark is a disc because it is as wide as it is tall (DESIGN.md §3). */}
+          <span aria-hidden data-slot="hill-mark" className="flex size-9 shrink-0 items-center justify-center rounded-full border border-border bg-card text-foreground">
             <Icon name="hill" className="size-5" />
           </span>
-          <div className="ml-1 flex min-w-0 flex-col">
+          <div className="ml-1 flex min-w-0 flex-1 flex-col">
             <h1 className="min-w-0 truncate text-lg font-semibold leading-tight tracking-tight">{t("hill.title")}</h1>
             <p data-slot="hill-count" className="truncate text-xs text-muted-foreground tabular-nums">
               {line}
             </p>
           </div>
+          {mode}
         </>
       }
     />
@@ -300,7 +313,7 @@ function HillClear({ answered }: { answered: number }) {
 /**
  * The Hill switched off (bridge/hill/switch.ts): the bare ridge, nobody on it, the words, and the way
  * back on, right here, because a stale notification or a bookmark is how a person lands on an off Hill.
- * The button is the switch in Settings → Tricks and the Hill; a device that may not write sees it disabled.
+ * The button is the switch in Settings → Tricks; a device that may not write sees it disabled.
  */
 export function HillOff({ canWrite, busy, onTurnOn }: { canWrite: boolean; busy: boolean; onTurnOn: () => void }) {
   useLocale();
@@ -319,29 +332,10 @@ export function HillOff({ canWrite, busy, onTurnOn }: { canWrite: boolean; busy:
 }
 
 /**
- * One priority's cards under its heading: the three peaks, the word, how many, at C1's 13px. The empty
- * peaks are filled with the card colour, as C1 draws them.
- */
-function PriorityGroup({ priority, decisions, renderCard }: { priority: HillDecision["priority"]; decisions: readonly HillDecision[]; renderCard: (decision: HillDecision) => ReactNode }) {
-  const headingId = useId();
-  return (
-    <section data-slot="hill-group" data-priority={priority} aria-labelledby={headingId} className="flex flex-col gap-3">
-      <h2 id={headingId} className="flex items-center gap-2 text-[13px] font-semibold">
-        <HillPriorityGlyph priority={priority} surface="card" decorative />
-        <span className={PRIORITY_WORD_INK[priority]}>{priorityWord(priority)}</span>
-        <span className="tabular-nums text-muted-foreground">{decisions.length}</span>
-      </h2>
-      {/* The cards come and go with an eased collapse; 12 is the section's own gap-3. */}
-      <PresenceList gap={12}>{decisions.map((decision) => renderCard(decision))}</PresenceList>
-    </section>
-  );
-}
-
-/**
- * The view's body: the cards by priority, or the empty hill, then the Answered fold. `renderCard`
+ * The view's body: the other cards, or the empty hill, then the Answered fold. `renderCard`
  * draws one open decision; `kept` holds the words of answers that did not reach their target, per
  * decision. `closedTotal` is how many closed ones the bridge holds (at least `closed.length`), what Clear
- * says it removes; `clear` absent draws no button (a view that cannot write). `open` comes sorted (most urgent first, then oldest), and each group keeps that order.
+ * says it removes; `clear` absent draws no button (a view that cannot write). `open` holds the cards that are not asks; they stand oldest first, whatever order they come in.
  * With nothing open the fold starts open, because then it is all the hill has to show.
  */
 export function HillView({
@@ -353,6 +347,7 @@ export function HillView({
   clear,
   keptTitles,
   listed = true,
+  asks,
 }: {
   open: readonly HillDecision[];
   closed: readonly HillDecision[];
@@ -368,16 +363,22 @@ export function HillView({
    * empty one that stood in for it. A view with no such wait leaves it true.
    */
   listed?: boolean;
+  /**
+   * The Asks board (components/asks-board.tsx): the session cards the route drew from the open asks, and how many asks they
+   * hold. `open` then holds the OTHER cards only (`openCardsOf`), which stand in a last group under their own heading.
+   */
+  asks?: { count: number; node: ReactNode };
 }) {
   useLocale();
-  const [answeredOpen, setAnsweredOpen] = useState(open.length === 0);
+  const askCount = asks?.count ?? 0;
+  const [answeredOpen, setAnsweredOpen] = useState(open.length + askCount === 0);
   // The fold starts open on a clear hill. If that first look was the empty stand-in, look again, once, at the real list.
   const seeded = useRef(listed);
   useEffect(() => {
     if (!listed || seeded.current) return;
     seeded.current = true;
-    setAnsweredOpen(open.length === 0);
-  }, [listed, open.length]);
+    setAnsweredOpen(open.length + askCount === 0);
+  }, [listed, open.length, askCount]);
   const answeredId = useId();
   // The closed list holds closed decisions only (lib/hill/reader.ts); an open one would draw an empty row.
   const closedRows = closed.filter((d) => d.state !== "open");
@@ -387,15 +388,21 @@ export function HillView({
     <div className="flex flex-col gap-7">
       {/* The open cards and the clear hill take turns in one band: the last card collapses while the
           ridge fades in where it stood, and back. The ridge is always the shorter of the two. */}
-      <CollapseSwap open={open.length > 0} standIn={<HillClear answered={closed.filter((d) => d.state === "answered").length} />}>
+      <CollapseSwap open={open.length + askCount > 0} standIn={<HillClear answered={closed.filter((d) => d.state === "answered").length} />}>
         <div data-slot="hill-open" className="flex flex-col gap-7">
-          {/* 28 is this column's own gap-7: a group that leaves takes it along. */}
-          <PresenceList gap={28}>
-            {HILL_PRIORITIES.flatMap((priority) => {
-              const group = open.filter((d) => d.priority === priority);
-              return group.length === 0 ? [] : [<PriorityGroup key={priority} priority={priority} decisions={group} renderCard={renderCard} />];
-            })}
-          </PresenceList>
+          {asks?.node}
+          {/* The cards that are not asks keep today's groups and cards; next to the asks they stand under one heading. */}
+          <Collapse open={askCount === 0 || open.length > 0}>
+            <div data-slot="hill-others" className="flex flex-col gap-3">
+              {askCount > 0 && (
+                <h2 data-slot="hill-others-head" className="text-[13px] font-semibold">
+                  {t("asks.board.others")}
+                </h2>
+              )}
+              {/* The cards come and go with an eased collapse; 12 is this column's own gap-3. Oldest first. */}
+              <PresenceList gap={12}>{open.toSorted((a, b) => a.at - b.at).map((decision) => renderCard(decision))}</PresenceList>
+            </div>
+          </Collapse>
         </div>
       </CollapseSwap>
       {/* Answered is one item of this column's own presence list (28 is the column's gap-7). The first

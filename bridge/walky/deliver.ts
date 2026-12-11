@@ -27,15 +27,16 @@
 
 import { createHash } from "node:crypto";
 
-import { bareAddress, inScope, isScopeAddress, LOCAL_MEMBER, isSelf, labelScope, paneAddress, parseAddress, type WalkyAddress, type WalkyScope } from "./address.ts";
+import { bareAddress, clientAddress, inScope, isScopeAddress, LOCAL_MEMBER, isSelf, labelScope, paneAddress, parseAddress, type WalkyAddress, type WalkyScope } from "./address.ts";
 import { borderVerdict, NO_SPACE, OLDER_MEMBER, OUTSIDE_YOUR_SPACE, type BorderAnswer, type BorderParent } from "./border.ts";
 import { canonicalMessage } from "./canonical.ts";
 import { WALKY_LEG_PANES_MAX } from "./crew.ts";
+import type { ClientBoxes } from "./client-box.ts";
 import type { LogRecord, Placement, WalkyLog } from "./log.ts";
 import { MEMBER_LIMIT, PAIR_LIMIT, pairKey, RateLimiter, senderKey } from "./rate.ts";
 import { HERE_FROM_PHONE, hereWithoutFolder, MEMBER_UNREACHABLE, OUT_OF_SCOPE, RefusalCounter, scopeEmpty, scopeIsMember, scopeTooWide, type RefusalCounts } from "./refusals.ts";
 import { seenHash, WalkySeen } from "./seen.ts";
-import { sameSpace, type WalkySpace } from "./space.ts";
+import { groupOfSpace, sameSpace, type WalkySpace } from "./space.ts";
 import { formatEnvelope, receiptReason, SEND_ID, RESTING, SENDER_OFF, WALKY_OFF, type BorderVerdict, type WalkyMessage, type WalkyReceipt, type WalkyReceiptState, type WalkyTarget, type WalkyVerified } from "./types.ts";
 
 /**
@@ -195,15 +196,43 @@ export type RouteRemote = (message: WalkyMessage, members: string, panes?: reado
 interface Reach {
   readonly folder: WalkyScope | null;
   readonly space: WalkySpace | null;
+  /** The sender's member id in this bridge's spelling, null for none: a pane on another member compares the space across machines. */
+  readonly from: string | null;
 }
 
 /** The panes a scope reaches, or why it reaches none (deliver.ts `scopeOf`). */
 type ScopeOf = { readonly ok: true; readonly reach: Reach } | { readonly ok: false; readonly reason: string };
 
-/** Whether a pane sits in a scope's reach: its label in the folder, and its space the space. */
-function inReach(reach: Reach, label: string, paneId: string, space: WalkySpace): boolean {
+/**
+ * Whether a pane on member `memberId` sits in a scope's reach: its label in the folder, and its space the
+ * space (space.ts `sameSpace`: the group counts on the sender's own machine, not across machines).
+ */
+function inReach(reach: Reach, label: string, paneId: string, space: WalkySpace, memberId: string): boolean {
   if (reach.folder !== null && !inScope(label, paneId, reach.folder)) return false;
-  return reach.space === null || sameSpace(space, reach.space);
+  return reach.space === null || sameSpace(space, reach.space, reach.from !== null && reach.from !== memberId);
+}
+
+/**
+ * On a lead, the second check for a scope's panes on the SENDER's own member (another machine than the
+ * lead): the sender's pane as the lead's sweep lists it must share the target's space on that machine,
+ * the group included. The signed key is the sender's word; a member on a build before the group joined
+ * the key signs a key without it, and only the sweep's row tells its group. A sender the sweep does not
+ * list passes this check only when no pane of its member keys under a group: a member with one group
+ * has nothing to tell apart. Any other member's panes are compared across machines, where the group
+ * does not count, so this check leaves them alone.
+ */
+function senderGroupCheck(listed: readonly WalkyTarget[], from: { readonly memberId: string; readonly paneId: string } | null, reach: Reach): (memberId: string, space: WalkySpace) => boolean {
+  if (from === null || reach.space === null) return () => true;
+  const row = listed.find((target) => {
+    const at = parseAddress(target.address);
+    return at?.kind === "pane" && at.memberId === from.memberId && at.paneId === from.paneId;
+  });
+  const grouped = listed.some((target) => target.memberId === from.memberId && groupOfSpace(target.space) !== null);
+  return (memberId, space) => {
+    if (memberId !== from.memberId) return true;
+    if (row === undefined) return !grouped;
+    return sameSpace(row.space, space);
+  };
 }
 
 /** How one delivery runs. The defaults are a message this bridge built itself. */
@@ -270,6 +299,15 @@ export function sameMessage(a: WalkyMessage, b: WalkyMessage): boolean {
 }
 
 /** Whether a target names a fan-out (`all`, `<member>/all`, or a scope a member handed its lead whole), not one pane. */
+/** The reason a client's message that names anything but one session of this machine is refused with (M109 spec 04). */
+export const CLIENT_ONE_SESSION = "a program's message goes to one session";
+/** The reason a message to a client's address is refused with when it answers nothing that client sent (M109 spec 04, decision 2). */
+export const CLIENT_NOT_A_REPLY = "a program is answered only with reply, to a message it sent you";
+/** The reason a client's held message is taken back with, and a reply to a client refused with, once its token is off, revoked or expired (decision 6). */
+export const CLIENT_OFF = "client off";
+/** The reason a reply to a client is refused with once that message has its replies (client-box.ts `REPLIES_PER_MESSAGE`). */
+export const CLIENT_REPLIES_FULL = "that program's message has its replies";
+
 export function isFanOut(target: string): boolean {
   return target === "all" || target.endsWith("/all") || isScopeAddress(parseAddress(target));
 }
@@ -352,6 +390,12 @@ export interface DelivererDeps {
   /** {@link LANE_WAIT_MS}, for a test. A real timer: the wait is for another send, not for the clock. */
   readonly laneWaitMs?: number;
   readonly warn?: (line: string) => void;
+  /**
+   * The mailboxes of this bridge's client tokens (M109 spec 04, client-box.ts). Absent: no client can be
+   * answered, and a message to a client's address is refused {@link CLIENT_NOT_A_REPLY}. It also says
+   * whether a client's token still works: a held message from a token that does not is taken back.
+   */
+  readonly clients?: Pick<ClientBoxes, "isLive" | "matches" | "addReply" | "offByLead">;
 }
 
 /** The Send Protocol request id of one message to one target: deterministic, so a retry is a replay there too. */
@@ -416,8 +460,12 @@ export class WalkyDeliverer {
   /** The Deliver now that runs per send id: a second ask (a lost answer, a second device) waits for it. */
   private readonly deliveringNow = new Map<string, Promise<DeliverNow>>();
 
+  /** When this deliverer started: a record accepted before it may come from an older build ({@link senderSessionOf}). */
+  private readonly startedAt: number;
+
   constructor(private readonly deps: DelivererDeps) {
     this.now = deps.now ?? Date.now;
+    this.startedAt = this.now();
     this.sleep = deps.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
     this.rate = deps.rate ?? new RateLimiter();
     this.pairs = deps.pairs ?? new RateLimiter(deps.pairLimit ?? PAIR_LIMIT);
@@ -478,6 +526,7 @@ export class WalkyDeliverer {
     const address = parseAddress(raw);
     if (address === null || address.kind === "all" || address.kind === "workspace" || address.kind === "here") return raw;
     const member = isSelf(address.memberId, this.deps.memberId) ? (this.deps.memberId ?? LOCAL_MEMBER) : address.memberId;
+    if (address.kind === "client") return clientAddress(member, address.tokenId);
     return address.kind === "pane" ? paneAddress(member, address.paneId, address.instance) : `${member}/all`;
   }
 
@@ -547,6 +596,9 @@ export class WalkyDeliverer {
     const refuse = (reason: string): WalkyReceipt[] => [this.refusal(message.id, message.to, reason, verified)];
     const address = parseAddress(message.to);
     if (address === null) return refuse("no such pane");
+    // A client's message (M109 spec 04) goes to exactly one session, on this machine: the lead's client
+    // path hands a member's session its message as a request of its own (bridge/walky/client-send.ts).
+    if (message.kind === "client" && (address.kind !== "pane" || !isSelf(address.memberId, this.deps.memberId))) return refuse(CLIENT_ONE_SESSION);
     if (isScopeAddress(address)) return this.deliverScope(message, address, sender, options);
     // The same id again: the receipts of the targets it already has. One pane, or another machine,
     // ends here; a fan-out goes on and finishes the targets it lacks (a crashed fan-out resumes).
@@ -555,8 +607,11 @@ export class WalkyDeliverer {
     if (done.size > 0 && address.kind === "pane") return [...done.values()];
     if (this.spaceless(message)) return refuse(NO_SPACE);
     // An agent's broadcast leaves its space by definition: only with the outside flag (M98, README decision 3).
-    if (address.kind !== "pane" && message.kind === "agent" && message.outside !== true) return refuse(OUTSIDE_YOUR_SPACE);
+    // A reply to a client is no broadcast: it goes to one program's mailbox (M109 spec 04).
+    if (address.kind !== "pane" && address.kind !== "client" && message.kind === "agent" && message.outside !== true) return refuse(OUTSIDE_YOUR_SPACE);
     const remote = address.kind !== "all" && !isSelf(address.memberId, this.deps.memberId);
+    // A client's address on this machine: the reply goes into that client's mailbox, never into a pane.
+    if (address.kind === "client" && !remote) return this.toClient(message, address, sender, options, done);
     if (remote && options.localOnly === true) return refuse("no such pane");
     if (message.from.address !== null && this.ownPane(message.from.address, message.to)) return refuse("that is your own pane");
     if (this.senderOff(message, sender)) return refuse(SENDER_OFF);
@@ -629,6 +684,52 @@ export class WalkyDeliverer {
   }
 
   /**
+   * A message to a client's address on this machine (M109 spec 04, decision 2): a reply, into that client's
+   * mailbox, never into a pane. It enters only when it is an agent's reply, from a pane, to a message the
+   * box's record says this client sent to that very pane; anything else is refused
+   * {@link CLIENT_NOT_A_REPLY} and nothing is written. The agent's own off switch, this machine's switch
+   * and the agent's caps hold as for any of its messages. The reply is logged with no pane (as a message
+   * routed to another machine is), so the agent's `status` reads it; its body goes into the box and the
+   * walky log, both private, and nowhere else.
+   */
+  private toClient(message: WalkyMessage, address: Extract<WalkyAddress, { kind: "client" }>, sender: SenderPane | null, options: DeliverOptions, done: ReadonlyMap<string, WalkyReceipt>): WalkyReceipt[] {
+    const verified = options.verified ?? "local";
+    const target = bareAddress(this.normal(message.to));
+    const refuse = (reason: string): WalkyReceipt[] => [this.refusal(message.id, message.to, reason, verified)];
+    const held = done.get(target);
+    if (held !== undefined) return [held];
+    const box = this.deps.clients;
+    const from = message.from.address === null ? null : parseAddress(this.normal(message.from.address));
+    if (box === undefined || message.kind !== "agent" || from?.kind !== "pane" || message.replyTo === null) return refuse(CLIENT_NOT_A_REPLY);
+    if (this.senderOff(message, sender)) return refuse(SENDER_OFF);
+    if (!this.deps.enabled()) return refuse("off");
+    if (!box.isLive(address.tokenId)) return refuse(CLIENT_OFF);
+    const replier = paneAddress(from.memberId, from.paneId);
+    if (!box.matches(address.tokenId, message.replyTo, replier)) return refuse(CLIENT_NOT_A_REPLY);
+    const capped = this.capped(message, 1, options);
+    if (capped !== null) return capped;
+    const added = box.addReply(address.tokenId, { id: message.id, replyTo: message.replyTo, replier, from: message.from.label, subject: message.subject ?? null, body: message.body });
+    if (!added.ok) return refuse(added.reason === "client off" ? CLIENT_OFF : added.reason === "too many replies" ? CLIENT_REPLIES_FULL : CLIENT_NOT_A_REPLY);
+    const delivered = this.receipt(message.id, target, "delivered", { verified, via: "client" });
+    this.seen.add(message, target);
+    this.deps.log.record(message, target, { session: null, paneId: null, instance: null }, delivered, sender);
+    return [delivered];
+  }
+
+  /**
+   * The reason a client's placed message may no longer be typed because its token stopped working (off,
+   * revoked, expired: decision 6), or null. A client of this bridge: its token file decides. A client of the
+   * lead, on a member: the lead's word on the client path decides (client-box.ts `noteLeadOff`).
+   */
+  private clientGone(message: WalkyMessage): string | null {
+    if (message.kind !== "client" || message.from.address === null || this.deps.clients === undefined) return null;
+    const from = parseAddress(message.from.address);
+    if (from?.kind !== "client") return null;
+    if (!isSelf(from.memberId, this.deps.memberId)) return this.deps.clients.offByLead(from.memberId, from.tokenId) ? CLIENT_OFF : null;
+    return this.deps.clients.isLive(from.tokenId) ? null : CLIENT_OFF;
+  }
+
+  /**
    * Log one message for one pane of this bridge and start typing it: seen first, then logged, then
    * typed, so a crash between any two never types twice. Answers the `accepted` receipt.
    *
@@ -647,7 +748,8 @@ export class WalkyDeliverer {
   private place(message: WalkyMessage, target: string, pane: WalkyPane, sender: SenderPane | null, verified: WalkyVerified, fan = false): WalkyReceipt {
     const verdict = this.borderOf(message, target, pane);
     if ("refuse" in verdict) return this.refusal(message.id, target, verdict.refuse, verified);
-    if (message.kind === "agent" && pane.off) return this.refusal(message.id, target, WALKY_OFF, verified);
+    // A client obeys the session's off switch as an agent does (M109 spec 04, decision 3); the operator never reads it.
+    if (message.kind !== "operator" && pane.off) return this.refusal(message.id, target, WALKY_OFF, verified);
     const accepted = this.receipt(message.id, target, "accepted", { verified, via: verdict.via });
     this.seen.add(message, target);
     const record = this.deps.log.record(message, target, { session: pane.session, paneId: pane.paneId, instance: pane.instance }, accepted, sender);
@@ -688,15 +790,44 @@ export class WalkyDeliverer {
     };
   }
 
-  /** The border's answer for one pane of this bridge (border.ts). */
-  private borderOf(message: WalkyMessage, target: string, pane: WalkyPane): BorderAnswer {
-    return borderVerdict({
+  /**
+   * The border's answer for one pane of this bridge (border.ts). `senderSession` only for a message that
+   * waited in the log ({@link senderSessionOf}); a fresh message's key already holds its group.
+   */
+  private borderOf(message: WalkyMessage, target: string, pane: WalkyPane, senderSession?: string | null): BorderAnswer {
+    const input = {
       message,
       sender: message.from.address === null ? null : this.normal(message.from.address),
       target: { address: bareAddress(this.normal(target)), space: pane.space, pane: { session: pane.session, paneId: pane.paneId, instance: pane.instance }, instance: pane.instance },
       replyParent: this.borderParent(message.replyTo),
-      signerVersion: this.signerOlder(message) ? "older" : "current",
-    });
+      signerVersion: this.signerOlder(message) ? ("older" as const) : ("current" as const),
+    };
+    return borderVerdict(senderSession === undefined ? input : { ...input, senderSession });
+  }
+
+  /**
+   * The session on this bridge of the pane a logged message came from, for the border's second look
+   * before it is typed, or undefined when the key alone decides.
+   *
+   * Why: a message logged by a build before the group joined the key (space.ts, the group, 2026-11-24)
+   * carries a key without it, so its key cannot tell a pane of the first session from a pane of another.
+   * Its sender's session can. So the look applies only to a record accepted before this deliverer started
+   * (a record of this run carries this build's key), from a pane of this machine (across machines the
+   * group does not count), on a bridge whose panes sit in more than one session (with one session no key
+   * changed). Then: the log's own record of the sender pane, else this bridge's one pane with the sender's
+   * id (and token, when the address names one), else null, and the border does not count the sender in
+   * the target's space.
+   */
+  private senderSessionOf(record: LogRecord): string | null | undefined {
+    if (record.acceptedAt >= this.startedAt || record.message.from.address === null) return undefined;
+    const from = parseAddress(this.normal(record.message.from.address));
+    if (from?.kind !== "pane" || !isSelf(from.memberId, this.deps.memberId)) return undefined;
+    const panes = this.deps.host.panes();
+    if (new Set(panes.map((pane) => pane.session)).size < 2) return undefined;
+    if (record.sender !== null) return record.sender.session;
+    const named = panes.filter((pane) => pane.paneId === from.paneId && (from.instance === null || pane.instance === from.instance));
+    const only = named.length === 1 ? named[0] : undefined;
+    return only === undefined ? null : only.session;
   }
 
   /**
@@ -755,12 +886,14 @@ export class WalkyDeliverer {
    */
   private scopeOf(message: WalkyMessage, address: Extract<WalkyAddress, { kind: "workspace" | "here" }>): ScopeOf {
     const space = message.from.space ?? null;
-    if (address.kind === "workspace") return { ok: true, reach: { folder: { repo: address.repo, branch: address.branch }, space: message.outside === true ? null : space } };
+    const sender = message.from.address === null ? null : parseAddress(this.normal(message.from.address));
+    const member = sender?.kind === "pane" ? sender.memberId : null;
+    if (address.kind === "workspace") return { ok: true, reach: { folder: { repo: address.repo, branch: address.branch }, space: message.outside === true ? null : space, from: member } };
     const from = message.from.address === null ? null : parseAddress(message.from.address);
     if (message.kind === "operator" || from?.kind !== "pane") return { ok: false, reason: HERE_FROM_PHONE };
-    if (space !== null) return { ok: true, reach: { folder: null, space } };
+    if (space !== null) return { ok: true, reach: { folder: null, space, from: member } };
     const own = labelScope(message.from.label, from.paneId);
-    return own === null ? { ok: false, reason: hereWithoutFolder(message.from.label) } : { ok: true, reach: { folder: { repo: own.repo, branch: null }, space: null } };
+    return own === null ? { ok: false, reason: hereWithoutFolder(message.from.label) } : { ok: true, reach: { folder: { repo: own.repo, branch: null }, space: null, from: member } };
   }
 
   /**
@@ -809,16 +942,19 @@ export class WalkyDeliverer {
     const local: WalkyPane[] = [];
     const ambiguous = new Set<string>();
     for (const pane of panes) {
-      if (!pane.agent || (sender !== null && isPaneOf(pane, sender)) || isFrom(self, pane.paneId) || !inReach(reach, pane.label, pane.paneId, pane.space)) continue;
+      if (!pane.agent || (sender !== null && isPaneOf(pane, sender)) || isFrom(self, pane.paneId) || !inReach(reach, pane.label, pane.paneId, pane.space, self)) continue;
       if ((counts.get(pane.paneId) ?? 0) > 1) ambiguous.add(`${self}/${pane.paneId}`);
       else local.push(pane);
     }
     // Every other member's panes, from the bodies the lead's sweep holds: no dial.
     const remote = new Map<string, string[]>();
     const unreachable = new Set<string>();
-    for (const target of this.deps.remoteTargets?.() ?? []) {
+    const listed = this.deps.remoteTargets?.() ?? [];
+    const besideSender = senderGroupCheck(listed, from?.kind === "pane" ? from : null, reach);
+    for (const target of listed) {
       const at = parseAddress(target.address);
-      if (at?.kind !== "pane" || at.memberId === self || isFrom(at.memberId, at.paneId) || !inReach(reach, target.label, at.paneId, target.space)) continue;
+      if (at?.kind !== "pane" || at.memberId === self || isFrom(at.memberId, at.paneId) || !inReach(reach, target.label, at.paneId, target.space, at.memberId)) continue;
+      if (!besideSender(at.memberId, target.space)) continue;
       if (target.state === "unreachable") {
         unreachable.add(at.memberId);
         continue;
@@ -874,7 +1010,7 @@ export class WalkyDeliverer {
     if (pane === undefined) return refuse("no such pane");
     if (!pane.agent) return refuse("not an agent pane");
     if (message.from.address !== null && this.ownPane(message.from.address, target)) return refuse("that is your own pane");
-    if (!inReach(resolved.reach, pane.label, pane.paneId, pane.space)) return refuse(OUT_OF_SCOPE);
+    if (!inReach(resolved.reach, pane.label, pane.paneId, pane.space, this.deps.memberId ?? LOCAL_MEMBER)) return refuse(OUT_OF_SCOPE);
     const caps = this.scopeCaps(message, [target], options, false);
     if ("refused" in caps) return refuse(caps.refused);
     if (caps.full.has(target)) return refuse("pair limit");
@@ -1126,6 +1262,19 @@ export class WalkyDeliverer {
         // Protocol's `cancelled` is that take-back, not a new outcome to write over it.
         if (this.ended(record)) return;
         result = this.deps.host.sendState(sendId) ?? result;
+        // A client's token stopped working while its message waited (decision 6): take it back now. Only a
+        // cancel the Send Protocol confirmed ends it here; one going out meanwhile ends as it ends, and the
+        // release check (`stillMeant`) refuses it before it is typed.
+        const gone = result.outcome === "held" ? this.clientGone(message) : null;
+        if (gone !== null) {
+          this.deps.host.cancelHeld(session, paneId, sendId);
+          const after = this.deps.host.sendState(sendId);
+          if (after === null || after.outcome === "cancelled" || after.outcome === "expired") {
+            this.refuseStopped(record, gone, sendId);
+            return;
+          }
+          result = after;
+        }
       }
       if (this.ended(record)) return;
       if (result.outcome === "held") {
@@ -1165,9 +1314,11 @@ export class WalkyDeliverer {
     }
     if (result.outcome === "sent" || result.outcome === "effective") {
       this.deps.log.update(this.next(record, "delivered", undefined, sendId));
-      // The operator's body was typed: read. An agent's was not: it waits for `inbox <id>`.
+      // The operator's body was typed: read, and so was a client's in the inline form. An agent's was not,
+      // nor a client's nudge: it waits for `inbox <id>`.
       // A record from before instances names no inbox this log still writes: nothing to ack.
-      if (message.kind === "operator" && instance !== null) this.deps.log.ack(session, paneId, instance, [message.id]);
+      const typedWhole = message.kind === "operator" || (message.kind === "client" && message.inline === true);
+      if (typedWhole && instance !== null) this.deps.log.ack(session, paneId, instance, [message.id]);
       return;
     }
     if (result.outcome === "unknown") {
@@ -1192,11 +1343,13 @@ export class WalkyDeliverer {
    */
   private stopped(record: LogRecord): string | null {
     if (record.session === null || record.paneId === null) return null;
+    const gone = this.clientGone(record.message);
+    if (gone !== null) return gone;
     const pane = this.deps.host.panes().find((candidate) => candidate.session === record.session && candidate.paneId === record.paneId);
     if (pane === undefined || (record.instance !== null && pane.instance !== record.instance)) return null;
-    const verdict = this.borderOf(record.message, record.target, pane);
+    const verdict = this.borderOf(record.message, record.target, pane, this.senderSessionOf(record));
     if ("refuse" in verdict) return verdict.refuse;
-    return record.message.kind === "agent" && pane.off ? WALKY_OFF : null;
+    return record.message.kind !== "operator" && pane.off ? WALKY_OFF : null;
   }
 
   /**

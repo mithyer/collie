@@ -26,9 +26,11 @@
 // capability — it does not get a VT parser written for it.
 
 import type { AgentSessionRef, ForegroundProcess } from "../journal/types.ts";
-import type { AgentStatus, AnswerRequest, BlockedBy, Ask, AskDecided, ControlRequest, PaneAction } from "../types.ts";
+import type { AgentStatus, AnswerRequest, BlockedBy, Ask, AskDecided, ControlRequest, PaneAction, PaneTree } from "../types.ts";
 import type { MuxCapability, MuxCapabilityDeclaration } from "./capabilities.ts";
 import type { MuxIdentity } from "./identity.ts";
+import type { MuxClipboardRead, MuxPortList, PaneClipboardMark, PanePort, PaneProgressReport, PaneSignal } from "./pane-signals.ts";
+import type { ProgramStatus } from "./program-status.ts";
 
 export type {
   MuxCapability,
@@ -127,6 +129,12 @@ export interface MuxConversationItems {
   readonly next?: string;
   readonly more: boolean;
 }
+
+/**
+ * What a move answered (ADR 0202): `moved`, the multiplexer's own order changed; `keep`, this multiplexer
+ * cannot move that here (it predates the verb), so the bridge keeps its own order list instead.
+ */
+export type MuxMoved = "moved" | "keep";
 
 /** Success. */
 export function muxOk<T>(value: T): MuxOutcome<T> {
@@ -238,10 +246,33 @@ export interface MuxPane extends MuxIdentity {
    * that its turn stopped on a failure (herdr-core's OSC 7501 `state=error`: an API 5xx, an overload, a
    * stream that broke off). Such a pane asks for a look and waits on nothing: no dialog is open, Load
    * older reads, and a send goes as on an idle pane. Absent on every other pane, so a plain `blocked`
-   * stays a question. Only the herdr-core adapter sets it; a screen-detected dialog takes it away
-   * (bridge/state-engine.ts).
+   * stays a question. The herdr-core and rex adapters set it, from the program's own report; a
+   * screen-detected dialog takes it away (bridge/state-engine.ts).
    */
   readonly blockedBy?: BlockedBy;
+  /**
+   * **What the program said about itself**, its own OSC 7501 root record, cleaned (program-status.ts):
+   * `state`, and `kind`, `msg`, `progress`, `app`, `title` when it sent them. The program's words, beside
+   * Collie's verdict (`status`, `blockedBy`), never instead of it: nothing in the bridge decides a status,
+   * an ask or a push from it.
+   *
+   * Only an adapter that reads the protocol fills it (herdr-core, rex), and only on a pane whose agent the
+   * report named. Every other adapter leaves it absent; none reads a screen to make one. It lasts as long
+   * as the multiplexer keeps the report: both of those drop it when the program exits, though the protocol
+   * says `done` and `error` stay, and the adapter passes that on as it is (MUX_CONTRACT.md).
+   */
+  readonly programStatus?: ProgramStatus;
+  /**
+   * THE PANE SIGNALS' FACTS (bridge/mux/pane-signals.ts). NEVER SET BY AN ADAPTER: an adapter reports
+   * signals through {@link MuxWatchOptions.onPaneSignal}, and the bridge's wrapper
+   * (bridge/pane-signals-mux.ts) keeps them and puts these on the pane of the next snapshot. Numbers, a
+   * state word, a link the bridge built and an opaque id; no program text, address or pid.
+   */
+  readonly paneProgress?: PaneProgressReport;
+  /** See {@link paneProgress}. Sorted by port, one entry per port. */
+  readonly ports?: readonly PanePort[];
+  /** See {@link paneProgress}. That a copy is held, never its text. */
+  readonly clipboard?: PaneClipboardMark;
   /**
    * The operator's own label for this pane — ONLY a name given through Collie's {@link
    * MuxAdapter.renamePane}, and never a title the pane's program printed.
@@ -277,6 +308,25 @@ export interface MuxPane extends MuxIdentity {
   readonly progress?:
     | { readonly kind: "steps"; readonly steps: readonly { readonly label: string; readonly state: "done" | "running" | "todo" }[] }
     | { readonly kind: "percent"; readonly value: number; readonly label?: string };
+  /**
+   * Where this pane sits in a tree of agents that start agents, when whoever started it said so. Only
+   * an adapter whose multiplexer keeps per-pane metadata fills it (Herdr's pane tokens). Validated by
+   * the adapter that read it: opaque ids, a short role word. A claim, not a fact: the resolver
+   * (bridge/pane-relation.ts) judges it, and it never matches or overrides {@link muxParent}.
+   */
+  readonly tree?: PaneTree;
+  /**
+   * The pane that started this one, as the MULTIPLEXER recorded it at spawn (herdr-core `terminal.parent`):
+   * a pane id of the same snapshot. Omitted when the parent has exited, lives on another machine, or a
+   * cycle would form. Only an adapter whose multiplexer keeps such a record fills it.
+   */
+  readonly muxParent?: string;
+  /**
+   * Set when an unlabelled child terminal borrows an ancestor's space and tab without owning a split
+   * pane of its own (`hc run --bg --parent`), so single-pane tab naming and the in-pane strip ignore
+   * it unless it is the open pane.
+   */
+  readonly unpaned?: true;
   /**
    * The session the agent in this pane named, when it named one — the journal's key, and the reason
    * `agentSessionRef` is a capability rather than an assumption (bridge/journal/registry.ts).
@@ -338,6 +388,16 @@ export interface MuxPane extends MuxIdentity {
    * capability, no grammar and no sort. See the module that composes it, beside the decorator.
    */
   readonly hint?: string;
+  /**
+   * The next prompts the agent in this pane published, in its order: one to three texts, absent when
+   * none. Today only the Herdr adapter fills it, from the pane's `suggestion_1..3` tokens.
+   *
+   * Presentation, and only presentation: untrusted text a program wrote, cleaned by the adapter with the
+   * one cleaner of program text (bridge/suggestions.ts). The state engine turns it into the pane's
+   * `suggestions` (source `tag`) and drops it unless the agent has settled. Its presence or absence
+   * changes no capability, no grammar and no sort.
+   */
+  readonly suggestions?: readonly string[];
   /**
    * Content revision from the multiplexer's snapshot — changes when the pane's screen changes.
    * Herdr provides this natively; tmux and zellij can only derive it per-read, so it is absent
@@ -524,6 +584,16 @@ export interface MuxTabRequest {
   readonly cwd?: string;
 }
 
+/**
+ * What a split asks for (M110): a new pane beside `paneId`, on its right or below it, taking half of its
+ * area, in its tab. `cwd` follows {@link MuxTabRequest.cwd}: blank is nothing.
+ */
+export interface MuxSplitRequest {
+  readonly paneId: string;
+  readonly direction: "right" | "down";
+  readonly cwd?: string;
+}
+
 /** What a new space asks for. `cwd` follows {@link MuxTabRequest.cwd}: blank is nothing. */
 export interface MuxSpaceRequest {
   readonly cwd: string;
@@ -607,6 +677,15 @@ export interface MuxWatchOptions {
   onUp(): void;
   /** The watch ended, for any reason, exactly once. Reconnect/backoff belong to the caller. */
   onDown(reason: string): void;
+  /**
+   * A program in this pane sent a PANE SIGNAL (bridge/mux/pane-signals.ts): a bell, a notification, a
+   * progress report, its port list, a copy. Called only by an adapter that declares the kind
+   * (`paneSignals`), in the order the multiplexer sent them, and never instead of {@link onPaneChange}:
+   * the caller decides whether a signal is worth a re-read. Optional: a caller that does not keep
+   * signals leaves it out, and an adapter then drops them. The signal is RAW program output; whoever
+   * receives it cleans it before anything leaves the bridge.
+   */
+  onPaneSignal?(paneId: string, signal: PaneSignal): void;
 }
 
 /**
@@ -840,6 +919,21 @@ export interface MuxAdapter {
   foregroundProcesses?(paneId: string): Promise<MuxOutcome<readonly ForegroundProcess[]>>;
 
   /**
+   * The ports programs in the pane listen on, read now (bridge/mux/pane-signals.ts). OPTIONAL: only an
+   * adapter that declares the `ports` signal has it. The bridge asks once per pane, when it holds no
+   * list for it (a new pane, or after the watch was down); from then on the `ports` signal replaces the list.
+   */
+  readPorts?(paneId: string): Promise<MuxOutcome<MuxPortList>>;
+
+  /**
+   * The text of a copy too large for its `clipboard` signal, by the signal's `ref`, up to `maxBytes`
+   * bytes of UTF-8. OPTIONAL: only an adapter whose `clipboard` signal can leave the text out has it.
+   * The bridge reads at once, because a multiplexer keeps a copy briefly (Rex: about a minute). `gone`
+   * when the multiplexer no longer has it.
+   */
+  readClipboard?(paneId: string, ref: number, maxBytes: number): Promise<MuxOutcome<MuxClipboardRead>>;
+
+  /**
    * The pane's terminal labels from the multiplexer's latest snapshot, for journal discovery
    * (`DiscoverHints.labels`). OPTIONAL: only herdr-core keeps labels the program can set from inside
    * the terminal (`hc label`). Answers from the last snapshot with no call of its own, and
@@ -907,6 +1001,19 @@ export interface MuxAdapter {
   /** New tab in a space, opening a fresh shell. Needs `createTab`. */
   createTab(request: MuxTabRequest): Promise<MuxOutcome<MuxCreatedPane>>;
 
+  /**
+   * A new pane beside one pane, opening a fresh shell. Needs `splitPane` (M110).
+   *
+   * Exactly: right or down, half of the anchor's area, in the anchor's tab. Not a general create: a later
+   * modifier (a ratio, `left`, `up`, a split of the whole tab) is a capability of its own.
+   *
+   * It NEVER moves the focus, also when the anchor sits in a background tab or space (MUX_CONTRACT.md, *A
+   * split never moves focus*). An anchor that is gone answers `gone`; a pane the multiplexer will not split
+   * (too small) answers `refused` with its own sentence; an answer that was lost answers `unconfirmed`, and
+   * the route then types nothing and looks for nothing (ADR 0193: a split is never adopted by a look).
+   */
+  splitPane(request: MuxSplitRequest): Promise<MuxOutcome<MuxCreatedPane>>;
+
   /** Set a tab's label. Needs `renameTab`. */
   renameTab(tabId: string, label: string): Promise<MuxAck>;
 
@@ -919,6 +1026,23 @@ export interface MuxAdapter {
 
   /** Close a tab and every pane in it. Needs `closeTab`. */
   closeTab(tabId: string): Promise<MuxAck>;
+
+  /**
+   * Move a space in front of another space of the same session (`beforeSpaceId`), or to the end (`null`), in
+   * the multiplexer's own order, so its own interface shows the new order too (ADR 0202). OPTIONAL, and not a
+   * capability: nothing degrades without it. The bridge keeps its own order list for an adapter that has no
+   * such method, or whose method answers `"keep"` (an older multiplexer without the verb), and
+   * `POST /api/order` names which (`via: "mux" | "collie"`). It never moves the person's focus. A space that
+   * is gone answers `gone`; a multiplexer that says no answers `refused`, and nothing moved.
+   */
+  moveSpace?(spaceId: string, beforeSpaceId: string | null): Promise<MuxOutcome<MuxMoved>>;
+
+  /**
+   * Move a tab in front of another tab of the same space (`beforeTabId`), or to the end (`null`). The same
+   * rules as {@link moveSpace}. A pane has no such method: a pane "move" in a multiplexer is a swap in the
+   * split layout, which changes what the desk shows, so a pane's place is always the bridge's own list.
+   */
+  moveTab?(tabId: string, beforeTabId: string | null): Promise<MuxOutcome<MuxMoved>>;
 
   /** New space, opening a fresh shell. Needs `createSpace`. */
   createSpace(request: MuxSpaceRequest): Promise<MuxOutcome<MuxCreatedPane>>;
@@ -983,10 +1107,14 @@ export type MuxOptionalMethod =
   | "paneActions"
   | "controlTurn"
   | "foregroundProcesses"
+  | "readPorts"
+  | "readClipboard"
   | "paneLabels"
   | "pasteText"
   | "pasteBlock"
   | "renameSpace"
+  | "moveSpace"
+  | "moveTab"
   | "listConversations"
   | "conversationItems"
   | "reopenConversation";
@@ -1021,6 +1149,11 @@ export function muxOptionalMethods(
   if (controlTurn !== undefined) methods.controlTurn = controlTurn;
   const foregroundProcesses = adapter.foregroundProcesses?.bind(adapter);
   if (foregroundProcesses !== undefined) methods.foregroundProcesses = foregroundProcesses;
+  // The two pane signal reads (ADR 0206): an adapter that sends `ports` or `clipboard` signals has them.
+  const readPorts = adapter.readPorts?.bind(adapter);
+  if (readPorts !== undefined) methods.readPorts = readPorts;
+  const readClipboard = adapter.readClipboard?.bind(adapter);
+  if (readClipboard !== undefined) methods.readClipboard = readClipboard;
   const paneLabels = adapter.paneLabels?.bind(adapter);
   if (paneLabels !== undefined) methods.paneLabels = paneLabels;
   const pasteText = adapter.pasteText?.bind(adapter);
@@ -1029,6 +1162,11 @@ export function muxOptionalMethods(
   if (pasteBlock !== undefined) methods.pasteBlock = pasteBlock;
   const renameSpace = adapter.renameSpace?.bind(adapter);
   if (renameSpace !== undefined) methods.renameSpace = renameSpace;
+  // The two moves of ADR 0202: absent means the bridge keeps its own order list for that level.
+  const moveSpace = adapter.moveSpace?.bind(adapter);
+  if (moveSpace !== undefined) methods.moveSpace = moveSpace;
+  const moveTab = adapter.moveTab?.bind(adapter);
+  if (moveTab !== undefined) methods.moveTab = moveTab;
   // The program's history (M53 spec 11): the list, the items of one, and a reopen.
   const listConversations = adapter.listConversations?.bind(adapter);
   if (listConversations !== undefined) methods.listConversations = listConversations;

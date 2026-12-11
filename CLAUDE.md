@@ -73,13 +73,15 @@ release. 1.14.2 was cut this way on 2026-09-28.
    - **PATCH** (`0.2.0 → 0.2.1`): nothing to learn. Bug fixes, internal refactors, and small
      additions that build on an existing verb or screen and change nothing about how you already
      use Collie: a QR printed beside the pairing code, an extra column in `devices list`, a new
-     flag with a safe default. **A PATCH also carries additions to a feature that is still
-     experimental**: one that is off until switched on in Settings, Experiments, or that its docs
-     mark as an experiment, such as tricks and the Hill. A new place, part, manifest key or right
-     for such a feature is a patch, and `docs/tricks.md` already tells trick authors that tricks
-     may change in a patch release (Altan, 2026-11-18). A fix still must not break a trick that
-     works today without saying so in the changelog. The phone folds a patch-only delta into its weekly update digest
-     (`DIGEST_PATCH_WINDOW_MS` in `bridge/update.ts`); the in-app band shows it at once.
+     flag with a safe default. **An experimental feature never rides in a PATCH.** An update to a
+     feature that is still experimental, one that is off until switched on in Settings, Experiments,
+     or that its docs mark as an experiment, such as tricks and Asks, goes to Edge first, as a build
+     of the next minor (`x.(y+1).0-edge.N`), never into a Stable patch. An update that only adds or
+     polishes reaches Stable with the next minor. One that breaks or renames gets a Stable minor after
+     some days on Edge with no trouble report. The number follows the content: a feature or a break is
+     a minor, a patch is for fixes only (Altan, 2026-11-23). A fix still must not break a trick that
+     works today without saying so in the changelog. The phone folds a patch-only delta into its weekly
+     update digest (`DIGEST_PATCH_WINDOW_MS` in `bridge/update.ts`); the in-app band shows it at once.
 
      **An urgent patch keeps the daily cadence.** A patch the operator must take today, data loss, a
      security fix, a broken update path, may carry ONE line directly under the release heading in
@@ -101,8 +103,9 @@ release. 1.14.2 was cut this way on 2026-09-28.
 
    - **MINOR** (`0.2.0 → 0.3.0`): something to learn, or worth hearing about today. A new verb,
      a new page, a new crew capability, a changed default, anything that earns its own section
-     in `docs/`. An experimental feature becomes a minor when it leaves Experiments, or when an
-     addition to it changes a surface that is not experimental. The phone nudges within a day.
+     in `docs/`. An update to an experimental feature is a minor too (see the PATCH rule), and so is
+     one that leaves Experiments or changes a surface that is not experimental. The phone nudges
+     within a day.
    - **MAJOR** (`0.2.0 → 1.0.0`): the operator must change something. A config key renamed or
      removed, a contract broken, a workflow that used to work and now does not.
 
@@ -363,6 +366,9 @@ page to be skimmed.
   check green while `bun run build` — and therefore `make deploy` — fails on stale test fixtures.
   Run **both**, every time: `bun run typecheck` at the root *and* `cd web && bun run typecheck`.
   This has shipped a broken tip to `origin/v1` once; it is not theoretical.
+- **Size budget:** `scripts/check-size-budget.ts` fails when our own weight passes `scripts/size-budget.ts` (the CLI bundle,
+  the terminal screens, the packages; with `--web web/dist` also the web first load and the service worker cache).
+  Its own-bundle part runs in `bun test ./scripts`. To raise a budget, change `budget`, `measured` and `measuredOn` in that file, with the measured reason in the same commit.
 - **Tests:** frontend `cd web && bun run test` (Vitest + jsdom + Testing Library + MSW); backend
   `bun run test` at the root, Bun's own runner over every pure-logic module in
   `bridge/` (access checks, state engine, config, journal adapters, notifications, uploads, …) plus
@@ -764,6 +770,11 @@ lint guard, the crew-wire guard or the `flake.lock` guard.
   person saw. The ground truth is
   [`ASK_FIELD_NOTES.md`](./web/src/lib/grammar/ASK_FIELD_NOTES.md); re-walk it before touching the
   recipe. Other harnesses' free-text rows (Grok, pi, opencode) stay `free-text` and untyped.
+- **The bridge resolves who started whom; clients only draw it.** Raw claims (`relationClaim`: the
+  multiplexer's parent record, Collie's Herdr pane tags) cross the crew wire, and one resolver per answer
+  (`bridge/pane-relation.ts`) puts `relation` and `quietWhenDone` on each row. A tag never silences a
+  row; only a `mux` child is quiet when done, and a blocked child always alerts
+  ([ADR 0204](./.adr/0204-the-bridge-resolves-who-started-whom.md)).
 - **The phone parses what the phone draws; the bridge parses only what it must act on alone.** Every
   pane grammar is client-side, under `web/src/lib/harness/`. The bridge holds one,
   `extractClaudeSessionName`, and only because the bridge itself consumes it, for a label that must
@@ -882,18 +893,19 @@ operator set, with the bearer token from `COLLIE_DURABLE_TOKEN`, and it is decli
 nothing ([ADR 0146](./.adr/0146-a-durable-agent-is-a-session-with-no-screen-that-acts-by-id.md)). Speech-to-text (`bridge/stt/`, CLI
 `cli/stt.ts`) is a registered provider seam, absent until `stt.json` names a provider. Then it may
 hold a provider credential at 0600, open an operator-configured outbound path carrying microphone
-audio, on `codex` spawn a `codex app-server` child, and on `local-cli` spawn the operator's named
-command as the bridge user, once per dictation, argv only and never a shell (ADR 0029, addendum
-2026-10-03). The `whistle` provider spawns Collie's own binary instead, `_whistle-transcribe` with a
+audio, and on `local-cli` spawn the operator's named command as the bridge user, once per
+dictation, argv only and never a shell (ADR 0029, addendum 2026-10-03). The `whistle` provider, the
+default `collie stt setup` offers, spawns Collie's own binary instead, `_whistle-transcribe` with a
 fixed argv, under the same bounds, and its audio stays on the host. Every one of these costs is
-declined by doing nothing, the local-engine configuration keeps the egress on loopback, and the wire
-identity is probed honest-first and recorded
-([ADR 0029](./.adr/0029-speech-to-text-is-a-provider-seam-collie-owns.md)). Setup is a CLI act, never
-a web form, for the reason pairing is, with two named exceptions, neither of which takes a key or a
-command: Whistle may be set up from Settings (ADR 0096), and a write device may switch the host
-between Whistle, Codex and Off, Codex only after the CLI's own consent text and an "I accept" tap,
-then the CLI's own probe ([ADR 0097](./.adr/0097-codex-speech-can-be-chosen-from-settings.md)). A
-provider set up with a key or a command, or named by the environment, is never changed from the app.
+declined by doing nothing, and the local-engine configuration keeps the egress on loopback
+([ADR 0029](./.adr/0029-speech-to-text-is-a-provider-seam-collie-owns.md)). **Speech uses no other
+vendor's login**: the `codex` provider, which borrowed a ChatGPT token from the operator's `codex`
+sign-in, is removed, a setting that still names it resolves to off, and no shipped file names its
+endpoint ([ADR 0192](./.adr/0192-speech-uses-no-other-vendors-login.md)). Setup is a CLI act, never a
+web form, for the reason pairing is, with one named exception that takes no key and no command:
+Whistle may be set up from Settings (ADR 0096), where a write device may switch the host between
+Whistle and Off. A provider set up with a key or a command, or named by the environment, is never
+changed from the app.
 
 **Two device gates guard writes, independently, and compose by AND.** `COLLIE_DEVICE_HEADER` trusts
 a name a proxy injects; **pairing** (`bridge/pairing.ts`, `collie pair` / `collie devices`) requires a

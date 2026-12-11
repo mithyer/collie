@@ -51,11 +51,13 @@ import { forgetRecentPanes } from "@/lib/recent-panes";
 import { forgetAllChatSilhouettes, forgetChatSilhouette } from "@/lib/chat-silhouette";
 import { forgetAllUnknownSends, forgetUnknownSend } from "@/lib/send-again";
 import { clearIntent, forgetAllSendIntents } from "@/lib/send-intent";
+import { clearPendingDequeue, forgetAllPendingDequeues } from "@/lib/dequeue-pending";
 import { clearAllDrafts, clearDraft, clearPutBack } from "@/lib/drafts";
 import { forgetAgain } from "@/lib/new-page";
 import { forgetSlots } from "@/lib/slots";
 import { forgetNoPromptsConfirms } from "@/lib/no-prompts";
 import { forgetAnswers } from "@/lib/remembered-shape";
+import { forgetAskDrafts } from "@/lib/hill/asks-drafts";
 import { forgetSessionLater } from "@/lib/hill/session-later";
 import { forgetTroubleSignals } from "@/lib/report/once";
 import {
@@ -190,6 +192,14 @@ const BUILT_IN: readonly (readonly [string, WipeCleaner])[] = [
     },
   ],
   [
+    // The request id of a take-back with no answer yet (lib/dequeue-pending.ts, sessionStorage): an id, no text.
+    "dequeue-pending",
+    (context) => {
+      if (context.reason === "password") clearPendingDequeue(context.pane.scope, context.pane.paneId);
+      else forgetAllPendingDequeues();
+    },
+  ],
+  [
     // When a send ended unknown on a pane (lib/send-again.ts): a fingerprint of the text, in memory only, never stored.
     "send-again",
     (context) => {
@@ -272,6 +282,13 @@ const BUILT_IN: readonly (readonly [string, WipeCleaner])[] = [
     "session-later",
     (context) => {
       if (context.reason !== "password") forgetSessionLater();
+    },
+  ],
+  [
+    // The answers marked on the Asks pages and not sent yet (lib/hill/asks-drafts.ts): words typed under this pairing.
+    "ask-drafts",
+    (context) => {
+      if (context.reason !== "password") forgetAskDrafts();
     },
   ],
   [

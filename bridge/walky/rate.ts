@@ -33,6 +33,14 @@ export class RateLimiter {
     return this.recent(key, now).length + count <= this.limit;
   }
 
+  /** How long until `key` has room for one more at `now`, in ms; 0 when it has room now. Counts nothing. */
+  retryAfterMs(key: string, now: number): number {
+    const recent = this.recent(key, now);
+    if (recent.length < this.limit) return 0;
+    const freeing = recent[recent.length - this.limit];
+    return freeing === undefined ? 0 : Math.max(0, freeing + this.windowMs - now);
+  }
+
   /** Take `count` tokens for `key` at `now`. False when they do not fit: nothing is counted. */
   take(key: string, now: number, count = 1): boolean {
     const recent = this.recent(key, now);
@@ -54,7 +62,7 @@ export class RateLimiter {
 }
 
 /** The key a sender is counted under: its kind, its machine and its pane address. Never the label. */
-export function senderKey(kind: "agent" | "operator", memberId: string | null, address: string | null): string {
+export function senderKey(kind: "agent" | "operator" | "client", memberId: string | null, address: string | null): string {
   return `${kind}:${memberId ?? "-"}:${address ?? "-"}`;
 }
 

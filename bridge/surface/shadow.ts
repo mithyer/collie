@@ -22,13 +22,12 @@
 import type { MuxAdapter } from "../mux/types.ts";
 import { redactText } from "../redact.ts";
 import type { AgentView } from "../types.ts";
-import { parseAnsi } from "../../web/src/lib/ansi.ts";
-import { splitLines } from "../../web/src/lib/blocks.ts";
+import { readRows } from "../../web/src/lib/surface/split.ts";
 import { DEFAULT_EDGE_PROFILE, type EdgeKind } from "../../web/src/lib/surface/edges.ts";
 import { emptyFoldState, readFold, stepFold, type FoldContext, type FoldState, type SurfaceInput, type SurfaceRead } from "../../web/src/lib/surface/fold.ts";
-import { boxInk, readIsUnstyled, rowText, wholeDraft, type IdleProfile } from "../../web/src/lib/surface/frame.ts";
+import { boxInk, ghostSuggestion, readIsUnstyled, rowText, wholeDraft, type IdleProfile } from "../../web/src/lib/surface/frame.ts";
 import { legacyFree, liftAsk, liftDialog, readerBlocks } from "../../web/src/lib/surface/lift.ts";
-import { findProfile, loadProfiles, profileFor, type Profile } from "../../web/src/lib/surface/profile.ts";
+import { findProfile, loadProfiles, profileFor, type MentionProfile, type Profile } from "../../web/src/lib/surface/profile.ts";
 import { askOf, frameImageKey, isFree, modalWord, shortHash, type Ask, type Surface, type SurfaceTurn } from "../../web/src/lib/surface/surface.ts";
 import type { CounterKey } from "./counters.ts";
 import { ASK_LIFETIME_MS, type AskBook } from "./ask.ts";
@@ -118,6 +117,22 @@ export interface ShadowOptions {
    * Defaults to an unref'd timer. A test passes its own clock.
    */
   readonly schedule?: (run: () => void, ms: number) => () => void;
+  /**
+   * Called when a read changes a pane's ask: one appears, another takes its place, or it goes. The bridge
+   * pokes the engine with it (bridge/index.ts), so the pane's status follows the read at once.
+   * `liftScreenAsks` (state-engine.ts) reads the newest Surface when a poll runs, and the Surface reads
+   * after the poll, so without the poke the mark trails the screen by one poll. On a quiet herd that poll
+   * is the idle interval away: a dialog a program draws with no status change of its own (a subagent's
+   * approval over an idle box, whose multiplexer status stays `done`) read `blocked` one to two idle
+   * intervals late, and `blocked` stayed that long after the dialog went (2026-12-09, a live pane).
+   */
+  readonly onAskChange?: (paneId: string) => void;
+}
+
+/** The id of the ask a read shows, or null: no read, no ask, or a box proven stale (see {@link SurfaceShadow.askOnScreen}). */
+function askIdOf(read: SurfaceRead | null): string | null {
+  if (read === null || read.surface.staleFrame === true) return null;
+  return askOf(read.surface.modal)?.id ?? null;
 }
 
 /** The default scheduler: an unref'd timer, cancelled by clearing it. */
@@ -231,6 +246,23 @@ export class SurfaceShadow {
   }
 
   /**
+   * The harness's own prompt suggestion in the pane's empty input box, as the newest screen read showed
+   * it, or null (ADR 0200). The state engine puts it on the pane as a suggestion of source `ghost`; no
+   * read is made for it, because this poll's read of the pane already found the box. A box the Send
+   * Protocol proved to hold a suggestion in a colour no profile lists (`markSuggestion`, omp) is a
+   * suggestion too, whose text it knows. A box proven stale, or a screen with no box in it, shows none.
+   * Only text a harness's profile says may be a suggestion (`ghostSuggestion`, web/src/lib/surface/frame.ts)
+   * counts; the text leaves here uncleaned and the caller cleans it.
+   */
+  ghostOf(paneId: string): string | null {
+    const state = this.panes.get(paneId);
+    const frame = state?.fold.screenRead?.frame ?? null;
+    if (state === undefined || state.idle === null || frame === null || state.staleFrame !== null) return null;
+    if (this.showsSuggestion(state)) return frame.interior.text;
+    return ghostSuggestion(frame, state.idle);
+  }
+
+  /**
    * Whether a Stop (M68) has a key to press on this pane: the pane was read under a profile whose
    * `keys.interrupt` names a key, and the profile is not revoked at the binary's version. The phone
    * draws its Stop button from this and from nothing else, so no harness name lives in the web app.
@@ -240,6 +272,17 @@ export class SurfaceShadow {
     if (state === undefined || state.read === null || state.status === "revoked" || state.rangeRevoked) return false;
     const profile = loadProfiles().get(state.profileId);
     return profile !== undefined && profile.keys.interrupt.length > 0;
+  }
+
+  /**
+   * How the pane's harness reads a file reference (ADR 0203): the matched profile's `mention` block, for a
+   * pane read under that profile and not revoked at the binary's version, as {@link canStopOf} asks. Null
+   * otherwise. The pane row carries the form (bridge/mention.ts); a client offers files only with it.
+   */
+  mentionOf(paneId: string): MentionProfile | null {
+    const state = this.panes.get(paneId);
+    if (state === undefined || state.read === null || state.status === "revoked" || state.rangeRevoked) return null;
+    return loadProfiles().get(state.profileId)?.mention ?? null;
   }
 
   /** Every pane's Surface and every counter, for the debug route. */
@@ -433,17 +476,50 @@ export class SurfaceShadow {
     } else {
       readKey = `${String(grid.value.revision)}:${shortHash(grid.value.text)}`;
       state.lastRevision = grid.value.revision;
-      const rows = splitLines(parseAnsi(grid.value.text));
+      const rows = readRows(grid.value.text);
       const blocks = readerBlocks(rows, harness);
       this.push(state, { seq: ++state.seq, source: "screen", at, revision: grid.value.revision, rows, ask: this.askOf(agent.paneId, blocks, grid.value.revision, profile) });
       state.lastLegacy = this.options.compare === false ? false : legacyFree(rows, blocks, harness);
     }
 
+    const askBefore = askIdOf(state.read);
     const read = this.folded(state);
     state.read = read;
+    if (askIdOf(read) !== askBefore) this.askChanged(agent.paneId);
+    // A screen that moved since the last read while the turn reads idle: something draws there that no
+    // status reports (a subagent's elapsed time, a background task), and it can put a dialog over the
+    // box with no event at all. Read it again after one fast poll interval, so the dialog is seen on
+    // that read and not at the next idle poll. A still screen takes no extra read.
+    if (grid.ok && state.countedRead !== null && state.countedRead !== readKey && read.surface.turn === "idle") this.readAgainSoon(state);
     if (state.countedRead === readKey) return;
     state.countedRead = readKey;
     this.count(agent.paneId, state, read);
+  }
+
+  /** Tell the bridge a pane's ask changed ({@link ShadowOptions.onAskChange}). A failure is a warning. */
+  private askChanged(paneId: string): void {
+    try {
+      this.options.onAskChange?.(paneId);
+    } catch (err) {
+      console.warn(`[surface] ask change on ${paneId} failed: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
+  /**
+   * One fresh read of a pane after the fast poll interval, unless one is already waiting (an edge's, or
+   * the last moving read's). It skips a pane whose read is in flight, as a poll does: that read is at
+   * least as fresh, and asks again itself if the screen still moves.
+   */
+  private readAgainSoon(state: PaneState): void {
+    if (state.reread !== null) return;
+    const paneId = state.agent.paneId;
+    state.reread = (this.options.schedule ?? timerSchedule)(() => {
+      state.reread = null;
+      if (this.panes.get(paneId) !== state) return;
+      this.readPane(state.agent, "poll").catch((err) => {
+        console.warn(`[surface] fresh read of ${paneId} failed: ${String(err)}`);
+      });
+    }, this.options.pollMs);
   }
 
   /**

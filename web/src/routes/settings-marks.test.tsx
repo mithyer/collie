@@ -30,7 +30,7 @@ import { UpdatesRoute } from "./updates";
 
 // EVERY SETTINGS ROW HAS A MARKED PLACE ON A PAGE, AND EVERY CONTROL SITS IN ONE (ADR 0170). Each page wraps the
 // control that draws a row in a `SettingSlot` naming its registry ids. This renders every Settings page, the Profiles
-// pages and a trick's details page, and reads them twice:
+// pages, a trick's details page and the Hill's, and reads them twice:
 //
 //   - the marks: an id no row has fails, and a row of a Settings page that no page marks fails;
 //   - the controls: a button, switch, field or link of a page that sits in no slot fails. That is the control of a row
@@ -83,6 +83,7 @@ const CONDITIONS = {
   "math-ready": "slot drawn while off: look.math wraps MathControl, which draws Remove once the engine is in",
   "hands-free-offered": "slot drawn while off: voice.handsFree wraps SpeechControl's hands-free part (speech-control.test.tsx)",
   "official-newer": "slot drawn while off: tricks.official wraps the official list (tricks-settings-official.test.tsx)",
+  "pane-notify": "slot drawn while off: notifications.program wraps NotifyPrefsControl, which draws the row once a session declares notification (notify-prefs-control.test.tsx)",
 } satisfies Record<Condition, string>;
 
 /**
@@ -141,6 +142,16 @@ async function readTrickPage(): Promise<Read> {
   return read;
 }
 
+/** The Hill's details page: its head switch and its docs link, each in a slot. It needs no tricks reply. */
+async function readHillPage(): Promise<Read> {
+  const store = createTricksStore({ fetchTricks: async () => ({ rev: 1, tricks: [], parts: [], present: [] }), tapTrick: async () => Promise.reject(new Error("no tap")), mintRequestId: () => "r" });
+  renderTricksPages({ store, entries: ["/settings/tricks/asks"] });
+  await screen.findByRole("heading", { name: "Asks" });
+  const read = readPage(document.body, "/settings/tricks/asks");
+  cleanup();
+  return read;
+}
+
 async function readAll(): Promise<Read> {
   const all: Read = { marks: [], loose: [] };
   const add = (read: Read) => {
@@ -151,6 +162,7 @@ async function readAll(): Promise<Read> {
   serveAccounts(body({ accounts: [defaultRow(), workRow()], found: [FOUND_ALT] }));
   for (const each of ACCOUNT_PAGES) add(await readRoute(each.route, each.entry, each.page));
   add(await readTrickPage());
+  add(await readHillPage());
   return all;
 }
 
@@ -172,6 +184,6 @@ describe("the marks on the Settings pages", () => {
     const drawnTrue = new Set<Condition>(["accounts-offered", "has-profile"]);
     const hidden = SETTINGS.filter((s) => s.when !== undefined && isPageId(s.page) && !drawnTrue.has(s.when) && !marked.has(s.id)).map((s) => `${s.id} (${String(s.when)})`);
     expect(hidden.filter((line) => !/^tricks\.(list|addRepo|official\.)/.test(line))).toEqual([]);
-    expect(Object.keys(CONDITIONS).length).toBe(14);
+    expect(Object.keys(CONDITIONS).length).toBe(15);
   });
 });

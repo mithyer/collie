@@ -5,7 +5,7 @@ import { isAbsolute, join, posix } from "node:path";
 
 import { BEACON_DIR_MODE, beaconFileName, beaconKey, beaconsDir, EDGE_FILE, EDGE_MAX_AGE_MS, EDGE_SPOOL_MAX, edgesDir } from "../bridge/beacon/paths.ts";
 import { HOOK_TARGET_FILE, HOOK_TARGETS_MAX, hookTargetsDir, parseHookTarget, type HookTargetRecord } from "../bridge/beacon/hook-targets.ts";
-import { edgeModelOf } from "../bridge/beacon/parse.ts";
+import { AGENT_SESSION_ID, edgeModelOf, edgeSourceOf } from "../bridge/beacon/parse.ts";
 import { procStatPath, readStartTimeWith, startTimeProbe, type StartTimeCommand } from "../bridge/beacon/liveness.ts";
 import { HOST } from "../bridge/host.ts";
 import { win32ProcessInfo, win32StartTime } from "../bridge/win32-process.ts";
@@ -181,7 +181,15 @@ export const BEACON_HARNESS = "claude";
  * Collie configured (.adr/0024's argument for carrying an id rather than the payload's
  * `transcript_path`). A value that never leaves this shape can never leave that root either.
  */
-const SESSION_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u;
+const SESSION_ID = AGENT_SESSION_ID;
+
+/**
+ * The payload's `session_id`, pattern-checked as {@link SESSION_ID} says, or null. The one reader of a
+ * hook payload's session: the context reading, the edge, the beacon and `beacon codex-hook` all ask it.
+ */
+export function sessionIdOf(payload: JsonObject): string | null {
+  return readField(payload, "session_id", SESSION_ID);
+}
 
 /** The parsed payload as an object, or null. A payload that is not an object tells us nothing. */
 function asObject(value: JsonValue): JsonObject | null {
@@ -331,6 +339,47 @@ export function readProcessInfo(pid: number, platform: NodeJS.Platform = HOST.pl
   }
 }
 
+/** Linux's per-process argument list: every argument, each ended by a NUL. */
+export const procCmdlinePath = (pid: number): string => `/proc/${pid}/cmdline`;
+
+/** `/proc/<pid>/cmdline` as the argument list, or null when it holds none (a kernel thread, a zombie). */
+export function parseProcCmdline(text: string): string[] | null {
+  const args = text.split("\u0000").filter((arg) => arg !== "");
+  return args.length === 0 ? null : args;
+}
+
+/**
+ * One `ps -o args=` line as the argument list, or null when it is empty. `ps` joins the arguments
+ * with spaces, so they are split on white space: a program path with a space in it comes back in two
+ * parts and then names no program, which every caller reads as "not the process I look for".
+ */
+export function parsePsArgs(text: string): string[] | null {
+  const args = text.trim().split(/\s+/u).filter((arg) => arg !== "");
+  return args.length === 0 ? null : args;
+}
+
+/**
+ * The arguments a process runs with: `/proc/<pid>/cmdline` on Linux, one `ps -ww -o args=` run on
+ * macOS (about 20 ms, the same bound as the start-time probe). Any other platform, and any failure, is
+ * null. Read by `collie beacon codex-hook` (cli/codex-hook.ts), which must tell a Codex window from
+ * Codex's shared app-server before it names a pane's session.
+ */
+export function readProcessArgs(pid: number): string[] | null {
+  try {
+    if (HOST.platform === "linux") return parseProcCmdline(readFileSync(procCmdlinePath(pid), "utf8"));
+    if (HOST.platform !== "darwin") return null;
+    const text = execFileSync("/bin/ps", ["-ww", "-o", "args=", "-p", String(pid)], {
+      encoding: "utf8",
+      env: { LC_ALL: "C" },
+      timeout: 1000,
+      stdio: ["ignore", "pipe", "ignore"],
+    });
+    return parsePsArgs(text);
+  } catch {
+    return null;
+  }
+}
+
 /**
  * The pid's start time, from the platform's probe (`bridge/beacon/liveness.ts`): the stat file on
  * Linux, one `ps -o lstart=` run on macOS (`darwin`), where there is no stat file (M80 spec 11,
@@ -357,7 +406,7 @@ export function readPidStartTime(deps: Pick<BeaconEmitDeps, "files" | "pidProbe"
  * this one, never half of either. The temp name carries the pid so two hooks firing at once in two
  * panes cannot collide on it.
  */
-function writeBeacon(deps: BeaconEmitDeps, stateDir: string, record: BeaconRecord): void {
+export function writeBeacon(deps: Pick<BeaconEmitDeps, "files">, stateDir: string, record: BeaconRecord): void {
   const dir = beaconsDir(stateDir);
   const key = beaconKey(record.markers);
   const temp = join(dir, `.${key}.${record.pid}.tmp`);
@@ -456,7 +505,7 @@ export function unwrapPrompt(prompt: string): string {
  * worth nothing to a reader without it. No salt (the Send Protocol never ran) means no hash. The
  * prompt text itself is never written anywhere.
  */
-export function promptHashOf(deps: BeaconEmitDeps, stateDir: string, payload: JsonObject): string | null {
+export function promptHashOf(deps: Pick<BeaconEmitDeps, "files">, stateDir: string, payload: JsonObject): string | null {
   const prompt = asJsonString(payload.prompt);
   if (prompt === undefined || prompt.length === 0) return null;
   const salt = deps.files.read(join(stateDir, "sends", ".salt"))?.trim();
@@ -500,20 +549,20 @@ export function liveHookTargets(deps: HookTargetsDeps): HookTargetRecord[] {
 }
 
 /** True when every marker is a Herdr one: Herdr names its agents itself, so no beacon is written. */
-function herdrOnly(markers: readonly BeaconMarker[]): boolean {
+export function herdrOnly(markers: readonly BeaconMarker[]): boolean {
   return markers.every((marker) => marker.namespace === HERDR_NAMESPACE);
 }
 
 /** The session's context use from its transcript, if the payload names a session and a transcript. Never throws. */
 function takeReading(deps: BeaconEmitDeps, payload: JsonObject, stateDirs: () => string[]): void {
-  const session = readField(payload, "session_id", SESSION_ID);
+  const session = sessionIdOf(payload);
   if (session === null) return;
   takeContextReading(deps, { session, transcriptPath: asJsonString(payload.transcript_path), harness: BEACON_HARNESS }, stateDirs, (deps.now ?? Date.now)());
 }
 
 /** What a `SessionStart` says about the context. Never throws. */
 function takeStart(deps: BeaconEmitDeps, payload: JsonObject, stateDirs: () => string[]): void {
-  const session = readField(payload, "session_id", SESSION_ID);
+  const session = sessionIdOf(payload);
   if (session === null) return;
   takeSessionStart(
     deps,
@@ -605,6 +654,12 @@ export async function cmdBeaconEmit(deps: BeaconEmitDeps): Promise<number> {
     // turn: Claude Code writes no transcript until the first message or local command (seen on
     // 2.1.310). Bounded and raw; a name that is not one adds no field and still writes the edge.
     const model = registration.event === "SessionStart" ? edgeModelOf(payload.model) : null;
+    // How the session began rides on the start edge too (`startup`, `resume`, `clear`, `compact`, `fork`), so
+    // the bridge can tell a new conversation from one with a past. A short word only; nothing else of the payload.
+    const source = registration.event === "SessionStart" ? edgeSourceOf(payload.source) : null;
+    // The agent session rides on every edge of the session's own, so the bridge knows which conversation the
+    // pane runs now (the reminder of open asks answers only it, .adr/0178). Pattern-checked; none, no field.
+    const agentSession = sessionIdOf(payload);
     for (const stateDir of stateDirs()) {
       try {
         const record: EdgeRecord = {
@@ -619,7 +674,9 @@ export async function cmdBeaconEmit(deps: BeaconEmitDeps): Promise<number> {
           promptHash: promptHashOf(deps, stateDir, payload),
           holds,
         };
-        writeEdge(deps, stateDir, model === null ? record : { ...record, model });
+        const withModel = model === null ? record : { ...record, model };
+        const withSource = source === null ? withModel : { ...withModel, source };
+        writeEdge(deps, stateDir, agentSession === null ? withSource : { ...withSource, session: agentSession });
       } catch {
         // No edge for this target. The screen still reads the pane on its own poll.
       }
@@ -627,7 +684,7 @@ export async function cmdBeaconEmit(deps: BeaconEmitDeps): Promise<number> {
 
     // A Herdr pane gets edges only: Herdr names the agent and its session on its own wire.
     if (status === null || herdrOnly(markers)) return EXIT.OK;
-    const session = readField(payload, "session_id", SESSION_ID);
+    const session = sessionIdOf(payload);
     if (session === null) return EXIT.OK;
 
     // The beacon follows the edge: one per bridge that took the edge, so a bridge of another

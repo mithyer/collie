@@ -8,6 +8,7 @@ import {
   maskSentAnswer,
 } from "../answer-mask.ts";
 import type { JsonObject, JsonValue } from "../json.ts";
+import { copyBody } from "../pane-clipboard.ts";
 import type { TranscriptEntry } from "../journal/types.ts";
 import type { ChatBody } from "../journal/live.ts";
 import type { ChangeDiff, FileReadAnswer, PaneReadResponse } from "../types.ts";
@@ -76,6 +77,16 @@ function maskBody(answer: TextAnswer, body: JsonObject, raw: string): string | n
       return isSentAnswer(body) ? JSON.stringify(maskSentAnswer(body)) : null;
     case "pins":
       return isPinsAnswer(body) ? JSON.stringify(maskPinsAnswer(body)) : null;
+    case "clipboard": {
+      // A copy's text (ADR 0206): the lead's own pipeline again, escapes and control bytes out and the mask on, and
+      // the same `{ text, lines, masked? }` the lead's own route answers. `lines` is counted again over the text the
+      // lead sends; `masked` stays when the member masked. An older member's `{ text }` alone reads the same way.
+      const { text, lines, masked, ...rest } = body;
+      const readable = typeof text === "string" && Object.keys(rest).length === 0 && (lines === undefined || typeof lines === "number") && (masked === undefined || masked === true);
+      if (!readable) return null;
+      const again = copyBody(text, true);
+      return JSON.stringify(masked === true && again.masked === undefined ? { ...again, masked: true } : again);
+    }
   }
 }
 

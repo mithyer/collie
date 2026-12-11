@@ -32,7 +32,9 @@
 //
 // One foreground read per send at most: {@link sharedForegroundRead} shares the read in flight and
 // keeps its answer for {@link FOREGROUND_REUSE_MS}, so the launch window's read and the profile's read
-// of one send are one call. No harness is named here: the binaries come from the profiles.
+// of one send are one call. A read that asks to be `fresh` skips the kept answer and the read in flight:
+// the blind road's second read, right before Enter, must see the pane as it stands then (2026-12-04
+// review). No harness is named here: the binaries come from the profiles.
 
 import { readFileSync, readlinkSync, realpathSync } from "node:fs";
 
@@ -52,8 +54,13 @@ const SHARED_MAX = 256;
 /** What the multiplexer's foreground read answers, as `MuxAdapter.foregroundProcesses` does. */
 export type ForegroundOutcome = { readonly ok: true; readonly value: readonly ForegroundProcess[] } | { readonly ok: false };
 
+/** How one foreground read is asked: `fresh` reads the pane now, never from a kept or shared answer. */
+export interface ForegroundAsk {
+  readonly fresh?: boolean;
+}
+
 /** A pane's foreground read. */
-export type ForegroundRead = (paneId: string) => Promise<ForegroundOutcome>;
+export type ForegroundRead = (paneId: string, ask?: ForegroundAsk) => Promise<ForegroundOutcome>;
 
 /**
  * A multiplexer's foreground read, bounded by `bound` and shared per pane: a read in flight answers every
@@ -69,9 +76,9 @@ export function sharedForegroundRead(
   const reuseMs = options.reuseMs ?? FOREGROUND_REUSE_MS;
   const now = options.now ?? (() => Date.now());
   const kept = new Map<string, SharedRead>();
-  return (paneId) => {
+  return (paneId, ask) => {
     const hit = kept.get(paneId);
-    if (hit !== undefined && (hit.at === null || now() - hit.at <= reuseMs)) return hit.answer;
+    if (ask?.fresh !== true && hit !== undefined && (hit.at === null || now() - hit.at <= reuseMs)) return hit.answer;
     const answer: Promise<ForegroundOutcome> = bounded(read, paneId, bound).then((outcome) => {
       const mine = kept.get(paneId);
       if (mine?.answer === answer) mine.at = now();
@@ -265,8 +272,12 @@ export function createPaneHarness(deps: { readonly read: ForegroundRead; readonl
 
 /**
  * WHAT STANDS IN A PANE'S FOREGROUND, for the blind road (M102 spec 12): a pane no profile reads.
- *  • `shell`: every foreground process is an interactive shell of {@link SHELL_NAMES}, with no script
- *    or command argument (flags only, a login shell's `-bash` included). The pane waits at a prompt.
+ *  • `shell`: every foreground process is an interactive shell of {@link SHELL_NAMES} by its first word,
+ *    with no script or command argument (flags only, a login shell's `-bash` included). The pane waits
+ *    at a prompt. An interpreter running a script is a program, whatever the script is named (so a shell
+ *    written as a script, xonsh under python3, reads as a program). A known limit: a program that sets
+ *    its own argv to a shell's name (`exec -a -bash prog`) reads as that shell, since argv is all the
+ *    multiplexer reports.
  *  • `program`: any other foreground process (a shell running a child shows the child; `bash x.sh`
  *    and `bash -c …` run a script). It may be asking something.
  *  • `unknown`: no read (tmux, zellij, tuios and tern have none here; a read that fails or is slow), an
@@ -275,7 +286,10 @@ export function createPaneHarness(deps: { readonly read: ForegroundRead; readonl
 export type PaneForeground = "shell" | "program" | "unknown";
 
 /** The interactive shells, by program name (lower case, no `.exe`). Data, not a branch per shell. */
-export const SHELL_NAMES: ReadonlySet<string> = new Set(["sh", "bash", "zsh", "fish", "dash", "ksh", "tcsh", "nu", "xonsh", "elvish", "pwsh"]);
+// Windows 11 with Herdr is a supported host: its shells are `powershell`, `pwsh` and `cmd` (a `cmd /c …`
+// or `pwsh -c …` runs a command and reads as a program by the rule below). No interpreter that runs
+// scripts (python, node) is a shell here.
+export const SHELL_NAMES: ReadonlySet<string> = new Set(["sh", "ash", "bash", "zsh", "fish", "dash", "ksh", "csh", "tcsh", "nu", "xonsh", "elvish", "pwsh", "powershell", "cmd"]);
 
 /** The pane's {@link PaneForeground} from its foreground processes. */
 export function paneForegroundOf(processes: readonly ForegroundProcess[]): PaneForeground {
@@ -288,9 +302,9 @@ export function paneForegroundOf(processes: readonly ForegroundProcess[]): PaneF
 function foregroundOfOne(process: ForegroundProcess): PaneForeground {
   const [first, ...rest] = process.argv;
   if (first === undefined || first.length === 0) return "unknown";
-  // An interpreter that runs a shell's script (`python3 /usr/bin/xonsh`) is that shell.
-  const [program, args] = isInterpreter(first) && rest[0] !== undefined ? [rest[0], rest.slice(1)] : [first, rest];
-  return SHELL_NAMES.has(programName(program)) && args.every((arg) => arg.startsWith("-")) ? "shell" : "program";
+  // The process's first word decides. An interpreter that runs a script is a program, also when the
+  // script is named like a shell (`node ./bash`, 2026-12-04 review): a file's name is anyone's to pick.
+  return SHELL_NAMES.has(programName(first)) && rest.every((arg) => arg.startsWith("-")) ? "shell" : "program";
 }
 
 /** A program's name: the last path part, a login shell's leading `-` and a `.exe` cut, lower case. */
@@ -300,9 +314,9 @@ function programName(word: string): string {
 }
 
 /** The send path's {@link paneForegroundOf} over the pane's shared foreground read (`SendDeps.paneForeground`). */
-export function createPaneForeground(read: ForegroundRead): (paneId: string) => Promise<PaneForeground> {
-  return async (paneId) => {
-    const outcome = await read(paneId);
+export function createPaneForeground(read: ForegroundRead): (paneId: string, ask?: ForegroundAsk) => Promise<PaneForeground> {
+  return async (paneId, ask) => {
+    const outcome = await read(paneId, ask);
     return outcome.ok ? paneForegroundOf(outcome.value) : "unknown";
   };
 }

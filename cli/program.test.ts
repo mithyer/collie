@@ -6,7 +6,7 @@ import { DEVICES_SUBCOMMANDS } from "./pairing.ts";
 import { PUSH_SUBCOMMANDS } from "./push.ts";
 import { STT_SUBCOMMANDS } from "./stt.ts";
 import { CONFIG_SUBCOMMANDS } from "./config.ts";
-import { HILL_SUBCOMMANDS } from "./hill.ts";
+import { ASKS_SUBCOMMANDS } from "./hill.ts";
 import { VIEW_SUBCOMMANDS, viewTopLines } from "./trick-view.ts";
 import { WALKY_SUBCOMMANDS } from "./walky.ts";
 import { DURABLE_SUBCOMMANDS } from "./durable-attach.ts";
@@ -25,6 +25,10 @@ import {
   run,
   usageLine,
 } from "./program.ts";
+import { isolateTestProcess } from "./test-isolation.ts";
+
+// A scratch HOME and no Herdr for every test here (round 9 point 2, cli/test-isolation.ts).
+isolateTestProcess();
 
 // The dispatch surface is a contract with the plugin manifest and with anyone's muscle memory from
 // `collie-ctl.sh`, so the verb table and the 0/1/2 exit codes are pinned here rather than left to
@@ -74,7 +78,9 @@ const CREW_VERBS = ["join", "leave", "crew", "pack", "promote", "reconnect"];
 
 // The diagnostic verbs (M7/02). No shell ancestor either, and they sit between the two groups above
 // because that is where they are declared — the usage line's order is the table's order.
-const DIAGNOSTIC_VERBS = ["doctor"];
+// `console` (M116 spec 03) sits right after `doctor`: a screen over the same reads, and world-touching
+// here for the same reason (a real context, the pane socket). cli/console.test.ts drives it against fakes.
+const DIAGNOSTIC_VERBS = ["doctor", "console"];
 
 // The PATH-name verbs (ADR 0021). No shell ancestor either, and declared right after the
 // diagnostics — they answer "where does the binary live", not "is the service healthy".
@@ -85,9 +91,11 @@ const LINK_VERBS = ["link", "unlink"];
 // internal emitter the entry it writes calls.
 const BEACON_VERBS = ["hooks", "beacon"];
 
-// The device-pairing verbs. Declared between the diagnostics and the crew, because that is where
-// they sit in the table, and grouped separately for the same reason as the two above.
-const PAIRING_VERBS = ["pair", "devices"];
+// The device-pairing verbs, and the named client tokens beside them (M109 spec 01). Declared between the
+// diagnostics and the crew, because that is where they sit in the table, and grouped separately for the
+// same reason as the two above. `token` writes the client token file of this host's real state dir;
+// cli/token.test.ts drives every sub-verb against a scratch folder.
+const PAIRING_VERBS = ["pair", "devices", "token"];
 
 // The push-subscription verb (#104). `push-test` sits in SHELL_VERBS above — it is the shell's, and
 // keeps its spelling — while `push` is the tree that grew around it, declared next to `devices`
@@ -114,9 +122,11 @@ const SESSIONS_VERBS = [SESSIONS_VERB];
 // release, because Windows Terminal's binary is `wt.exe`.
 const WALKY_VERBS = ["walky"];
 // The hill (M96), declared right after `walky`: an agent posts a decision over the same socket.
-const HILL_VERBS = ["hill"];
+const HILL_VERBS = ["asks", "hill"];
+/** The local door's switch, and its self-check child (ADR 0181). */
+const DOOR_VERBS = ["door", "_door-probe"];
 // The local API's command face (M105), declared right after `hill`.
-const API_VERBS = ["api"];
+const API_VERBS = ["api", "mcp"];
 // `theme check` (M59 spec 05), declared after `walky`. It reads files and touches no state.
 const THEME_VERBS = ["theme"];
 // The manual, printed out of the binary: `collie skill` for an AI agent, `collie docs` for the
@@ -147,6 +157,8 @@ describe("the verb table", () => {
       ...SESSIONS_VERBS,
       ...WALKY_VERBS,
       ...HILL_VERBS,
+      ...DOOR_VERBS,
+      "_install-lock",
       ...API_VERBS,
       ...THEME_VERBS,
       ...CREW_VERBS,
@@ -164,6 +176,12 @@ describe("the verb table", () => {
       "_supervise",
       // The emitter is spelled by a hook, never typed — see cli/beacon.ts.
       "beacon",
+      // `collie hill` is gone (ADR 0179): it only names the new verb of each old one.
+      "hill",
+      // The local door's self-check child: the bridge spawns it against its own socket (bridge/door/probe.ts).
+      "_door-probe",
+      // A crew push's take and release of the member's install lock (cli/install-lock.ts).
+      "_install-lock",
       // The `crew` alias. Dispatchable, but never named in the usage line (ADR 0038).
       "pack",
     ]);
@@ -215,9 +233,11 @@ describe("dispatch", () => {
     const command: Command = {
       name,
       summary: `spy on ${name}`,
+      instanceFlag: "lane",
       subcommands: sub?.map((s) => ({
         name: s,
         summary: `spy on ${name} ${s}`,
+        instanceFlag: "lane" as const,
         run: (args) => {
           seen.push([s, ...args]);
           return EXIT.OK;
@@ -436,9 +456,22 @@ describe("dispatch", () => {
     ]);
   });
 
+  test("--plain among the words of a message reaches the verb as a word (M116 spec 02)", async () => {
+    const { command, seen } = spy("walky", ["send"]);
+    expect(await go(["walky", "send", "a/1", "tell", "him", "to", "pass", "--plain"], [command])).toBe(EXIT.OK);
+    expect(await go(["--plain", "walky", "send", "a/1", "hi"], [command])).toBe(EXIT.OK);
+    expect(await go(["walky", "send", "a/1", "hi", "--", "--plain"], [command])).toBe(EXIT.OK);
+    expect(seen).toEqual([
+      ["send", "a/1", "tell", "him", "to", "pass", "--plain"],
+      ["send", "a/1", "hi"],
+      // Commander drops the `--` before the verb sees its words; the word after it stays.
+      ["send", "a/1", "hi", "--plain"],
+    ]);
+  });
+
   test("a verb's exit code is the run's exit code — every family, unaltered", async () => {
     for (const code of [EXIT.OK, EXIT.FAIL, EXIT.USAGE, EXIT.STATE, EXIT.REFUSED, EXIT.UNREACHABLE]) {
-      const command: Command = { name: "x", summary: "returns a code", run: () => code };
+      const command: Command = { name: "x", summary: "returns a code", instanceFlag: "lane", run: () => code };
       expect(await go(["x"], [command])).toBe(code);
     }
   });
@@ -472,8 +505,9 @@ describe("the subcommand trees", () => {
     expect(findCommand("wt")).toBeUndefined();
   });
 
-  test("`hill` declares exactly `cli/hill.ts`'s sub-verbs, in its order", () => {
-    expect(findCommand("hill")?.subcommands?.map((s) => s.name)).toEqual([...HILL_SUBCOMMANDS]);
+  test("`asks` declares exactly `cli/hill.ts`'s sub-verbs, in its order; `hill` is gone, with no children", () => {
+    expect(findCommand("asks")?.subcommands?.map((s) => s.name)).toEqual([...ASKS_SUBCOMMANDS]);
+    expect(findCommand("hill")?.subcommands).toEqual([]);
   });
 
   test("there is no `morph` verb any more: an agent view is `trick view <trick> <verb>`", () => {
@@ -509,6 +543,7 @@ describe("the subcommand trees", () => {
       "hooks",
       "beacon",
       "devices",
+      "token",
       "push",
       "stt",
       "config",
@@ -519,6 +554,7 @@ describe("the subcommand trees", () => {
       "mux",
       "harness",
       "walky",
+      "asks",
       "hill",
       "theme",
       "crew",
@@ -670,8 +706,13 @@ describe("exit codes", () => {
       // `api` dials the local API socket of this host's own running bridge, when a trick is on there.
       // cli/api.test.ts drives it against a scratch socket.
       ...API_VERBS,
+      // `door` writes the switch in this host's real state dir and waits for its running bridge; `_door-probe`
+      // dials a socket. cli/door.test.ts and bridge/door/ drive both against scratch folders.
+      ...DOOR_VERBS,
       // `sessions` dials this host's own running bridge for its snapshot. cli/sessions.test.ts drives it against a fake fetch.
       ...SESSIONS_VERBS,
+      // `_install-lock` writes this host's real install lock. cli/update-round6.test.ts drives it against fakes and a scratch HOME.
+      "_install-lock",
     ];
     // `skill` and `docs` print text compiled into this binary. They read nothing, resolve no state
     // dir and touch no machine, so the suite may run them for real. `theme` reads only the files it
@@ -691,6 +732,7 @@ describe("exit codes", () => {
     const boom: Command = {
       name: "boom",
       summary: "explodes",
+      instanceFlag: "lane",
       run() {
         throw new Error("kaboom");
       },

@@ -32,14 +32,26 @@ import {
   HILL_GROUP_PARTS,
   type HillGroupAnswer,
   cardName,
+  HILL_ANSWERS_MAX,
+  HILL_ASK_FILE_PATH_MAX,
+  HILL_ASK_FILES_MAX,
+  HILL_ASK_HEADING_MAX,
+  HILL_ASK_MARKS,
+  askMarkOrDefault,
+  type HillAnswersEntry,
+  type HillAnswersRequest,
+  type HillAsk,
+  type HillAskFile,
+  type HillAskFileInput,
+  type HillAskInput,
 } from "../../web/src/lib/hill/wire.ts";
+import { parseRelPath } from "../files-view.ts";
 import { isRequestId } from "../worktree-receipts.ts";
-import { isHillPushTag } from "./push.ts";
 import { readGroup } from "./group.ts";
 import { parseDecisionView, type View } from "../../web/src/lib/tricks/schema.ts";
 
 /** What the socket answers a status or withdraw whose id is not a decision id. */
-export const HILL_BAD_ID = "bad request: a decision id is dc_ and 12 characters";
+export const HILL_BAD_ID = "bad request: an ask id is ak_ and 12 characters";
 
 /** The longest raw string a post or an answer may carry before cleaning. Longer is refused, not cut. */
 export const HILL_RAW_MAX = 32 * 1024;
@@ -81,18 +93,20 @@ function isState(value: string | undefined): value is HillState {
   return HILL_STATES.some((state) => state === value);
 }
 
-/** One option as posted: `{ intent, label, detail?, confirm? }`, every part a string. */
+/** One option as posted: `{ intent, label, detail?, cost?, confirm? }`, every part a string. */
 function readOption(value: JsonValue | undefined): HillOption | null {
   const row = asJsonObject(value);
   if (row === undefined) return null;
   const intent = asJsonString(row.intent);
   const label = asJsonString(row.label);
   const detail = optionalText(row, "detail");
+  const cost = optionalText(row, "cost");
   const confirm = optionalText(row, "confirm");
-  if (intent === undefined || label === undefined || label.length > HILL_RAW_MAX || detail === undefined || confirm === undefined) return null;
+  if (intent === undefined || label === undefined || label.length > HILL_RAW_MAX || detail === undefined || cost === undefined || confirm === undefined) return null;
   const base: HillOption = { intent, label };
   const withDetail = detail === null ? base : { ...base, detail };
-  return confirm === null ? withDetail : { ...withDetail, confirm };
+  const withCost = cost === null ? withDetail : { ...withDetail, cost };
+  return confirm === null ? withCost : { ...withCost, confirm };
 }
 
 /** One image as posted: `{ path, caption? }`. What the path names is the service's to check. */
@@ -123,11 +137,11 @@ export function readPostFields(row: JsonObject): HillPostRead {
   // A group of cards is Collie's own (crew slice 8): no post from a session, a crew member or a trick carries one.
   if (row.group !== undefined || row.parts !== undefined) return refused("bad_body", HILL_GROUP_NOT_YOURS);
   const requestId = asJsonString(row.requestId);
-  if (!isRequestId(requestId)) return refused(null, "bad request: a decision's request id is a UUID");
+  if (!isRequestId(requestId)) return refused(null, "bad request: an ask's request id is a UUID");
   const title = asJsonString(row.title);
-  if (title === undefined || title.length > HILL_RAW_MAX) return refused("bad_title", "a decision needs a title");
+  if (title === undefined || title.length > HILL_RAW_MAX) return refused("bad_title", "an ask needs a title");
   const summary = asJsonString(row.summary);
-  if (summary === undefined || summary.length > HILL_RAW_MAX) return refused("bad_summary", "a decision needs a summary");
+  if (summary === undefined || summary.length > HILL_RAW_MAX) return refused("bad_summary", "an ask needs a summary");
   const body = optionalText(row, "body");
   if (body === undefined) return refused("bad_body", "the body is text");
   const rawOptions = row.options ?? [];
@@ -157,6 +171,8 @@ export function readPostFields(row: JsonObject): HillPostRead {
     if (link === null) return refused("bad_link", "a link is a label and an address");
     links.push(link);
   }
+  // Taken and ignored: a forwarded post of an older member may carry any of the three, and the decision stores the one constant
+  // (service.ts, wire.ts ASK_PRIORITY_FIXED). A value outside the three is still a post of the wrong shape.
   const priorityRaw = row.priority ?? "today";
   const priority = asJsonString(priorityRaw);
   if (!isPriority(priority)) return refused(null, "bad request: a priority is now, today or later");
@@ -164,7 +180,7 @@ export function readPostFields(row: JsonObject): HillPostRead {
   const replyTo = optionalText(row, "replyTo");
   if (about === undefined || replyTo === undefined) return refused("bad_target", "an address is text");
   const supersedes = optionalText(row, "supersedes");
-  if (supersedes === undefined || (supersedes !== null && !HILL_ID_RE.test(supersedes))) return refused("bad_supersedes", "supersedes names a decision id, dc_ and 12 characters");
+  if (supersedes === undefined || (supersedes !== null && !HILL_ID_RE.test(supersedes))) return refused("bad_supersedes", "supersedes names an ask id, ak_ and 12 characters");
   let expiresAt: number | null = null;
   if (row.expiresAt !== undefined && row.expiresAt !== null) {
     const at = asJsonNumber(row.expiresAt);
@@ -173,7 +189,7 @@ export function readPostFields(row: JsonObject): HillPostRead {
   }
   const rawImages = row.images ?? [];
   if (!Array.isArray(rawImages)) return refused("bad_image", "images are a list");
-  if (rawImages.length > HILL_MEDIA_MAX) return refused("too_many_images", `a decision has at most ${String(HILL_MEDIA_MAX)} images`);
+  if (rawImages.length > HILL_MEDIA_MAX) return refused("too_many_images", `an ask has at most ${String(HILL_MEDIA_MAX)} images`);
   const images: HillImageInput[] = [];
   for (const entry of rawImages) {
     const image = readImage(entry);
@@ -181,6 +197,12 @@ export function readPostFields(row: JsonObject): HillPostRead {
     images.push(image);
   }
   const input: HillPostInput = { requestId, title, summary, body: body ?? "", options, text, recommends, links, priority, about, replyTo, supersedes, expiresAt, images };
+  // An ask (`collie walky ask`): a post from a bridge before asks never carries the field.
+  if (row.ask !== undefined && row.ask !== null) {
+    const ask = readAskInput(row.ask);
+    if ("error" in ask) return refused(ask.code, ask.error);
+    input.ask = ask;
+  }
   // The view is the one field read with the schema's own view parser: its refusal names the node.
   if (row.view !== undefined && row.view !== null) {
     // An image node's `ref` names one of this post's images, so the count goes with the view.
@@ -190,6 +212,116 @@ export function readPostFields(row: JsonObject): HillPostRead {
     input.view = read.view;
   }
   return { ok: true, input };
+}
+
+/** UTF-8 bytes of a string. */
+function utf8Bytes(text: string): number {
+  return new TextEncoder().encode(text).byteLength;
+}
+
+/** A positive whole line number, or undefined when the value is none of that. */
+function lineOf(value: JsonValue | undefined): number | undefined {
+  const n = asJsonNumber(value);
+  return n !== undefined && Number.isSafeInteger(n) && n > 0 ? n : undefined;
+}
+
+/**
+ * The `ask` of a post (`collie walky ask`): `{ words, files: [{ path, heading?, line? }] }`. Each path is
+ * the absolute real path the CLI resolved; what it names is the service's to check, under the Files rules.
+ */
+function readAskInput(value: JsonValue): HillAskInput | { readonly code: HillRefusalCode; readonly error: string } {
+  const row = asJsonObject(value);
+  const words = asJsonBoolean(row?.words);
+  if (row === undefined || words === undefined) return { code: "bad_body", error: "bad request: an ask is { words, files }" };
+  const raw = row.files ?? [];
+  if (!Array.isArray(raw)) return { code: "bad_file", error: "bad request: an ask's files are a list" };
+  if (raw.length > HILL_ASK_FILES_MAX) return { code: "bad_file", error: `--file may be given at most ${String(HILL_ASK_FILES_MAX)} times. You gave ${String(raw.length)}.` };
+  const files: HillAskFileInput[] = [];
+  for (const entry of raw) {
+    const file = asJsonObject(entry);
+    const path = asJsonString(file?.path);
+    if (file === undefined || path === undefined || path === "") return { code: "bad_file", error: "bad request: a linked file is { path, heading?, line? }" };
+    if (utf8Bytes(path) > HILL_ASK_FILE_PATH_MAX) return { code: "bad_file", error: `--file path has more than ${String(HILL_ASK_FILE_PATH_MAX)} bytes` };
+    const heading = file.heading === undefined || file.heading === null ? undefined : asJsonString(file.heading);
+    if (file.heading !== undefined && file.heading !== null && (heading === undefined || [...heading].length > HILL_ASK_HEADING_MAX)) return { code: "bad_file", error: `--file #heading is at most ${String(HILL_ASK_HEADING_MAX)} characters` };
+    const line = file.line === undefined || file.line === null ? undefined : lineOf(file.line);
+    if (file.line !== undefined && file.line !== null && line === undefined) return { code: "bad_file", error: "--file :line is a positive whole number" };
+    if (heading !== undefined && line !== undefined) return { code: "bad_file", error: "--file takes #heading or :line, not both" };
+    const base: HillAskFileInput = { path };
+    files.push(heading !== undefined ? { ...base, heading } : line !== undefined ? { ...base, line } : base);
+  }
+  return { words, files };
+}
+
+/** A stored linked file, or null: a path the Files routes take (relative, no `..`, no `.git`), and its place. */
+function readAskFile(value: JsonValue | undefined): HillAskFile | null {
+  const row = asJsonObject(value);
+  const path = asJsonString(row?.path);
+  if (row === undefined || path === undefined || path === "" || utf8Bytes(path) > HILL_ASK_FILE_PATH_MAX || parseRelPath(path) === null) return null;
+  const heading = row.heading === undefined ? undefined : asJsonString(row.heading);
+  if (row.heading !== undefined && (heading === undefined || [...heading].length > HILL_ASK_HEADING_MAX)) return null;
+  const line = row.line === undefined ? undefined : lineOf(row.line);
+  if (row.line !== undefined && line === undefined) return null;
+  const base: HillAskFile = { path };
+  if (heading !== undefined) return { ...base, heading };
+  return line === undefined ? base : { ...base, line };
+}
+
+/** A stored decision's `ask`, or null when any part fails (the decision then fails too). */
+function readStoredAsk(value: JsonValue | undefined): HillAsk | null {
+  const row = asJsonObject(value);
+  const words = asJsonBoolean(row?.words);
+  if (row === undefined || words === undefined || !Array.isArray(row.files) || row.files.length > HILL_ASK_FILES_MAX) return null;
+  const files: HillAskFile[] = [];
+  for (const entry of row.files) {
+    const file = readAskFile(entry);
+    if (file === null) return null;
+    files.push(file);
+  }
+  const root = row.root === null ? null : asJsonString(row.root);
+  if (root === undefined || (root !== null && (root === "" || root.length > 256))) return null;
+  const confirmedAt = row.confirmedAt === undefined ? undefined : asJsonNumber(row.confirmedAt);
+  if (row.confirmedAt !== undefined && (confirmedAt === undefined || !Number.isSafeInteger(confirmedAt) || confirmedAt <= 0)) return null;
+  // A record from before the mark reads by its confirmedAt; a mark word this bridge does not know reads as
+  // `unchecked`, never as a `carried` nobody set.
+  const known = HILL_ASK_MARKS.find((mark) => mark === row.mark);
+  const mark = row.mark === undefined ? askMarkOrDefault(undefined, confirmedAt) : (known ?? "unchecked");
+  const endedAt = row.endedAt === undefined ? undefined : asJsonNumber(row.endedAt);
+  if (row.endedAt !== undefined && (endedAt === undefined || !Number.isSafeInteger(endedAt) || endedAt <= 0)) return null;
+  const marked: HillAsk = { words, files, root, mark };
+  const ask = confirmedAt === undefined ? marked : { ...marked, confirmedAt };
+  return endedAt === undefined ? ask : { ...ask, endedAt };
+}
+
+/** What `readAnswersRequest` answers: the request, or the words of the 400. */
+export type HillAnswersRead = { readonly ok: true; readonly request: HillAnswersRequest } | { readonly ok: false; readonly error: string };
+
+/**
+ * A phone's `POST /api/hill/answers` body (one Send per session, Asks), or why it is not one: `rid` a
+ * canonical UUID, `answers` 1 to {@link HILL_ANSWERS_MAX} entries, each `{ id, intent, text? }` with a
+ * Decision id named once, an intent of at most 32 characters and a text that is a string or null. What the
+ * ids and intents mean is the service's to judge. Another shape is a 400 and writes no receipt.
+ */
+export function readAnswersRequest(value: JsonValue | undefined): HillAnswersRead {
+  const row = asJsonObject(value);
+  if (row === undefined) return { ok: false, error: "bad body" };
+  const rid = asJsonString(row.rid);
+  if (!isRequestId(rid)) return { ok: false, error: "bad rid" };
+  const raw = row.answers;
+  if (!Array.isArray(raw) || raw.length === 0 || raw.length > HILL_ANSWERS_MAX) return { ok: false, error: `bad answers: 1 to ${String(HILL_ANSWERS_MAX)}` };
+  const answers: HillAnswersEntry[] = [];
+  for (const entry of raw) {
+    const one = asJsonObject(entry);
+    const id = asJsonString(one?.id);
+    const intent = asJsonString(one?.intent);
+    if (one === undefined || id === undefined || !HILL_ID_RE.test(id)) return { ok: false, error: "bad id" };
+    if (answers.some((held) => held.id === id)) return { ok: false, error: "bad answers: an id is named twice" };
+    if (intent === undefined || intent === "" || intent.length > 32) return { ok: false, error: "bad intent" };
+    const text = one.text === null || one.text === undefined ? null : asJsonString(one.text);
+    if (text === undefined || (text !== null && text.length > HILL_RAW_MAX)) return { ok: false, error: "bad text" };
+    answers.push({ id, intent, text });
+  }
+  return { ok: true, request: { rid, answers } };
 }
 
 /** The refusal of a post that carries a group of cards: only Collie's own Decision has one. */
@@ -275,7 +407,16 @@ export interface ReadDecisionOptions {
    * for a proposal card is the proposing session as the lead placed it). Default: no.
    */
   readonly collie?: boolean;
+  /**
+   * Whether a program's ask (`from.kind` `client`, M109 spec 04) reads. Only this bridge's own store says
+   * yes (store.ts): a program's ask is posted here, by a token of this machine, and never arrives from a
+   * crew wire or a deputy's copy. Default: no.
+   */
+  readonly client?: boolean;
 }
+
+/** A client token's public id, as the token file names it (bridge/client-tokens.ts). */
+const CLIENT_ID_RE = /^[a-z2-7]{8}$/u;
 
 function readFrom(value: JsonValue | undefined, opts: ReadDecisionOptions): HillDecision["from"] | null {
   const row = asJsonObject(value);
@@ -290,6 +431,7 @@ function readFrom(value: JsonValue | undefined, opts: ReadDecisionOptions): Hill
   const trickKey = stringOrNull(row, "trickKey");
   const trickHost = stringOrNull(row, "trickHost");
   const collie = kind === "collie" && opts.collie === true;
+  if (kind === "client") return opts.client === true ? readClientFrom(row, { address, trickId, trickKey, trickHost, memberId, harness, label, host }) : null;
   if ((kind !== "agent" && kind !== "trick" && !collie) || address === undefined || trickId === undefined || memberId === undefined) return null;
   if (harness === undefined || label === undefined || host === undefined || trickKey === undefined || trickHost === undefined) return null;
   // A trick's decision names its trick, its key and the bridge its tap goes to. One without them (the dev
@@ -305,6 +447,21 @@ function readFrom(value: JsonValue | undefined, opts: ReadDecisionOptions): Hill
   const name = cardName(asJsonString(row.name));
   const base = { kind: "collie" as const, address, trickId, trickKey, memberId, harness, label, host, trickHost, ref };
   return name === undefined ? base : { ...base, name };
+}
+
+/**
+ * A program's `from`: its token's id and stored name, and nothing of an agent's, a trick's or Collie's own.
+ * Any field that says otherwise fails the decision.
+ */
+function readClientFrom(
+  row: JsonObject,
+  read: { readonly address: string | null | undefined; readonly trickId: string | null | undefined; readonly trickKey: string | null | undefined; readonly trickHost: string | null | undefined; readonly memberId: string | null | undefined; readonly harness: string | null | undefined; readonly label: string | undefined; readonly host: string | null | undefined },
+): HillDecision["from"] | null {
+  const clientId = asJsonString(row.clientId);
+  if (clientId === undefined || !CLIENT_ID_RE.test(clientId) || row.ref !== undefined || row.name !== undefined) return null;
+  if (read.address !== null || read.trickId !== null || read.trickKey !== null || read.trickHost !== null || read.harness !== null) return null;
+  if (read.memberId === undefined || read.label === undefined || read.host === undefined) return null;
+  return { kind: "client", address: null, trickId: null, trickKey: null, memberId: read.memberId, harness: null, label: read.label, host: read.host, trickHost: null, clientId };
 }
 
 function readTarget(value: JsonValue | undefined): HillDecision["target"] | undefined {
@@ -453,9 +610,6 @@ export function readDecision(value: JsonValue | undefined, opts: ReadDecisionOpt
   // Absent on a decision stored before posts carried a digest: kept absent.
   const postDigest = row.postDigest === undefined ? undefined : asJsonString(row.postDigest);
   if (media === null || (row.postDigest !== undefined && (postDigest === undefined || !/^[0-9a-f]{64}$/u.test(postDigest)))) return null;
-  // Absent on a decision that holds no notification slot: kept absent.
-  const pushTag = row.pushTag === undefined ? undefined : asJsonString(row.pushTag);
-  if (row.pushTag !== undefined && (pushTag === undefined || !isHillPushTag(pushTag))) return null;
   if (links === null || replyTo === undefined || target === undefined || supersedes === undefined || supersededBy === undefined) return null;
   if (expiresAt === undefined || at === undefined || !Number.isSafeInteger(at) || !isState(stateText)) return null;
   if (closedAt === undefined || closedReason === undefined || answer === undefined) return null;
@@ -494,10 +648,17 @@ export function readDecision(value: JsonValue | undefined, opts: ReadDecisionOpt
     if (group === null || view !== undefined) return null;
     decision.group = group;
   }
-  if (pushTag !== undefined) decision.pushTag = pushTag;
+  // An ask (`collie walky ask`): only an agent posts one, and any part that fails drops the decision.
+  if (row.ask !== undefined) {
+    const read = from.kind === "agent" || from.kind === "client" ? readStoredAsk(row.ask) : null;
+    // A program's ask links no file and has no Files root (M109 spec 04).
+    const ask = from.kind === "client" && read !== null && (read.files.length > 0 || read.root !== null) ? null : read;
+    if (ask === null) return null;
+    decision.ask = ask;
+  }
   // Absent until the person wrote to the posting session (1.29.0): kept absent; a bad value drops only the
   // mark. Only an agent's card has a posting session (C-A7): a trick's or Collie's own never carries it.
   const spokeAfter = asJsonNumber(row.spokeAfter);
-  if (spokeAfter !== undefined && Number.isSafeInteger(spokeAfter) && spokeAfter > 0 && decision.state === "open" && from.kind === "agent") decision.spokeAfter = spokeAfter;
+  if (spokeAfter !== undefined && Number.isSafeInteger(spokeAfter) && spokeAfter > 0 && decision.state === "open" && from.kind === "agent" && decision.ask === undefined) decision.spokeAfter = spokeAfter;
   return postDigest === undefined ? decision : { ...decision, postDigest };
 }

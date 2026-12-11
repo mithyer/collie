@@ -3,11 +3,11 @@ import { useState } from "react";
 import { Icon } from "@/components/icons/icon";
 import type { IconKey } from "@/components/icons/keys";
 import { KeyBoardEditor } from "@/components/key-board-editor";
-import { Button } from "@/components/ui/button";
+import { Button, PILL_HOVER } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Switch } from "@/components/ui/switch";
 import { useDashPrefs } from "@/hooks/use-dash-prefs";
-import { CHAT_FONT_MAX, CHAT_FONT_MIN, useDisplayPrefs } from "@/hooks/use-display-prefs";
+import { CHAT_FONT_MAX, CHAT_FONT_MIN, suggestedPromptsOf, useDisplayPrefs } from "@/hooks/use-display-prefs";
 import { useLocale } from "@/hooks/use-locale";
 import { t, type MessageKey } from "@/lib/i18n";
 import { useMuxUnsupportedKeys } from "@/lib/mux-capability";
@@ -100,6 +100,21 @@ export function TapToTypeControl() {
   );
 }
 
+/** Whether Chat draws the agent's suggested next prompts as chips above the box (ADR 0200). On by default. */
+export function SuggestedPromptsControl() {
+  useLocale();
+  const { prefs, setSuggestedPrompts } = useDisplayPrefs();
+  return (
+    <SwitchCard
+      icon="message-agent"
+      label="settings.suggestedPrompts.title"
+      hint="settings.suggestedPrompts.description"
+      checked={suggestedPromptsOf(prefs)}
+      onChange={setSuggestedPrompts}
+    />
+  );
+}
+
 const VIEW_LABEL = {
   terminal: "chat.mode.option.terminal",
   chat: "chat.mode.option.chat",
@@ -130,7 +145,7 @@ export function PaneViewSettingControl() {
               onClick={() => setPaneView(view)}
               className={cn(
                 "flex min-h-11 flex-1 items-center justify-center rounded-md px-3 py-2 text-sm font-medium transition-colors",
-                selected ? "bg-primary text-primary-foreground" : "text-muted-foreground active:bg-muted",
+                selected ? "bg-primary text-primary-foreground" : `text-muted-foreground active:bg-muted ${PILL_HOVER}`,
               )}
             >
               {t(VIEW_LABEL[view])}

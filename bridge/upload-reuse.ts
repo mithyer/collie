@@ -236,6 +236,7 @@ export async function holdBlob(copy: BlobCopy, fs: ReuseFs = realFs): Promise<st
   const path = join(copy.dir, name);
   try {
     // 0700 / 0600: pictures may hold private things, like every upload (server.ts `uploadPane`).
+    // `copy.dir` is `<stateDir>/uploads`, handed in by server.ts, so it sits inside a private root (bridge/private-roots-guard.test.ts).
     await mkdir(copy.dir, { recursive: true, mode: 0o700 });
     // "wx": never overwrite a file that is already there under this name.
     await writeFile(path, bytes, { flag: "wx", mode: 0o600 });

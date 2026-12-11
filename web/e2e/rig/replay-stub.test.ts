@@ -267,7 +267,7 @@ describe("summarize, the anthropic vendor (Claude Code, spec 07)", () => {
   it("masks this machine's own name, so a recording never carries it and both sides digest the same", () => {
     expect(rigLiterals("/tmp/x/state", "/home/someone", "runner7.tail1.example")).toEqual(expect.arrayContaining([["runner7", "{{host}}"]]));
     expect(rigLiterals("/tmp/x/state", "/home/someone", "localhost").some(([, p]) => p === "{{host}}")).toBe(false);
-    // The skill text's example names (bluefin, minibuch) are masked on every machine, so the digest does not move with the host.
+    // The owner's machine names (the skill text's old example) are masked on every machine, so the digest does not move with the host.
     expect(rigLiterals("/tmp/x/state", "/home/someone", "runner7")).toEqual(expect.arrayContaining([["bluefin", "{{skillhosta}}"], ["minibuch", "{{skillhostb}}"]]));
     const on = (host: string) => summarize("/v1/messages?beta=true", claudeBody(`example bluefin and minibuch, run on ${host}`), rigLiterals(LAB, "/home/someone", host), "anthropic");
     expect(digestOf(on("machine-two"))).toBe(digestOf(on("runner7")));
@@ -490,6 +490,55 @@ describe("matchTurn", () => {
     expect(matchKeyOf(withCommand)).not.toBe(matchKeyOf(make(other)));
   });
 
+  it("matches a Claude turn with or without the interrupt mark that a cleared card puts in front of the next prompt", () => {
+    const fruits = "List 150 different fruits, one per line, numbered 1 to 150, each with one short sentence about its taste. No other text.";
+    const make = (raw: string) => summarize("/v1/messages?beta=true", raw, claudeLiterals(LAB), "anthropic");
+    /** The request with these text blocks in front of the prompt, as Claude Code 2.1.339 sent them. */
+    const led = (prompt: string, ...blocks: string[]): string => {
+      // SAFETY: claudeBody above builds this JSON with exactly these message and content fields.
+      const parsed = JSON.parse(claudeBody(prompt)) as { messages: { role: string; content: unknown[] }[] };
+      const first = parsed.messages[0];
+      if (first === undefined) throw new Error("no first message");
+      first.content.splice(2, 0, ...blocks.map((text) => ({ type: "text", text })));
+      return JSON.stringify(parsed);
+    };
+    const recordedAs = (caseId: string, raw: string): Entry => {
+      const summary = make(raw);
+      return { kind: "turn", machine: "lead", ordinal: 0, request: { ...summary, path: "/v1/messages", digest: digestOf(summary) }, response: sse(delta(caseId)) };
+    };
+    const mark = "[Request interrupted by user for tool use]";
+    const command = "<command-name>/model</command-name>\n            <command-message>model</command-message>\n            <command-args></command-args>\n\n<local-command-stdout>Kept model as `Haiku 5.5`</local-command-stdout>";
+    // The live run of 2026-12-08: case 3 red, its card cleared with Escape, so case 4 (stream-send) was recorded
+    // with the mark; case 37 (queue-edit) with the /model record of case 22. Same prompt, both cases.
+    const byCase = new Map<string, readonly Entry[]>([
+      ["claude.stream-send", [recordedAs("claude.stream-send", led(fruits, mark))]],
+      ["claude.queue-edit", [recordedAs("claude.queue-edit", led(fruits, command))]],
+    ]);
+    const withMark = make(led(fruits, mark));
+    expect(withMark.prompt).toContain(`</system-reminder>\n${mark}\n${fruits}`);
+    expect(digestOf(withMark)).not.toBe(digestOf(make(claudeBody(fruits))));
+    expect(matchKeyOf(withMark)).toBe(matchKeyOf(make(claudeBody(fruits))));
+    expect(matchKeyOf(make(led(fruits, "[Request interrupted by user]")))).toBe(matchKeyOf(make(claudeBody(fruits))));
+    // The replay: case 3 passed, so case 4 sends the prompt with no mark. It takes its own entry, not case 37's,
+    // and case 37 still finds its own after it.
+    const used = new Map<string, Set<number>>();
+    const usedIn = (id: string): Set<number> => used.get(id) ?? used.set(id, new Set()).get(id) ?? new Set();
+    for (const [caseId, raw] of [
+      ["claude.stream-send", claudeBody(fruits)],
+      ["claude.queue-edit", led(fruits, command)],
+    ] as const) {
+      const hit = matchTurnAcross(byCase, caseId, "lead", make(raw), usedIn);
+      expect("entry" in hit && hit.caseId).toBe(caseId);
+      if ("entry" in hit) usedIn(hit.caseId).add(hit.index);
+    }
+    // The prompt behind the mark still decides, and a mark with no prompt behind it is not an empty prompt.
+    expect(matchKeyOf(withMark)).not.toBe(matchKeyOf(make(claudeBody("List 160 different fruits."))));
+    expect(make(claudeBody(mark)).prompt.endsWith(`</system-reminder>\n${mark}`)).toBe(true);
+    expect(matchKeyOf(make(claudeBody(mark)))).not.toBe(matchKeyOf(make(claudeBody(""))));
+    // A mark inside the prompt is the prompt's own text.
+    expect(matchKeyOf(make(claudeBody(`Say this: ${mark}`)))).not.toBe(matchKeyOf(make(claudeBody("Say this:"))));
+  });
+
   it("matches a side request by digest alone, from the pool", () => {
     const side = entry("side", 0, JSON.stringify({ model: "m", messages: [{ role: "user", content: "Title: hello" }] }), sse(delta("Hello")));
     expect(matchSide([side], summarize("/api/v1/messages", JSON.stringify({ model: "m", messages: [{ role: "user", content: "Title: hello" }] })))).toBe(side);
@@ -692,7 +741,8 @@ describe("checkCassettes", () => {
 
 describe("checkFile", () => {
   const head = '{"v":1,"harness":"pi","version":"1.3.0","case":"pi.x","leg":"solo","recordedAt":"t"}\n';
-  const check = (path: string, text: string): string[] => checkFile(path, text);
+  // No personal names: these cases test the fixed rules, whatever the machine is called.
+  const check = (path: string, text: string): string[] => checkFile(path, text, []);
   const meta = (failed: string[] | undefined): string => {
     const base = { model: "m", skill: "s", recordedAt: "t", cases: ["pi.a", "pi.b"] };
     const leg: LegMeta = failed === undefined ? base : { ...base, failed };
@@ -996,7 +1046,7 @@ describe("the stub", () => {
   });
 
   describe("Claude Code (spec 07)", () => {
-    const TOKEN = "sk-ant-oat01-REALTOKENREALTOKENREALTOKEN";
+    const TOKEN = ["sk-ant-oat01-REALTOK", "ENREALTOKENREALTOKEN"].join("");
     /** One SSE event of the fake's stream, its data already JSON. */
     const ev = (event: string, data: JsonObject) => `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
 

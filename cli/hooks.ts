@@ -2,6 +2,7 @@ import { basename, dirname, isAbsolute, join } from "node:path";
 
 import { BEACON_HOOKS, type HookRegistration } from "./beacon.ts";
 import { cmdCodexHooksInstall, cmdCodexHooksUninstall, codexHooksStatusLine } from "./codex-hooks.ts";
+import { cmdCodexNativeInstall, cmdCodexNativeUninstall, codexNativeStatusLine, NATIVE_FLAG, readNativeState } from "./codex-native.ts";
 import { hookTargetsDir } from "../bridge/beacon/hook-targets.ts";
 import type { JsonObject, JsonValue } from "../bridge/json.ts";
 import type { CliContext } from "./context.ts";
@@ -62,7 +63,8 @@ import { statusLineBehind, statusLineState, unwrapStatusLine, wrapStatusLine } f
 
 /**
  * The harnesses that have an emitter. Claude takes the hooks in its settings files; Codex takes one
- * notify command in its config.toml (cli/codex-hooks.ts, M56 spec 13).
+ * notify command in its config.toml (cli/codex-hooks.ts, M56 spec 13), or with `--native` its own
+ * lifecycle hooks in hooks.json (cli/codex-native.ts).
  */
 export const HOOK_HARNESSES = ["claude", "codex"] as const;
 
@@ -117,6 +119,77 @@ export interface HookCommand {
  * {@link hookBinaryOf} — which reads an INSTALLED command back — cannot drift apart.
  */
 const HOOK_VERB = " beacon emit ";
+
+/**
+ * The reminder of open asks that rides on the prompt (.adr/0178): a second entry in OUR `UserPromptSubmit`
+ * group and in OUR `SessionStart` group, beside the emitter, with the same binary and marker. Claude Code
+ * runs the hooks of one event in parallel, so it waits on neither.
+ */
+const ASKS_VERB = " beacon asks ";
+
+/** The events whose groups of ours carry the reminder. */
+export const ASKS_EVENTS: readonly string[] = ["UserPromptSubmit", "SessionStart"];
+
+/**
+ * The reminder's timeout, in seconds: small, and above the verb's own limit of 1 s (cli/beacon-asks.ts
+ * `ASKS_LIMIT_MS`). Claude Code waits for a `UserPromptSubmit` hook before the prompt goes on.
+ */
+export const ASKS_TIMEOUT_S = 3;
+
+/**
+ * The check at the end of a turn of an older install (.adr/0177, superseded by 0178): the entry this build
+ * removes from our `Stop` group, so `hooks status` names a file that still carries it as behind.
+ */
+const OLD_CHECK_VERB = " beacon check ";
+const OLD_CHECK_EVENT = "Stop";
+
+/**
+ * The reminder's command for an emitter command this build wrote: the same binary, the same marker. Throws
+ * when the command does not hold the emitter's verb: a replace that found nothing would write a SECOND
+ * emitter under the reminder's name. The installer then writes no reminder entry ({@link ourGroup}).
+ */
+export function asksCommandFor(emitCommand: string): string {
+  if (!emitCommand.includes(HOOK_VERB)) throw new Error(`the emitter command does not hold \`${HOOK_VERB.trim()}\``);
+  return emitCommand.replace(HOOK_VERB, ASKS_VERB);
+}
+
+/** The reminder's entry for an emitter command, or none when {@link asksCommandFor} refuses it. */
+function asksEntries(emitCommand: string): JsonObject[] {
+  try {
+    return [{ type: "command", command: asksCommandFor(emitCommand), timeout: ASKS_TIMEOUT_S }];
+  } catch {
+    return [];
+  }
+}
+
+/** Whether a group of ours with no matcher in `event` carries an entry of ours whose command has `verb`. */
+function ourVerbIn(document: JsonValue | null, event: string, verb: string): boolean {
+  const section = asObject(asObject(document)?.hooks) ?? {};
+  const groups = asArray(section[event]) ?? [];
+  return groups.some((group) => {
+    if (matcherOf(group) !== undefined) return false;
+    const entries = asArray(asObject(group)?.hooks) ?? [];
+    return entries.some((entry) => {
+      const command = asObject(entry)?.command;
+      if (command === undefined || command === null) return false;
+      const text = String(command);
+      return text.includes(HOOK_MARKER_PREFIX) && text.includes(verb);
+    });
+  });
+}
+
+/**
+ * Whether a settings document carries the reminder in both its events, in a group of ours with no matcher:
+ * the row `hooks status` and `doctor` print. The marker says the group is ours; the verb says it is the reminder.
+ */
+export function asksInstalledIn(document: JsonValue | null): boolean {
+  return ASKS_EVENTS.every((event) => ourVerbIn(document, event, ASKS_VERB));
+}
+
+/** Whether a settings document still carries the check at the end of a turn of an older install. */
+export function oldCheckLeftIn(document: JsonValue | null): boolean {
+  return ourVerbIn(document, OLD_CHECK_EVENT, OLD_CHECK_VERB);
+}
 
 /** An optional prefix of an installed command: the shell replaces itself with the binary. */
 const HOOK_EXEC = "exec ";
@@ -326,9 +399,13 @@ export type HookDocument =
  * in place.
  */
 function ourGroup(registration: HookRegistration, command: string): JsonObject {
+  // The `UserPromptSubmit` and `SessionStart` groups carry the reminder beside the emitter (.adr/0178). The
+  // group is rebuilt on every run, so an install from before it gains it at the next byte comparison, and the
+  // `Stop` group of an install with the old check loses that entry, with no marker bump.
+  const asks = ASKS_EVENTS.includes(registration.event) ? asksEntries(command) : [];
   return {
     matcher: registration.matcher,
-    hooks: [{ type: "command", command, timeout: 10 }],
+    hooks: [{ type: "command", command, timeout: 10 }, ...asks],
   };
 }
 
@@ -629,9 +706,12 @@ function readHarness(deps: HooksDeps, args: readonly string[], verb: string): st
 export function cmdHooksInstall(deps: HooksDeps, args: readonly string[]): number {
   const harness = readHarness(deps, args, "install");
   if (harness === null) return EXIT.USAGE;
-  const unknown = args.slice(1).filter((arg) => arg !== HOLD_FLAG && arg !== STATUSLINE_FLAG && arg !== NO_STATUSLINE_FLAG);
+  // `--native` belongs to codex alone; the statusLine flags are known to codex only to refuse them by name below.
+  const known = harness === "codex" ? [HOLD_FLAG, STATUSLINE_FLAG, NO_STATUSLINE_FLAG, NATIVE_FLAG] : [HOLD_FLAG, STATUSLINE_FLAG, NO_STATUSLINE_FLAG];
+  const unknown = args.slice(1).filter((arg) => !known.includes(arg));
   if (unknown.length > 0) {
-    deps.io.err(`error: unknown option \`${unknown[0]!}\`. The options are \`${HOLD_FLAG}\` and \`${NO_STATUSLINE_FLAG}\`.`);
+    const options = harness === "codex" ? `\`${NATIVE_FLAG}\`` : `\`${HOLD_FLAG}\` and \`${NO_STATUSLINE_FLAG}\``;
+    deps.io.err(`error: unknown option \`${unknown[0]!}\`. The ${harness === "codex" ? "option is" : "options are"} ${options}.`);
     return EXIT.USAGE;
   }
   if (args.includes(STATUSLINE_FLAG) && args.includes(NO_STATUSLINE_FLAG)) {
@@ -646,11 +726,14 @@ export function cmdHooksInstall(deps: HooksDeps, args: readonly string[]): numbe
       deps.io.err(`error: \`codex\` has no statusLine to wrap. Run \`collie hooks install codex\` without \`${STATUSLINE_FLAG}\`.`);
       return EXIT.USAGE;
     }
-    // Codex has no permission hook to hold: its install writes the notify hook only.
+    // Collie holds no Codex permission: neither install writes a permission hook.
     if (wantsHold) {
-      deps.io.err(`error: \`codex\` has no permission hold. Run \`collie hooks install codex\` without \`${HOLD_FLAG}\`.`);
+      const bare = args.includes(NATIVE_FLAG) ? `codex ${NATIVE_FLAG}` : "codex";
+      deps.io.err(`error: \`codex\` has no permission hold. Run \`collie hooks install ${bare}\` without \`${HOLD_FLAG}\`.`);
       return EXIT.USAGE;
     }
+    // Codex's own lifecycle hooks in hooks.json (cli/codex-native.ts), beside the notify line, never instead of it.
+    if (args.includes(NATIVE_FLAG)) return cmdCodexNativeInstall(deps, binary, PINNED_NOTE[source]);
     return cmdCodexHooksInstall(deps, binary, PINNED_NOTE[source]);
   }
   const hold = wantsHold ? holdInstallFor(harness, binary) : null;
@@ -720,6 +803,7 @@ export function cmdHooksInstall(deps: HooksDeps, args: readonly string[]): numbe
 
   if (failed) return EXIT.FAIL;
   deps.io.out(`  ${BEACON_HOOKS.map((r) => r.event).join(", ")} → \`${binary} beacon emit\``);
+  deps.io.out(`  ${ASKS_EVENTS.join(", ")} → \`${binary} beacon asks\`: an agent with open asks gets them as context next to the prompt and after a compaction. With none, or with Asks off, it prints nothing.`);
   deps.io.out(`  ${PINNED_NOTE[source]}`);
   deps.io.out("  Outside a multiplexer the hook exits at once and writes nothing. In Herdr it writes hook edges only. In herdr-core it also names the Claude session, which gives the pane History.");
   deps.io.out(`  Hook edges go to each running bridge listed in ${hookTargetsDir(deps.ctx.env, deps.ctx.home)}.`);
@@ -752,7 +836,7 @@ export function cmdHooksInstall(deps: HooksDeps, args: readonly string[]): numbe
 export function cmdHooksUninstall(deps: HooksDeps, args: readonly string[]): number {
   const harness = readHarness(deps, args, "uninstall");
   if (harness === null) return EXIT.USAGE;
-  if (harness === "codex") return cmdCodexHooksUninstall(deps);
+  if (harness === "codex") return uninstallCodex(deps, args.slice(1));
   let failed = false;
   let removed = 0;
 
@@ -788,6 +872,29 @@ export function cmdHooksUninstall(deps: HooksDeps, args: readonly string[]): num
 }
 
 /**
+ * `collie hooks uninstall codex`: the notify line, as before. `--native` removes the native hooks from
+ * `hooks.json` alone (ADR 0197): that flag is the only way Collie writes the file, install or
+ * uninstall. The bare verb only says, read only, when the native hooks are still there.
+ */
+function uninstallCodex(deps: HooksDeps, flags: readonly string[]): number {
+  const unknown = flags.filter((flag) => flag !== NATIVE_FLAG);
+  if (unknown.length > 0) {
+    deps.io.err(`error: unknown option \`${unknown[0]!}\`. The option is \`${NATIVE_FLAG}\`.`);
+    return EXIT.USAGE;
+  }
+  if (flags.includes(NATIVE_FLAG)) return cmdCodexNativeUninstall(deps);
+  const legacy = cmdCodexHooksUninstall(deps);
+  const { path, state } = readNativeState(deps, resolveHookCommand(deps.ctx, deps.fs).binary);
+  if (NATIVE_PRESENT.has(state.kind)) {
+    deps.io.out(`${path} still carries Collie's native Codex hooks. \`collie hooks uninstall codex ${NATIVE_FLAG}\` removes them.`);
+  }
+  return legacy;
+}
+
+/** The native hook states in which Collie's entries are in `hooks.json`, whole or in part. */
+const NATIVE_PRESENT: ReadonlySet<string> = new Set(["installed", "behind", "partial", "duplicate"]);
+
+/**
  * What ONE settings file carries, as a verdict rather than a sentence.
  *
  * `status` renders these into its lines; `--check` branches on them. One reading, two readers — the
@@ -800,6 +907,8 @@ export type HookTargetState =
   | { readonly kind: "not-installed" }
   /** Ours, and missing at least one registration this build knows — the shape a grown set leaves. */
   | { readonly kind: "partial"; readonly at: string; readonly present: number }
+  /** Ours, every event, but the reminder of open asks is missing, or the old check is still there (.adr/0178). */
+  | { readonly kind: "no-asks"; readonly at: string }
   /** Ours, complete, but written by a build whose marker was a different version. */
   | { readonly kind: "stale"; readonly at: string }
   /** Ours and complete, but the operator's WRAPPED statusLine names another collie binary, so it prints nothing. */
@@ -823,6 +932,8 @@ function targetState(deps: HooksDeps, target: HookTarget): HookTargetState {
   const at = `v${[...versions].join("/")}`;
   if (present < BEACON_HOOKS.length) return { kind: "partial", at, present };
   if (!versions.has(String(HOOK_MARKER_VERSION)) || versions.size !== 1) return { kind: "stale", at };
+  // Every event, but no reminder, or the old check: an install from before it, healed by the next install.
+  if (!asksInstalledIn(settings.value) || oldCheckLeftIn(settings.value)) return { kind: "no-asks", at };
   const document = asObject(settings.value);
   const { binary } = resolveHookCommand(deps.ctx, deps.fs);
   return wrapsStatusLine() && document !== null && statusLineBehind(document, binary) ? { kind: "statusline", at } : { kind: "installed", at };
@@ -852,7 +963,7 @@ export function hooksAreBehind(deps: HooksDeps): boolean {
  */
 export function behindReason(deps: HooksDeps): "hooks" | "statusline" | null {
   const states = claudeSettingsTargets(deps.ctx).map((target) => targetState(deps, target));
-  if (states.some((state) => state.kind === "partial" || state.kind === "stale")) return "hooks";
+  if (states.some((state) => state.kind === "partial" || state.kind === "stale" || state.kind === "no-asks")) return "hooks";
   return states.some((state) => state.kind === "statusline") ? "statusline" : null;
 }
 
@@ -879,8 +990,11 @@ export function cmdHooksStatus(deps: HooksDeps, args: readonly string[] = []): n
   deps.io.out(`would install: ${binary} beacon emit  (${SOURCE_NAME[source]})`);
   for (const target of claudeSettingsTargets(deps.ctx)) {
     deps.io.out(`${target.path}: ${describeTarget(deps, target)}`);
+    const asks = asksRow(deps, target);
+    if (asks !== null) deps.io.out(`  the reminder of open asks: ${asks}`);
   }
   deps.io.out(codexHooksStatusLine(deps, binary));
+  deps.io.out(codexNativeStatusLine(deps, binary));
   return EXIT.OK;
 }
 
@@ -891,6 +1005,19 @@ function targetHolds(deps: HooksDeps, target: HookTarget): boolean {
   const settings = readSettings(deps, resolved.target);
   if (settings === null) return false;
   return HOOK_HARNESSES.some((harness) => holdEvents(harness).slice(0, 1).some((event) => holdCommandIn(settings.value, event) !== null));
+}
+
+/**
+ * The reminder's row for one settings file (.adr/0178), or null where none of our hooks is installed: the
+ * reminder is part of the install, so a file that opted out gets no row.
+ */
+export function asksRow(deps: HooksDeps, target: HookTarget): string | null {
+  const state = targetState(deps, target);
+  if (state.kind !== "installed" && state.kind !== "statusline" && state.kind !== "stale" && state.kind !== "no-asks") return null;
+  const resolved = resolveTarget(deps, target);
+  const settings = resolved.kind === "ok" ? readSettings(deps, resolved.target) : null;
+  if (settings === null || !asksInstalledIn(settings.value)) return "missing — re-run `collie hooks install claude` to add it";
+  return oldCheckLeftIn(settings.value) ? "installed, beside the old check at the end of a turn — re-run `collie hooks install claude` to remove the check" : "installed";
 }
 
 function describeTarget(deps: HooksDeps, target: HookTarget): string {
@@ -922,6 +1049,8 @@ function describeBeacons(deps: HooksDeps, target: HookTarget): string {
     // like once the set grows. So the line names the remedy: install adds the missing ones in place.
     case "partial":
       return `partly installed (${state.at}, ${state.present}/${BEACON_HOOKS.length} events) — re-run install to add the rest`;
+    case "no-asks":
+      return `installed (${state.at})`;
     case "stale":
       return `installed at ${state.at} — re-run install to heal it to v${HOOK_MARKER_VERSION}`;
     case "statusline":
@@ -953,7 +1082,8 @@ export function cmdHooks(deps: HooksDeps, args: readonly string[]): number {
       deps.io.err("  install     register the beacon hooks: `hooks install claude` (add `--hold-permissions` to hold permissions; it also wraps your statusLine,");
       deps.io.err("              if you have one, so the phone shows the context in percent and the 5-hour and 7-day windows, and your command still");
       deps.io.err("              prints exactly as before; `--no-statusline` keeps it as it is), or `hooks install codex`");
-      deps.io.err("  uninstall   remove only the entries collie owns: `hooks uninstall claude`, or `hooks uninstall codex`");
+      deps.io.err("              (add `--native` for Codex's own hooks, which name a Codex pane's session on herdr-core)");
+      deps.io.err("  uninstall   remove only the entries collie owns: `hooks uninstall claude`, or `hooks uninstall codex` (`--native` for Codex's own hooks)");
       deps.io.err("  status      what each settings file carries right now (reads only)");
       return EXIT.USAGE;
   }

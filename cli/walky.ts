@@ -12,8 +12,8 @@ import { readMessage, readReceipt, readSpace } from "../bridge/walky/parse.ts";
 import { BARE_BAD_REQUEST, UNREAD_BY_OLDER_BRIDGE } from "../bridge/walky/refusals.ts";
 import type { WalkyTotals } from "../bridge/walky/service.ts";
 import { walkySocketPath } from "../bridge/walky/socket.ts";
-import type { WalkySpace } from "../bridge/walky/space.ts";
-import { formatRead, mintWalkyId, OUTCOME_ON_LEAD, readSubject, replyLine, SUBJECT_LEFT_OUT, RESTING, SENDER_OFF, WALKY_ID, WALKY_OFF, type WalkyMessage, type WalkyReceipt } from "../bridge/walky/types.ts";
+import { groupOfSpace, sameSpace, type WalkySpace } from "../bridge/walky/space.ts";
+import { formatInbox, mintWalkyId, OUTCOME_ON_LEAD, readSubject, replyLine, SUBJECT_LEFT_OUT, RESTING, SENDER_OFF, unansweredLine, WALKY_ID, WALKY_OFF, type WalkyMessage, type WalkyReceipt, type WalkyRecipient, type WalkyUnanswered } from "../bridge/walky/types.ts";
 
 // `collie walky`: walky talky from a terminal (M62 spec 02). It talks to the
 // running bridge over its local socket, `<stateDir>/walky/sock`, one JSON request per connection.
@@ -25,7 +25,7 @@ import { formatRead, mintWalkyId, OUTCOME_ON_LEAD, readSubject, replyLine, SUBJE
 // bridges may run on one machine: the CLI asks each live one (the hook target registry, as the hold
 // does) until one knows its pane.
 
-export const WALKY_SUBCOMMANDS = ["who", "send", "reply", "inbox", "status", "cancel", "off", "on"] as const;
+export const WALKY_SUBCOMMANDS = ["who", "send", "reply", "inbox", "status", "cancel", "off", "on", "ask", "asks"] as const;
 
 /** How long `send` waits for the receipt to leave `accepted`. */
 export const SEND_WAIT_MS = 15_000;
@@ -380,11 +380,50 @@ function spaceOfRow(row: JsonObject | undefined): WalkySpace | null {
   return spaceFromWire(row?.space);
 }
 
-/** The SPACE cell: the label, and for a space with no name of its own that it is this machine's alone. */
-function spaceCell(row: JsonObject): string {
+/** A space in words: the label, and for a space with no name of its own that it is this machine's alone. */
+function spaceWords(space: WalkySpace): string {
+  return space.named ? space.label : `${space.label} (this machine)`;
+}
+
+/**
+ * The SPACE cell: {@link spaceWords}, or `-` for a row from a bridge that sends no space. `onAskersMachine`:
+ * the row's pane sits on the asker's own machine, where the group counts (space.ts). A space there outside
+ * the instance's first group names its group, so two spaces of one name in two Herdr sessions read apart.
+ * Across machines the group does not count, and the cell does not name it.
+ */
+function spaceCell(row: JsonObject, onAskersMachine: boolean): string {
   const space = spaceOfRow(row);
   if (space === null) return "-";
-  return space.named ? space.label : `${space.label} (this machine)`;
+  const group = onAskersMachine ? groupOfSpace(space) : null;
+  return group === null ? spaceWords(space) : `${spaceWords(space)} (in ${group})`;
+}
+
+/**
+ * The recipient a send's answer names (the bridge's `recipient`), or null when it names none or is not
+ * well formed: an older bridge sends none, and a line is never printed from half a row.
+ */
+function recipientFromWire(value: JsonValue | undefined): WalkyRecipient | null {
+  const row = asJsonObject(value);
+  if (row === undefined) return null;
+  const space = spaceFromWire(row.space);
+  const machine = asJsonString(row.machine);
+  if (space === null || machine === undefined) return null;
+  const name = asJsonString(row.name);
+  return name === undefined || name === "" ? { space, machine } : { name, space, machine };
+}
+
+/** The `to:` line of a send: the NAME, SPACE and MACHINE the bridge resolved, as `who` prints that row. A session with no NAME prints `-`. */
+export function recipientLine(recipient: WalkyRecipient): string {
+  return `to: ${[recipient.name ?? "-", spaceWords(recipient.space), recipient.machine].map(shown).join(" · ")}`;
+}
+
+/** The unanswered message a send's answer names (the bridge's `unanswered`), or null when it names none or is not well formed. */
+function unansweredFromWire(value: JsonValue | undefined): WalkyUnanswered | null {
+  const row = asJsonObject(value);
+  const id = asJsonString(row?.id);
+  const from = asJsonString(row?.from);
+  if (id === undefined || !WALKY_ID.test(id) || from === undefined || from === "") return null;
+  return { id, from };
 }
 
 /** The line under `who`'s table when panes sit outside the asker's space: how many, and how to list them. */
@@ -401,12 +440,12 @@ export function outsideLine(count: number): string {
 export const WHO_HEAD = ["ADDRESS", "MACHINE", "HARNESS", "SPACE", "FOLDER", "NAME", "TITLE", "STATE"] as const;
 
 /** One row's cells, in {@link WHO_HEAD}'s order. A missing cell is undefined. */
-export function whoCells(row: JsonObject): (string | undefined)[] {
+export function whoCells(row: JsonObject, onAskersMachine = false): (string | undefined)[] {
   return [
     asJsonString(row.address),
     asJsonString(row.machine),
     asJsonString(row.harness),
-    spaceCell(row),
+    spaceCell(row, onAskersMachine),
     asJsonString(row.label),
     asJsonString(row.name),
     asJsonString(row.title),
@@ -439,7 +478,14 @@ export async function cmdWalkyWho(deps: WalkyDeps, args: readonly string[]): Pro
     return EXIT.STATE;
   }
   const bySpace = !all && own !== null;
-  const inSpace = own === null ? everyone : everyone.filter((row) => spaceOfRow(row)?.key === own.key);
+  // On the asker's own machine the group counts, across machines it does not (space.ts `sameSpace`).
+  const ownMember = self === undefined ? null : parseAddress(self);
+  const inSpace = own === null ? everyone : everyone.filter((row) => {
+    const space = spaceOfRow(row);
+    if (space === null) return false;
+    const member = asJsonString(row.memberId);
+    return sameSpace(space, own, ownMember?.kind === "pane" && member !== undefined && member !== ownMember.memberId);
+  });
   const outside = bySpace ? everyone.length - inSpace.length : 0;
   const listed = bySpace ? inSpace : everyone;
   const targets = folder === null ? listed : inFilter(listed, folder);
@@ -459,7 +505,7 @@ export async function cmdWalkyWho(deps: WalkyDeps, args: readonly string[]): Pro
     if (answer.body.selfOff === true) deps.io.out(YOU_ARE_OFF_WORDS);
     return EXIT.OK;
   }
-  const rows = targets.map((row) => whoCells(row).map((cell) => shown(cell ?? "-")));
+  const rows = targets.map((row) => whoCells(row, ownMember?.kind === "pane" && asJsonString(row.memberId) === ownMember.memberId).map((cell) => shown(cell ?? "-")));
   const head = WHO_HEAD;
   const widths = head.map((title, column) => Math.max(title.length, ...rows.map((row) => row[column]!.length)));
   const line = (cells: readonly string[]): string => cells.map((cell, column) => cell.padEnd(widths[column]!)).join("  ").trimEnd();
@@ -547,10 +593,12 @@ const USAGE = {
   send: "usage: collie walky send <address> [--subject <words>] [--wake] [--outside] [text...]   (no text: the body is read from stdin; --subject says in 4 to 6 words what the message is about; --wake types a scope or all into sessions that rest too; --outside lets the message leave your space, only when your operator asked)",
   reply: "usage: collie walky reply <id> [--subject <words>] [--outside] [text...]   (no text: the body is read from stdin)",
   inbox: "usage: collie walky inbox [<id>] [--all] [--keep] [--json]",
-  status: "usage: collie walky status <id> [--json]",
-  cancel: "usage: collie walky cancel <id> [--json]   (a held message you sent; it stays in the inbox, not typed)",
+  status: "usage: collie walky status <id> [--json]   (a message, wt_; or an ask, ak_)",
+  cancel: "usage: collie walky cancel <id> [--json]   (a held message you sent, wt_: it stays in the inbox, not typed; 1 to 5 asks, ak_: closed, with --answered or --because <reason>)",
   off: "usage: collie walky off [--json]   (this session: other agents cannot message it, and it cannot message them)",
   on: "usage: collie walky on [--json]   (this session: agents can message it again)",
+  ask: 'usage: collie walky ask "<question>" --option <id>=<label> ... [--fact <text>] [--does <id>=<text>] [--cost <id>=<text>]   (one open question to your operator; rules: collie walky ask --help)',
+  asks: "usage: collie walky asks [--json]   (the open asks of this session)",
 } as const satisfies Record<(typeof WALKY_SUBCOMMANDS)[number], string>;
 
 /** The body: the words on the command line, or stdin when there are none. */
@@ -571,9 +619,20 @@ function targetLine(target: JsonValue | undefined, fallback: string): string {
   return `to ${shown([address, harness, label].filter((part): part is string => part !== undefined && part !== "").join(", "))}`;
 }
 
+/** What `send --json` prints: the id and the receipts, and each optional field only when the bridge named it. */
+interface SendReport {
+  id: string;
+  receipts: WalkyReceipt[];
+  subjectLeftOut?: true;
+  recipient?: WalkyRecipient;
+  unanswered?: WalkyUnanswered;
+}
+
 /**
  * Send, then wait up to 15 s for each receipt to leave `accepted`, and print three lines: the id, the
- * pane it went to, and the state in words. A message not typed yet adds where to look later.
+ * pane it went to, and the state in words. A message not typed yet adds where to look later. When the bridge
+ * names the recipient (`to: <NAME> · <SPACE> · <MACHINE>`, after the pane line) and a message from another session
+ * that still waits for a `reply` (`note: ...`, last), those lines come too.
  */
 async function sendAndWait(deps: WalkyDeps, to: string | null, replyTo: string | null, body: string, json: boolean, first?: string, wake = false, outside = false, subject: string | null = null): Promise<number> {
   const id = (deps.mintId ?? mintWalkyId)();
@@ -601,18 +660,27 @@ async function sendAndWait(deps: WalkyDeps, to: string | null, replyTo: string |
   }
   // M98 spec 07: the bridge signed the message without its subject, because the crew's lead cannot read one.
   const leftOut = answer.body.subjectLeftOut === true;
+  // The bridge names the recipient and a waiting message only for a send to one pane that is no reply; absent otherwise, and from an older bridge.
+  const recipient = recipientFromWire(answer.body.recipient);
+  const unanswered = unansweredFromWire(answer.body.unanswered);
   if (json) {
-    deps.io.out(JSON.stringify(leftOut ? { id, receipts, subjectLeftOut: true } : { id, receipts }));
+    const reported: SendReport = { id, receipts };
+    if (leftOut) reported.subjectLeftOut = true;
+    if (recipient !== null) reported.recipient = recipient;
+    if (unanswered !== null) reported.unanswered = unanswered;
+    deps.io.out(JSON.stringify(reported));
     return exitOf(receipts);
   }
   deps.io.out(id);
   deps.io.out(targetLine(answer.body.target, to ?? receipts[0]?.target ?? "-"));
+  if (recipient !== null) deps.io.out(recipientLine(recipient));
   if (receipts.length === 0) deps.io.out("queued");
   else if (receipts.length === 1) deps.io.out(receiptLine(receipts[0]!, false, elsewhere));
   else for (const receipt of receipts) deps.io.out(receiptLine(receipt, true, elsewhere));
   if (receipts.some(isHeld)) deps.io.out(HELD_HINT);
   if (leftOut) deps.io.out(SUBJECT_LEFT_OUT);
   if (receipts.length === 0 || receipts.some(notTypedYet)) deps.io.out(`check later: collie walky status ${id}`);
+  if (unanswered !== null) deps.io.out(unansweredLine({ ...unanswered, from: shown(unanswered.from) }));
   return exitOf(receipts);
 }
 
@@ -712,7 +780,8 @@ export async function cmdWalkyInbox(deps: WalkyDeps, args: readonly string[]): P
   }
   messages.forEach(({ message, receipt }, index) => {
     if (index > 0) deps.io.out("");
-    for (const line of formatRead(message, receipt?.via).split("\n")) deps.io.out(line);
+    // The body ends at the message's own closing line, before Collie's Reply line (closing marks, step 1).
+    for (const line of formatInbox(message, receipt?.via).split("\n")) deps.io.out(line);
     // An agent's message ends with the command that answers it (M98 spec 07): the typed line no longer names it.
     if (message.from.address !== null) deps.io.out(replyLine(message.id));
     if (all && receipt !== null) deps.io.out(`-- ${receiptLine(receipt, true)}`);

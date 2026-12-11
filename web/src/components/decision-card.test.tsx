@@ -73,12 +73,11 @@ describe("the Decision card, at rest", () => {
   });
 
   it("shows the meta line, the title and the summary", () => {
-    const { slot } = renderCard(hillDecision({ priority: "now", title: "Merge it?", summary: "CI is green." }));
-    expect(slot("decision-priority")).toHaveTextContent("Now");
-    // The three peaks, all filled, named with the priority's word.
-    const glyph = slot("decision-priority")!.querySelector('[data-slot="peak-glyph"]')!;
-    expect(glyph).toHaveAttribute("data-filled", "3");
-    expect(glyph).toHaveAttribute("aria-label", "Now");
+    const { slot, container } = renderCard(hillDecision({ priority: "now", title: "Merge it?", summary: "CI is green." }));
+    // No card has a priority (ADR 0179 addendum): a card an older member sent as `now` draws no mark and no word for it.
+    expect(slot("decision-priority")).toBeNull();
+    expect(container.querySelector('[data-slot="peak-glyph"]')).toBeNull();
+    expect(slot("decision-meta")).not.toHaveTextContent("Now");
     expect(slot("decision-meta")).toHaveTextContent("collie lead");
     expect(slot("decision-meta")).toHaveTextContent("lodge");
     expect(slot("decision-title")).toHaveTextContent("Merge it?");

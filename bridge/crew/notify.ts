@@ -226,6 +226,7 @@ export class PeerNotifier<H = unknown> {
         this.deps.delayMs,
         this.deps.isNotifiable,
         this.deps.individual,
+        undefined, // `wordsFor`: a crew member's panes push with no words, as upstream has it
         this.deps.delayFor,
       ),
       statuses: new Map<string, AgentStatus>(),

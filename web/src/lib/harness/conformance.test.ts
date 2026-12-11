@@ -219,6 +219,42 @@ const NEUTRAL = new Set([
   "claude--v2325-first-run-thirdparty-methods--w61.txt",
   "claude--v2325-theme-command--w40.txt",
   "claude--v2325-theme-command--w61.txt",
+  // Claude Code 2.1.333's agents panel under a free box, with a blank row under the box or none (issue
+  // 885), a fresh box before a slow statusline prints, and an agent's own view opened from the panel
+  // (issue 879): ordinary boxes with a footer, no dialog. The `/tasks` sheet asks no question; it shows
+  // the unread-dialog card (unread-dialog.test.ts).
+  "claude--v2-1-333-agents-panel-statusline-gap--w120.txt",
+  "claude--v2-1-333-agents-panel-statusline-gap-tick--w120.txt",
+  "claude--v2-1-333-agents-panel-statusline-gap--w82.txt",
+  "claude--v2-1-333-agents-panel-statusline-gap--w40.txt",
+  "claude--v2-1-333-agents-panel-no-statusline--w120.txt",
+  "claude--v2-1-333-agents-panel-no-statusline--w82.txt",
+  "claude--v2-1-333-agents-panel-slow-statusline--w120.txt",
+  "claude--v2-1-333-agents-panel-slow-statusline--w82.txt",
+  "claude--v2-1-333-statusline-not-drawn--w120.txt",
+  "claude--v2-1-333-agent-view--w120.txt",
+  "claude--v2-1-333-agent-view--w82.txt",
+  "claude--v2-1-333-agent-view-escape--w82.txt",
+  "claude--v2-1-333-agent-view-main-focused--w82.txt",
+  "claude--v2-1-333-tasks-sheet--w82.txt",
+  // The same panel focused (`❯ ● main`) or an agent picked in it, on the rule and under the blank row, and
+  // issue 885's 2.1.325 layout (the report's shape with neutral words): no dialog for a reader to lift.
+  "claude--v2-1-333-agents-panel-focused--w120.txt",
+  "claude--v2-1-333-agents-panel-agent-picked--w120.txt",
+  "claude--v2-1-333-agents-panel-statusline-gap-focused--w120.txt",
+  "claude--v2-1-333-agents-panel-statusline-gap-agent-picked--w120.txt",
+  "claude--v2-1-325-agents-panel-statusline-gap--w165.txt",
+  // The file mention proofs on 2.1.336 (ADR 0208): the @ list under a live box, or the box after the list closed.
+  "claude--v2-1-336-at-popup--w120.txt",
+  "claude--v2-1-336-at-popup--w60.txt",
+  "claude--v2-1-336-at-picked--w120.txt",
+  "claude--v2-1-336-at-picked-spaced--w120.txt",
+  "claude--v2-1-336-at-ends-on-form--w120.txt",
+  "claude--v2-1-336-at-ends-on-form-space--w120.txt",
+  "claude--v2-1-336-at-ends-on-form-spaced--w120.txt",
+  "claude--v2-1-336-at-ends-on-form-spaced-space--w120.txt",
+  "claude--v2-1-336-at-start--w120.txt",
+  "claude--v2-1-336-at-start-space--w120.txt",
 ]);
 
 const allClaudeFixtures = readdirSync(PANES_DIR)
@@ -246,10 +282,18 @@ const neutralFixtures = allClaudeFixtures.filter((f) => NEUTRAL.has(f));
 // the day it is printed, named or no longer sent.
 const FIRST_RUN_THEME_ENTER =
   "the first-run theme list commits its walked row with an Enter no footer prints (measured live 2026-11-16, harness/claude/first-run-theme.ts); not one of a to g";
+// Claude Code 2.1.339's ask form prints `Space to toggle`, not `Enter to confirm`, while the pointer is on
+// an option. The Submit walk sends its Enter only after a fresh read shows the pointer on Submit, where
+// the footer prints `Enter to confirm` (claude--v2-1-339-select-multi-pointer-submit--w120.txt), so the
+// key is printed when it goes out; the leg reads each screen alone. Not one of a to h.
+const ASK_FORM_ENTER =
+  "the 2.1.339 ask form's footer names Enter only with the pointer on the field or Submit, and the Submit walk's Enter goes out only there (harness/claude/multi-select.ts); not one of a to h";
 const UNPRINTED_KEY_FINDINGS = {
   "claude--v2325-first-run-theme--w40.txt": FIRST_RUN_THEME_ENTER,
   "claude--v2325-first-run-theme--w61.txt": FIRST_RUN_THEME_ENTER,
   "claude--v2325-first-run-theme-moved--w61.txt": FIRST_RUN_THEME_ENTER,
+  "claude--v2-1-339-select-multi-open--w120.txt": ASK_FORM_ENTER,
+  "claude--v2-1-339-select-multi-toggled--w120.txt": ASK_FORM_ENTER,
 } satisfies Readonly<Record<string, string>>;
 
 describeAdapterConformance(claudeAdapter, {
@@ -416,13 +460,13 @@ describe("the walk-pair table", () => {
   });
 });
 
-// ADR 0151 rule 3: the named exceptions are a CLOSED list of seven. A new exception changes the list,
+// ADR 0151 rule 3: the named exceptions are a CLOSED list of eight. A new exception changes the list,
 // this test and ADR 0151 in one commit, and cannot ship unnamed.
 describe("the unprinted key exceptions (ADR 0151 rule 3)", () => {
   const REPO = join(import.meta.dirname, "..", "..", "..", "..");
 
-  it("pins the unprinted key list at seven entries, letters a to g, in order", () => {
-    expect(UNPRINTED_KEY_EXCEPTIONS.map((e) => e.letter)).toEqual(["a", "b", "c", "d", "e", "f", "g"]);
+  it("pins the unprinted key list at eight entries, letters a to h, in order", () => {
+    expect(UNPRINTED_KEY_EXCEPTIONS.map((e) => e.letter)).toEqual(["a", "b", "c", "d", "e", "f", "g", "h"]);
   });
 
   it("gives every unprinted key exception a dialog, a step, keys and files that exist", () => {

@@ -19,6 +19,8 @@ import { asJsonBoolean, asJsonNumber, asJsonObject, asJsonString } from "../web/
 // For the key they answer a VIEW built field by field from the fields the CLI reads
 // ({@link localSnapshotView}, {@link localTricksView}, {@link localUpdateCheckView},
 // {@link localConfigView}). A field a body gains later stays out of the view until it is added here.
+// A client token gets these views too (bridge/api/http-routes.ts `view`), except on the tricks list: a
+// trick's error line is program text, so a client gets {@link clientTricksView}, which leaves it out.
 
 /** One route the local key may reach, and why. */
 export interface LocalKeyRoute {
@@ -38,7 +40,7 @@ export const LOCAL_KEY_ROUTES: readonly LocalKeyRoute[] = [
   {
     method: "GET",
     path: "/api/tricks",
-    reason: "collie trick list and the doctor's tricks row read each trick's switch, state, last run and last error, and the runner's PATH; the key gets localTricksView",
+    reason: "collie trick list and the doctor's tricks row read each trick's switch, state, last run and last error, and the runner's PATH; the key gets localTricksView, a client token clientTricksView",
   },
   {
     method: "GET",
@@ -95,6 +97,29 @@ function listOf(value: JsonValue | undefined, view: (o: JsonObject) => JsonObjec
   });
 }
 
+/** The fields of a pane's status record (mux/program-status.ts `ProgramStatus`), each of its own type. */
+const PROGRAM_STATUS_FIELDS = {
+  state: str,
+  kind: str,
+  msg: str,
+  progress: num,
+  app: str,
+  title: str,
+} as const satisfies FieldTable;
+
+/** The fields of a pane's progress report (mux/pane-signals.ts `PaneProgressReport`). */
+const PANE_PROGRESS_FIELDS = {
+  state: str,
+  value: num,
+} as const satisfies FieldTable;
+
+/** The parent address of a relation (ADR 0204): the parent row's own address fields. */
+const RELATION_PARENT_FIELDS = {
+  paneId: str,
+  host: str,
+  session: str,
+} as const satisfies FieldTable;
+
 /**
  * The pane fields of the local view, and who reads each:
  *   - `paneId`, `kind`, `agent`, `hasSession`: cli/history.ts (doctor's agent-sessions and integration rows).
@@ -103,6 +128,12 @@ function listOf(value: JsonValue | undefined, view: (o: JsonObject) => JsonObjec
  *     (MEMBER, MUX, SEAT, HARNESS and ACTIVE columns, and the sort).
  * `workspaceLabel` can come from a terminal title a program set, and `model` is the harness's own
  * word; both are printed by `collie sessions`, so both stay.
+ *   - `programStatus`: the terminal client (collie-tui), which reads the snapshot through the local door.
+ *     It is the program's own report, the same kind of program-set text as `workspaceLabel`: cleaned and
+ *     capped by the adapter (mux/program-status.ts) and masked under COLLIE_REDACT before this view runs,
+ *     and its six fields are picked again here ({@link PROGRAM_STATUS_FIELDS}).
+ *   - `relation` (parent and source, no role) and `quietWhenDone`: collie-tui nests a child under its parent
+ *     and keeps a quiet child out of its unseen mark (ADR 0204). Both are the bridge's own verdict.
  */
 const PANE_FIELDS = {
   paneId: str,
@@ -116,6 +147,35 @@ const PANE_FIELDS = {
   workspaceLabel: str,
   workspaceNumber: num,
   lastActiveAt: num,
+  programStatus: (v) => {
+    const record = asJsonObject(v);
+    if (record === undefined) return undefined;
+    const picked = pickFields(record, PROGRAM_STATUS_FIELDS);
+    // A record is a record only with its state word; anything else is left out whole.
+    return picked.state === undefined ? undefined : picked;
+  },
+  // The pane's resolved parent (ADR 0204) WITHOUT its role: the role is a word a program wrote, and
+  // program-written text never reaches this view. A relation is a relation only with its parent's pane id.
+  relation: (v) => {
+    const record = asJsonObject(v);
+    if (record === undefined) return undefined;
+    const parent = asJsonObject(record.parent);
+    const picked = parent === undefined ? {} : pickFields(parent, RELATION_PARENT_FIELDS);
+    const source = str(record.source);
+    if (picked.paneId === undefined || source === undefined) return undefined;
+    return { parent: picked, source };
+  },
+  quietWhenDone: bool,
+  // The pane signals at `see` (ADR 0206, bridge/api/pane-reach.ts): a progress state with a percent, and
+  // the time of the newest bell. Numbers and a state word; `ports` is a `read` field and `clipboard` no
+  // client's, so neither is here.
+  paneProgress: (v) => {
+    const record = asJsonObject(v);
+    if (record === undefined) return undefined;
+    const picked = pickFields(record, PANE_PROGRESS_FIELDS);
+    return picked.state === undefined ? undefined : picked;
+  },
+  lastBellAt: num,
 } as const satisfies FieldTable;
 
 /** The session entry fields: cli/sessions.ts matches a pane to its entry and prints its mux. */
@@ -141,6 +201,9 @@ const UPDATE_FIELDS = {
   restartNeeded: bool,
   restartCommand: str,
 } as const satisfies FieldTable;
+
+/** The pane fields of the local view by name: the MCP `sessions` tool at `see` shows no other (bridge/api/mcp.test.ts). */
+export const LOCAL_PANE_FIELD_NAMES: readonly string[] = Object.keys(PANE_FIELDS);
 
 /**
  * `GET /api/snapshot` for the local key: the fields the CLI reads, and nothing else (see the field
@@ -174,6 +237,33 @@ const TRICK_FIELDS = {
 } as const satisfies FieldTable;
 
 /**
+ * Which trick fields of {@link TRICK_FIELDS} a CLIENT token gets on `GET /api/tricks`, at any level. Every
+ * field of the local table is named here, so a field added there does not compile until someone decides
+ * it for a client (and local-key.test.ts fails too). `false` is for program text:
+ *   - `error`: the trick's last error line can hold the end of the trick program's stderr, and a trick
+ *     that reads a session can quote it. `see` is lists and states, never such text. A client at `read`
+ *     or above reads the line, cleaned and masked, at `GET /api/tricks/parts` (bridge/tricks/read.ts).
+ */
+const TRICK_FIELDS_FOR_CLIENT = {
+  id: true,
+  on: true,
+  state: true,
+  lastRunAt: true,
+  error: false,
+  pending: true,
+} as const satisfies { readonly [Name in keyof typeof TRICK_FIELDS]: boolean };
+
+/** The client's trick table: the fields of {@link TRICK_FIELDS} marked `true` above, each with its own check. */
+const CLIENT_TRICK_FIELDS: FieldTable = Object.fromEntries(
+  Object.entries(TRICK_FIELDS).filter(([name]) => Object.entries(TRICK_FIELDS_FOR_CLIENT).some(([given, yes]) => given === name && yes)),
+);
+
+/** The trick fields of the local key's view, and of a client's: the tests hold the two tables together. */
+export const LOCAL_TRICK_FIELD_NAMES: readonly string[] = Object.keys(TRICK_FIELDS);
+export const CLIENT_TRICK_FIELD_NAMES: readonly string[] = Object.keys(CLIENT_TRICK_FIELDS);
+export const CLASSIFIED_TRICK_FIELD_NAMES: readonly string[] = Object.keys(TRICK_FIELDS_FOR_CLIENT);
+
+/**
  * `GET /api/tricks` for the local key: each trick's row (above), the runner's `path` (doctor prints
  * it) and `runsOn.lead` (trick list prints it). No parts, no About, no rules, no fields or values.
  */
@@ -181,6 +271,17 @@ export function localTricksView(reply: JsonObject): JsonObject {
   const out: JsonObject = { tricks: listOf(reply.tricks, (t) => pickFields(t, TRICK_FIELDS)) };
   const path = asJsonString(reply.path);
   if (path !== undefined) out.path = path;
+  const runsOn = asJsonObject(reply.runsOn);
+  if (runsOn !== undefined) out.runsOn = pickFields(runsOn, { lead: str });
+  return out;
+}
+
+/**
+ * `GET /api/tricks` for a client token, at every level: each trick's row without its error line
+ * ({@link TRICK_FIELDS_FOR_CLIENT}) and `runsOn.lead`. No runner PATH: that is the host's own CLI's.
+ */
+export function clientTricksView(reply: JsonObject): JsonObject {
+  const out: JsonObject = { tricks: listOf(reply.tricks, (t) => pickFields(t, CLIENT_TRICK_FIELDS)) };
   const runsOn = asJsonObject(reply.runsOn);
   if (runsOn !== undefined) out.runsOn = pickFields(runsOn, { lead: str });
   return out;

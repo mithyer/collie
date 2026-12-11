@@ -21,15 +21,39 @@ function strings(value: JsonValue | undefined): value is string[] {
   return Array.isArray(value) && value.every((item) => typeof item === "string");
 }
 
+/** A title or picture field of the machine: absent, null (cleared) or text. */
+function optionalText(value: JsonValue | undefined): boolean {
+  return value === undefined || value === null || typeof value === "string";
+}
+
+/**
+ * Validates the titles of the machine's terminals (schema 2): a map from the core's terminal address to a title and the
+ * Unix second it was given, exactly the shape the desktop's closed format accepts.
+ * @param value The `panes` member of a schema-2 layout.
+ * @returns Whether every entry has a text `alias` and, if present, a non-negative integer `at`, and nothing else.
+ */
+function validPanes(value: JsonValue | undefined): boolean {
+  if (value === undefined) return true;
+  if (!object(value)) return false;
+  return Object.values(value).every((pane) => object(pane)
+    && Object.keys(pane).every((key) => key === "alias" || key === "at")
+    && typeof pane.alias === "string"
+    && (pane.at === undefined || (typeof pane.at === "number" && Number.isSafeInteger(pane.at) && pane.at >= 0)));
+}
+
 /**
  * Validates the same closed schema that the desktop accepts, without dropping unknown fields.
- * @param value A possible schema-1 document.
+ * Schema 1 holds the workspace cards and their order; schema 2 adds the machine's own title and picture and the titles
+ * of its terminals. Cores that were set up before schema 2 still hold schema 1 documents, which stay readable.
+ * @param value A possible schema-1 or schema-2 document.
  * @returns Whether a desktop client can decode the entire document safely.
  */
 export function validDogrWorkspace(value: JsonValue | undefined): value is JsonObject {
-  if (!object(value) || Object.keys(value).some((key) => !["schema", "layout"].includes(key)) || value.schema !== 1 || !object(value.layout)) return false;
+  if (!object(value) || Object.keys(value).some((key) => !["schema", "layout"].includes(key)) || (value.schema !== 1 && value.schema !== 2) || !object(value.layout)) return false;
   const layout = value.layout;
-  if (Object.keys(layout).some((key) => !["order", "cards"].includes(key)) || !strings(layout.order) || !object(layout.cards)) return false;
+  const allowed = value.schema === 1 ? ["order", "cards"] : ["order", "cards", "alias", "emoji", "panes"];
+  if (Object.keys(layout).some((key) => !allowed.includes(key)) || !strings(layout.order) || !object(layout.cards)) return false;
+  if (!optionalText(layout.alias) || !optionalText(layout.emoji) || !validPanes(layout.panes)) return false;
   return Object.values(layout.cards).every((card) => object(card) && Object.entries(card).every(([key, item]) => {
     if (key === "tabs") return strings(item);
     return ["alias", "parent", "hollow"].includes(key) && (item === null || typeof item === "string");

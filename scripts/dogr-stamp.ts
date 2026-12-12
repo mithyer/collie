@@ -43,6 +43,7 @@ import { join } from "node:path";
 
 import { stampPackageJson, stampToml, tomlVersion } from "./release-tag.ts";
 import { stampDogrWorktreeRoute } from "./dogr-worktree-stamp.ts";
+import { stampDogrSeenSync } from "./dogr-seen-stamp.ts";
 import { stampDogrWorkspaceAdapter, stampDogrWorkspaceClient, stampDogrWorkspaceDecorators, stampDogrWorkspacesRoute } from "./dogr-workspaces-stamp.ts";
 
 /** `vX.Y.Z-dogr.N`: three plain numbers, then `-dogr.` and a counter with no leading zero. */
@@ -291,6 +292,8 @@ async function main(argv: readonly string[]): Promise<number> {
 				["bridge/mux/herdr-core/client.ts", stampDogrWorkspaceClient],
 				["bridge/mux/herdr-core/adapter.ts", stampDogrWorkspaceAdapter],
 				["bridge/mux/types.ts", stampDogrWorkspaceDecorators],
+				// The desktop's seen sync reads through the transport stamped above; its hook sits in the session setup.
+				["bridge/index.ts", stampDogrSeenSync],
 			] as const) changed.set(file, workspaceStamp(readFileSync(join(root, file), "utf8")));
 		} catch (error) {
 			console.error(`✗ dogr-stamp: ${String(error)}`);

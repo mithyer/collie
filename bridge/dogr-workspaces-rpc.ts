@@ -1,5 +1,5 @@
 // Optional Dogr transport carried through Collie's adapter decorators without changing upstream files.
-// TEST:bridge/dogr-workspaces-route.test.ts, scripts/dogr-workspaces-stamp.test.ts
+// TEST:bridge/dogr-workspaces-route.test.ts, bridge/dogr-seen.test.ts, scripts/dogr-workspaces-stamp.test.ts
 /* oxlint-disable anti-slop/no-runtime-typeof -- This module verifies one explicitly installed method at the adapter boundary. */
 import type { JsonObject, JsonValue } from "./json.ts";
 import type { HcRpc } from "./mux/herdr-core/client.ts";
@@ -9,11 +9,12 @@ import type { MuxAdapter } from "./mux/types.ts";
 export interface DogrWorkspaceRPC {
   /**
    * Calls the owning session through the adapter's existing connection.
-   * @param method One of the three workspace transport operations.
+   * @param method One of the workspace transport operations. `terminal.list` is a read that only the seen sync
+   *   (bridge/dogr-seen.ts) uses, to learn when each terminal's status last changed; no HTTP route reaches it.
    * @param params Fixed document parameters, never arbitrary HTTP input.
    * @returns The owning core's answer.
    */
-  dogrWorkspaceCall(method: "hello" | "doc.get" | "doc.set", params: JsonObject): Promise<JsonValue>;
+  dogrWorkspaceCall(method: "hello" | "doc.get" | "doc.set" | "terminal.list", params: JsonObject): Promise<JsonValue>;
 }
 
 /** Adapters/clients explicitly opt in; unsupported test doubles may omit the method. */

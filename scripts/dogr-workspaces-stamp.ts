@@ -27,11 +27,11 @@ export function stampDogrWorkspaceClient(source: string): string {
   return insert(source, "  private call(method: string, params: JsonObject = {}, timeoutMs = this.timeoutMs): Promise<JsonValue> {", `  // Dogr workspace RPC: the route fixes the document and validates all HTTP input.
   /**
    * Calls hello or the versioned Dogr document on this client's own session.
-   * @param method The restricted workspace operation.
+   * @param method The restricted workspace operation; terminal.list serves the seen sync (bridge/dogr-seen.ts) only.
    * @param params Fixed, validated document parameters.
    * @returns The owning core's answer.
    */
-  dogrWorkspaceCall(method: "hello" | "doc.get" | "doc.set", params: JsonObject): Promise<JsonValue> {
+  dogrWorkspaceCall(method: "hello" | "doc.get" | "doc.set" | "terminal.list", params: JsonObject): Promise<JsonValue> {
     return this.call(method, params);
   }
 

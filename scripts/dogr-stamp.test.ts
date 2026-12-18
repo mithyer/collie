@@ -220,6 +220,65 @@ function scratch(version: string): string {
 	writeFileSync(join(core, "client.ts"), "  private call(method: string, params: JsonObject = {}, timeoutMs = this.timeoutMs): Promise<JsonValue> {\n");
 	writeFileSync(join(core, "adapter.ts"), 'import { randomUUID } from "node:crypto";\n  async snapshot(): Promise<MuxSnapshot> {\n');
 	writeFileSync(join(root, "bridge/mux/types.ts"), "// THE MUX PORT — everything Collie needs from a multiplexer, in Collie's words.\n  return methods;\n");
+	// dogr-backend release stamping also transforms these 11 upstream files via DOGR_BACKEND_STAMPS.
+	const backendStandIns: readonly [string, string][] = [
+		[
+			"bridge/mux/registry.ts",
+			'import { herdrCoreMuxFactory } from "./herdr-core/adapter.ts";\nexport const MUX_ADAPTERS: readonly MuxAdapterFactory[] = [herdrMuxFactory, ternMuxFactory, tmuxMuxFactory, zellijMuxFactory, tuiosMuxFactory, durableMuxFactory, herdrCoreMuxFactory, rexMuxFactory];\n',
+		],
+		["bridge/beacon/env-markers.ts", "  {\n    // Rex exports\n"],
+		["bridge/config.ts", 'import { resolveMux } from "./mux/herdr-core/pick.ts";\nconst resolved = resolveMux(\n'],
+		["cli/context.ts", 'import { drivesHerdrCore } from "../bridge/mux/herdr-core/pick.ts";\nreturn drivesHerdrCore(\n'],
+		["cli/update.ts", 'import { drivesHerdrCore } from "../bridge/mux/herdr-core/pick.ts";\nreturn drivesHerdrCore(\n'],
+		["cli/lifecycle.ts", 'import { resolveMux } from "../bridge/mux/herdr-core/pick.ts";\nconst resolved = resolveMux(\n'],
+		[
+			"cli/mux.ts",
+			[
+				'import { herdrCoreInPlaceOfTui, lookForHerdrCore, type PickHost } from "../bridge/mux/herdr-core/pick.ts";',
+				"  return [probeHerdr(deps), probeHerdrCore(deps), probeTmux(deps), probeZellij(deps)].filter(",
+				'  if (look.kind !== "declined" || deps.files.exists(deps.ctx.socket)) return { kind: "refused", ...refused };',
+				"  const seen = `Also here: a herdr-core socket at ${look.socket}. It was not picked: ${look.reason}. To drive it:`;",
+				'  return { kind: "refused", ...refused, lines: [...refused.lines, "", seen, `  ${fixCommand(HERDR_CORE_MUX)}`] };',
+				"  if (mux !== HERDR_CORE_MUX) return null;",
+				"",
+			].join("\n"),
+		],
+		[
+			"cli/mux-list.ts",
+			'import { HERDR_CORE_MUX, herdrCoreSocketFor } from "../bridge/mux/herdr-core/adapter.ts";\n  [TMUX_MUX, probeTmux],\n',
+		],
+		[
+			"cli/setup-findings.ts",
+			'import { HERDR_CORE_MUX } from "../bridge/mux/herdr-core/adapter.ts";\n  if (settings.name === HERDR_CORE_MUX)\n',
+		],
+		[
+			"cli/doctor.ts",
+			'import { HERDR_CORE_MUX } from "../bridge/mux/herdr-core/adapter.ts";\n    // The programs in `sources.json`\n',
+		],
+		[
+			"cli/unit.ts",
+			[
+				'import { HERDR_CORE_MUX } from "../bridge/mux/herdr-core/adapter.ts";',
+				"  core: { session: string; socket: string } | null;",
+				"    core: coreOf(ctx),",
+				'function coreOf(ctx: CliContext): ServiceSpec["core"] {',
+				'  if ((ctx.env.COLLIE_MUX ?? "").trim() !== HERDR_CORE_MUX) return null;',
+				'  return { session: (ctx.env.HC_SESSION ?? "").trim(), socket: (ctx.env.HC_SOCKET ?? "").trim() };',
+				"}",
+				"  if (spec.core !== null) {",
+				"    env.COLLIE_MUX = HERDR_CORE_MUX;",
+				'    if (spec.core.session !== "") env.HC_SESSION = spec.core.session;',
+				'    if (spec.core.socket !== "") env.HC_SOCKET = spec.core.socket;',
+				"  }",
+				"",
+			].join("\n"),
+		],
+	];
+	for (const [rel, text] of backendStandIns) {
+		const path = join(root, rel);
+		mkdirSync(dirname(path), { recursive: true });
+		writeFileSync(path, text);
+	}
 	return root;
 }
 

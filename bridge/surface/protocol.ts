@@ -2990,15 +2990,17 @@ export function boxMatchesTail(box: string, prefix: string, lines: readonly stri
  * Whether a framed box holds the typed text: `all` of it ({@link boxMatches}), or, on a box at the
  * height where its profile scrolls the draft (`idle.frame.scroll` keeps the last rows,
  * {@link Frame.scrolled}), its `tail` ({@link boxMatchesTail}); null otherwise. A box that shows fewer
- * rows than that height shows its whole draft, so it is never compared by its tail, and neither is a
- * text written as one paste, which the harness may fold.
+ * rows than that height shows its whole draft, so it is never compared by its tail. A whole paste with
+ * no lifted images (`whole.images === 0`) that the harness kept literal and scrolled (agy 1.5.30 keeps
+ * 3 paragraphs of 800 characters literal and scrolls them to `> ↑ N more lines`) is compared by its tail
+ * the same way; a paste with lifted images is not.
  */
 function boxHolds(frame: Frame, prefix: string, lines: readonly string[], collapse: RegExp | null, whole: WholePaste | null): "all" | "tail" | null {
   const box = boxText(frame);
   // A scrolled box whose rows in view hold no text confirms nothing, by the whole compare or the tail.
   if (frame.scrolled === true && wsFree(box).length === 0) return null;
   if (boxMatches(box, prefix, lines, collapse, whole)) return "all";
-  return frame.scrolled === true && whole === null && boxMatchesTail(box, prefix, lines) ? "tail" : null;
+  return frame.scrolled === true && (whole === null || whole.images === 0) && boxMatchesTail(box, prefix, lines) ? "tail" : null;
 }
 
 /**
@@ -3031,6 +3033,11 @@ export function boxMatches(box: string, prefix: string, lines: readonly string[]
   return every !== undefined && boxMatchesForm(box, prefix, every.lines, collapse, { ...whole, images: every.images, lines: every.lines });
 }
 
+/** Whether a fold token's character count matches `raw` in either UTF-16 units or Unicode code points. */
+function charsMatch(got: number, raw: string): boolean {
+  return got === raw.length || got === [...raw].length;
+}
+
 /** {@link boxMatches} for one form of the box: the images taken off (`whole.images`) or none. */
 function boxMatchesForm(box: string, prefix: string, lines: readonly string[], collapse: RegExp | null, whole: WholePaste | null): boolean {
   let p = 0;
@@ -3047,7 +3054,7 @@ function boxMatchesForm(box: string, prefix: string, lines: readonly string[], c
     p = q;
     return true;
   };
-  const eatCollapse = (): boolean => {
+  const eatCollapse = (line: string): boolean => {
     if (collapse === null) return false;
     skip();
     collapse.lastIndex = p;
@@ -3055,11 +3062,55 @@ function boxMatchesForm(box: string, prefix: string, lines: readonly string[], c
     if (m === null || m.index !== p) return false;
     const lineCount = m.groups?.lines;
     if (lineCount !== undefined && Number(lineCount) > 1) return false;
+    const charCount = m.groups?.chars;
+    if (charCount !== undefined && !charsMatch(Number(charCount), line)) return false;
     p += m[0].length;
     return true;
   };
   if (!eat(prefix)) return false;
   if (whole !== null) {
+    const expected = whole.foldsLines === true ? lines.length : lines.length - 1;
+    const joined = lines.join("\n");
+    const expectedChars = joined.length;
+    const expectedCodePoints = [...joined].length;
+    const foldMatches = (m: RegExpExecArray | null, squeezed: boolean): boolean => {
+      if (m === null) return false;
+      const count = m.groups?.lines;
+      if (count !== undefined) return Number(count) === expected;
+      const chars = m.groups?.chars;
+      if (chars !== undefined) {
+        if (!squeezed) return charsMatch(Number(chars), joined);
+        const n = m.groups?.n;
+        if (n === undefined) return charsMatch(Number(chars), joined);
+        const digits = n + chars;
+        return [String(expectedChars), String(expectedCodePoints)].some((want) => digits.endsWith(want) && digits.length > want.length);
+      }
+      return lines.length === 1;
+    };
+    // First match with word-boundary spaces preserved (normalized to one space), so adjacent numeric
+    // groups separated by a space (agy's `#5 1001 chars`) never collide before checking the count.
+    const spaced = box.slice(p).trim().replace(/\s+/gu, " ");
+    let sp = 0;
+    const takeSpaced = (token: RegExp | null): RegExpExecArray | null => {
+      if (token === null) return null;
+      while (sp < spaced.length && spaced[sp] === " ") sp++;
+      const sticky = new RegExp(token.source, "uy");
+      sticky.lastIndex = sp;
+      const m = sticky.exec(spaced);
+      if (m !== null) sp += m[0].length;
+      return m;
+    };
+    let imagesOk = true;
+    for (let i = 0; i < whole.images; i++) {
+      if (takeSpaced(whole.image) === null) {
+        imagesOk = false;
+        break;
+      }
+    }
+    if (imagesOk) {
+      const m = whole.folds === false ? null : takeSpaced(collapse);
+      if (m !== null && sp === spaced.length) return foldMatches(m, false);
+    }
     // The tokens are read with all white space taken out, the box's and the pattern's: the box may wrap
     // inside a token (`+9 li` / `nes]`, ADR 0010).
     let squeezed = "";
@@ -3082,9 +3133,7 @@ function boxMatchesForm(box: string, prefix: string, lines: readonly string[], c
     for (let i = 0; i < whole.images; i++) if (take(whole.image) === null) return false;
     const after = q;
     const m = whole.folds === false ? null : take(collapse);
-    const count = m?.groups?.lines;
-    const expected = whole.foldsLines === true ? lines.length : lines.length - 1;
-    if (m !== null && q === squeezed.length && (count === undefined ? lines.length === 1 : Number(count) === expected)) return true;
+    if (m !== null && q === squeezed.length && foldMatches(m, true)) return true;
     p = at[after]!;
   }
   for (const line of lines) {
@@ -3092,7 +3141,7 @@ function boxMatchesForm(box: string, prefix: string, lines: readonly string[], c
     if (eat(line)) continue;
     p = at;
     // A whole paste folds whole or lands literally, never one line of it.
-    if (whole !== null || !eatCollapse()) return false;
+    if (whole !== null || !eatCollapse(line)) return false;
   }
   skip();
   return p === box.length;
@@ -7285,12 +7334,21 @@ export class SendProtocol {
       throw err;
     }
     const readsLeft = Math.max(PROBE_BACK_MIN_READS, budget.reads - typed.reads);
+    const backReads = Math.max(readsLeft, typed.reads);
+    const remainingMs = Math.max(0, budget.ms - spent);
+    // Give Backspace at least PROBE_BACK_MIN_READS reads and at least as many reads and as much time as the probe glyph took to show.
+    const backMs = Math.max(PROBE_BACK_FLOOR_MS, remainingMs, spent);
     // An agent that drew the probe late, or that is busy with a turn the send queues into, draws the Backspace as late as
     // the character: its half reads as patiently as the late window did, or a probe it showed ends
     // `probe_failed` on its Backspace (pi in a long session, 2026-11-26).
     const patient = shownLate || this.queuedInTurn(state, s0);
-    if (patient) this.stretch(state, LATE_PROBE.ms);
-    const backBound = patient ? LATE_BACK : { reads: readsLeft, ms: Math.max(PROBE_BACK_FLOOR_MS, budget.ms - spent) };
+    if (patient) {
+      this.stretch(state, LATE_PROBE.ms);
+    } else {
+      const extraMs = Math.max(0, backMs - remainingMs);
+      if (extraMs > 0) this.stretch(state, extraMs);
+    }
+    const backBound = patient ? LATE_BACK : { reads: backReads, ms: backMs };
     // Never less than one read's time: a half cut to its first gap slept and never read.
     const back = await this.poll(state, "probe", backBound, (snap) => {
       if (s0.frame !== null) {

@@ -52,7 +52,8 @@ describe("pi adapter routing", () => {
     // the focused multi capture and nine styled reads of pi 1.6.0 (the input row focused, left, wrapped).
     // Gentle Shell's side rail (issue 710, upstream) adds the 4.6.0 consent capture beside it and nine derived
     // screens: three dialogs beside the rail, each with its pointer moved, and the same three with no rail.
-    expect(lifted).toHaveLength(114);
+    // pi-permission-system's dialog adds its live pair (pi/permission.ts, 2026-12-12).
+    expect(lifted).toHaveLength(116);
   });
 
   it.each([

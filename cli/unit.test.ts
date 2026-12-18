@@ -554,7 +554,7 @@ describe("the stable copy a macOS binary install runs", () => {
   });
 
   test("the instance marker still follows the program", () => {
-    expect(bridgeCommand({ ...INSTALLED, launcher: COPY, instance: "v1" })).toEqual([
+    expect(bridgeCommand({ ...INSTALLED, launcher: COPY, instance: "collie-v1" })).toEqual([
       COPY,
       "_exec-bridge",
       "--instance",

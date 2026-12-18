@@ -42,6 +42,7 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { stampPackageJson, stampToml, tomlVersion } from "./release-tag.ts";
+import { DOGR_BACKEND_STAMPS } from "./dogr-backend-stamp.ts";
 import { stampDogrWorktreeRoute } from "./dogr-worktree-stamp.ts";
 import { stampDogrSeenSync } from "./dogr-seen-stamp.ts";
 import { stampDogrWorkspaceAdapter, stampDogrWorkspaceClient, stampDogrWorkspaceDecorators, stampDogrWorkspacesRoute } from "./dogr-workspaces-stamp.ts";
@@ -295,6 +296,10 @@ async function main(argv: readonly string[]): Promise<number> {
 				// The desktop's seen sync reads through the transport stamped above; its hook sits in the session setup.
 				["bridge/index.ts", stampDogrSeenSync],
 			] as const) changed.set(file, workspaceStamp(readFileSync(join(root, file), "utf8")));
+			// Dogr backend (`dgrn`) adapter and CLI hooks, stamped from new files without editing upstream in Git.
+			for (const [file, backendStamp] of DOGR_BACKEND_STAMPS) {
+				changed.set(file, backendStamp(changed.get(file) ?? readFileSync(join(root, file), "utf8")));
+			}
 		} catch (error) {
 			console.error(`✗ dogr-stamp: ${String(error)}`);
 			return 1;

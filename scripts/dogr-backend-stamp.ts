@@ -195,6 +195,16 @@ export function stampDogrBackendDoctor(source: string): string {
   );
 }
 
+/** Add `mux_endpoint_dogr_backend` to `bridge/config-schema.ts`. */
+export function stampDogrBackendConfigSchema(source: string): string {
+  return insertBefore(
+    source,
+    "\n  // ── access ──",
+    `  // Dogr backend: mux endpoint setting.\n  {\n    key: "mux_endpoint_dogr_backend",\n    env: "COLLIE_MUX_ENDPOINT_DOGR_BACKEND",\n    section: "mux",\n    kind: "string",\n    default: "",\n    doc: "The dogr-backend socket to drive. Empty takes the socket dgrn itself dials: DGRN_SOCKET, else the DGRN_SESSION socket under XDG_RUNTIME_DIR or an existing /run/user/<uid>, else in the session state directory.",\n    configField: "muxEndpoint",\n  },\n`,
+    "bridge/config-schema.ts",
+  );
+}
+
 /** Pass through `DGRN_SESSION` / `DGRN_SOCKET` in `cli/unit.ts`. */
 export function stampDogrBackendUnit(source: string): string {
   const imported = replaceExact(
@@ -234,6 +244,7 @@ export const DOGR_BACKEND_STAMPS: readonly (readonly [string, (source: string) =
   ["bridge/mux/registry.ts", stampDogrBackendRegistry],
   ["bridge/beacon/env-markers.ts", stampDogrBackendEnvMarkers],
   ["bridge/config.ts", stampDogrBackendConfig],
+  ["bridge/config-schema.ts", stampDogrBackendConfigSchema],
   ["cli/context.ts", stampDogrBackendContext],
   ["cli/update.ts", stampDogrBackendUpdate],
   ["cli/lifecycle.ts", stampDogrBackendLifecycle],

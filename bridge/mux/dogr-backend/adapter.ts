@@ -203,7 +203,7 @@ export class DogrBackendMux implements MuxAdapter {
 /**
  * dogr-backend's entry in the mux registry (`MUX_ADAPTERS`).
  *
- * `endpoint` is `COLLIE_MUX_ENDPOINT_DOGR_BACKEND`; blank falls back to `defaultDgrnSocket`
+ * `endpoint` uses the multiplexer endpoint override (`COLLIE_MUX_ENDPOINT_<MUX>`); blank falls back to `defaultDgrnSocket`
  * (`DGRN_SOCKET` / `DGRN_SESSION`).
  */
 export const dogrBackendMuxFactory: MuxAdapterFactory = {

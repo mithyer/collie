@@ -47,7 +47,7 @@ export function defaultDgrnSocket(
 
 /**
  * Resolve the dogr-backend socket for an explicit endpoint or the default environment rule.
- * @param endpoint Value of `COLLIE_MUX_ENDPOINT_DOGR_BACKEND`, or empty string for default.
+ * @param endpoint Value of `COLLIE_MUX_ENDPOINT_<MUX>` for `dogr-backend`, or empty string for default.
  * @param env Process environment.
  * @returns Socket path to dial.
  * TEST:bridge/mux/dogr-backend/dogr-backend.test.ts[dgrnSocketFor]

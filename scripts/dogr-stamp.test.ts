@@ -212,7 +212,9 @@ function scratch(version: string): string {
 		const seenAnchors = spot.file === "bridge/index.ts"
 			? 'import { MachineAlertStore } from "./machine-alerts.ts";\n  if (guarded) {\n    engine.onUpdate((s) =>\n      askPush.observe(\n'
 			: "";
-		writeFileSync(path, `// stand-in\n${spot.text}\n${worktreeAnchors}${seenAnchors}`);
+		// Config schema is also stamped by dogr-backend-stamp with the mux endpoint row.
+		const schemaAnchors = spot.file === "bridge/config-schema.ts" ? "\n  // ── access ──\n" : "";
+		writeFileSync(path, `// stand-in\n${spot.text}\n${worktreeAnchors}${seenAnchors}${schemaAnchors}`);
 	}
 	// Workspace release stamping also checks the existing core client and adapter before writing.
 	const core = join(root, "bridge/mux/herdr-core");

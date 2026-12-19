@@ -1,5 +1,6 @@
 import { panePlace } from "./pane-name.ts";
 import { pushName, stripControlChars } from "./push-name.ts";
+import type { NamePartsPane, PushNameParts } from "./push-name-parts.ts";
 import { pushTitle, type PushTitleCode, type PushTitleDetail } from "./push-titles.ts";
 import { assemblePushMessage, type PushRoute, type PushWords } from "./push-parts.ts";
 import { paneTopic, type PushMessage } from "./push.ts";
@@ -62,6 +63,8 @@ export interface HerdSummary extends PushWords, Pick<PushRoute, "paneId" | "reno
   renotify: boolean;
   /** How many alerts are outstanding: this slot's share of the app icon's badge. */
   badge: number;
+  /** What a phone names the one pane from (Dogr, `push-name-parts.ts`); absent for a digest and without `namePartsOf`. */
+  nameParts?: PushNameParts;
 }
 
 export interface NotifySink {
@@ -132,7 +135,12 @@ export function makeNotifySink(
     if (topic !== undefined) route.topic = topic;
     return route;
   };
-  const toMessage = (s: HerdSummary, tag: string, topic?: string): PushMessage => assemblePushMessage(wordsOf(s), routeFor(s, tag, topic));
+  const toMessage = (s: HerdSummary, tag: string, topic?: string): PushMessage => {
+    const msg = assemblePushMessage(wordsOf(s), routeFor(s, tag, topic));
+    // Dogr: the pane's name parts ride beside the words and the route, and change neither.
+    if (s.nameParts !== undefined) msg.nameParts = s.nameParts;
+    return msg;
+  };
   return {
     render: (s) => {
       if (mute.isMuted()) return;
@@ -226,6 +234,8 @@ interface Alert {
    * an answer, so seeing the pane retracts it like a finished one ({@link retractSeen}).
    */
   error?: true;
+  /** What a phone names the pane from (Dogr, `push-name-parts.ts`), taken at the transition. */
+  nameParts?: PushNameParts;
 }
 
 /** Whether seeing the pane is the end of this alert: a finished pane, or one that stopped on an error. */
@@ -325,6 +335,9 @@ export class NotificationCoordinator<H = unknown> {
     // The delay per kind, read when an alert is armed. Absent: `delayMs` for every kind. (Dogr's per-phone
     // rules; it sits after `wordsFor` so upstream's positional callers stay as they are.)
     private readonly delayFor?: NotifyDelayFor,
+    // What a phone names a pane from (Dogr, `push-name-parts.ts` `pushNameParts`), read when an alert
+    // is armed and sent with a single pane's push. Absent: no push carries them, as upstream has it.
+    private readonly namePartsOf?: (pane: NamePartsPane) => PushNameParts | undefined,
   ) {
     this.individualShown = individual();
   }
@@ -362,6 +375,8 @@ export class NotificationCoordinator<H = unknown> {
       // every other member of `AgentStatus`, so this branch cannot be entered with one.
       status: to as NotifiableStatus,
     };
+    const nameParts = this.namePartsOf?.(agent);
+    if (nameParts !== undefined) alert.nameParts = nameParts;
     if (cause === "ask" && to === "blocked") {
       alert.ask = true;
       if (askText !== undefined) alert.askText = cleanAskText(askText);
@@ -545,7 +560,9 @@ export class NotificationCoordinator<H = unknown> {
   /** What one agent's alert says on its own: the summary of one, and the whole of an individual one. */
   private single(paneId: string, a: Alert, renotify: boolean): HerdSummary {
     // One agent → deep-link straight to its pane on tap.
-    return { ...titleOf(a), body: bodyOf(a), ...routeOf(paneId, renotify, 1) };
+    const summary: HerdSummary = { ...titleOf(a), body: bodyOf(a), ...routeOf(paneId, renotify, 1) };
+    if (a.nameParts !== undefined) summary.nameParts = a.nameParts;
+    return summary;
   }
 
   private cancelPending(id: string): void {

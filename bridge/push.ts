@@ -5,6 +5,7 @@ import { join } from "node:path";
 import type { Config } from "./config.ts";
 import type { PushTitleCode, PushTitleDetail } from "./push-titles.ts";
 import { redactText } from "./redact.ts";
+import { maskNameParts, type PushNameParts } from "./push-name-parts.ts";
 import { renderKind, type GateRender, type RenderGate } from "./notify-rules.ts";
 
 // Optional Web Push (VAPID). Zero hard dependency: if `web-push` isn't installed or VAPID keys
@@ -504,6 +505,11 @@ export interface PushMessage {
   renotify?: boolean;
   /** How many alerts a herd slot holds: the phone adds every slot's up for the app icon's badge. */
   badge?: number;
+  /**
+   * What the Dogr app names the one pane of the push from (`push-name-parts.ts`): the facts its row's
+   * first line reads. Only on a single pane's push; the service worker ignores it.
+   */
+  nameParts?: PushNameParts;
 }
 
 /**
@@ -533,6 +539,8 @@ export function pushPayloadData(msg: PushMessage): PushPayloadData {
 export function redactPushMessage(message: PushMessage): PushMessage {
   const out: PushMessage = { ...message };
   if (message.body !== undefined) out.body = redactText(message.body);
+  // Dogr: the parts a phone names the pane from are words too, so they are masked the same way.
+  if (message.nameParts !== undefined) out.nameParts = maskNameParts(message.nameParts, redactText);
   if (message.title === undefined) return out;
   const title = redactText(message.title);
   if (title === message.title) return out;

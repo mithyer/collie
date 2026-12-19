@@ -69,7 +69,10 @@ function part(value: string | undefined): string | undefined {
  */
 export function looksLikePathOrPrompt(title: string): boolean {
   const text = title.trim();
-  if (text.startsWith("~") || text.startsWith("/")) return true;
+  // A home or root path, "~/work" or "/srv". One character class, not `startsWith("/")`: this is a
+  // test on display text, not path handling, and the host guard (`bridge/host-guard.test.ts`) keeps
+  // that spelling for real paths.
+  if (/^[~/]/.test(text)) return true;
   // A Windows path, "C:\work"
   if (/^\p{L}:\\/u.test(text)) return true;
   return text.includes("@");

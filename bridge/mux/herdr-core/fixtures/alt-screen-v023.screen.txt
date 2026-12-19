@@ -1,0 +1,2 @@
+red bold green orange blue
+italic underline inverse

@@ -82,24 +82,50 @@ function withoutBlankTail(rows: readonly string[]): readonly string[] {
   return rows.slice(0, end);
 }
 
-/** The screen part of a first paint, checked in its own right: the form of the paint and of every escape in it, with no plain read
- * beside it. What it returns is only as good as the proof the caller makes against a plain read (styledSnapshot, styledRead).
- * @param paint The first paint as decoded UTF-8 text, in the screen-only form (whatever follows its end marker is cut off here).
- * @param size The terminal's size and status report count.
- * @returns The styled grid and its rows as text (right-trimmed of spaces), or null when the form or an escape is not known.
+/** Home plus clear screen: how hc 0.1.22 opens the screen part of a first paint, and, when it has scrollback to
+ * show, the history part before it as well. */
+const CLEAR_SCREEN = `${ESC}[H${ESC}[2J`;
+/** Alternate-screen switch: hc appends the active alternate screen after the main screen when a program uses mode 47, 1047 or 1049. */
+const ENTER_ALT = `${ESC}[?1049h`;
+
+/**
+ * Checks that the bytes before `ESC[?1049h` open with hc's reset prologue and clear-screen
+ * boundary (optionally with a main-screen history block) and leave no unclosed OSC sequence,
+ * so the alternate-screen marker is a real buffer switch rather than part of an unexpected form.
+ *
+ * @param beforeAlt Paint text preceding the single `ESC[?1049h` marker.
+ * @returns True when the preceding main-screen section has the measured structure.
  */
-function readScreenPart(paint: string, size: SnapshotSize): { readonly grid: string; readonly textRows: readonly string[] } | null {
-  if (!Number.isInteger(size.cols) || !Number.isInteger(size.rows) || size.cols <= 0 || size.rows <= 0) return null;
-  const paintEnd = firstPaintEnd(paint, size.reports);
-  if (paintEnd === null) return null;
-  paint = paint.slice(0, paintEnd);
-  const clear = paint.indexOf("\x1b[2J");
-  const home = clear < 0 ? -1 : paint.indexOf("\x1b[H", clear + 4);
-  if (home < 0) return null;
+function validMainBeforeAlt(beforeAlt: string): boolean {
+  const first = beforeAlt.indexOf(CLEAR_SCREEN);
+  if (first < 0) return false;
+  if (beforeAlt.slice(0, first).replace(PREFIX_CONTROL, "") !== "") return false;
+  const second = beforeAlt.indexOf(CLEAR_SCREEN, first + CLEAR_SCREEN.length);
+  if (second >= 0 && beforeAlt.indexOf(CLEAR_SCREEN, second + CLEAR_SCREEN.length) >= 0) return false;
+  const main = beforeAlt.slice((second >= 0 ? second : first) + CLEAR_SCREEN.length);
+  const mainHome = main.indexOf(`${ESC}[H`);
+  if (mainHome < 0 || main.slice(0, mainHome).replace(PREFIX_CONTROL, "") !== "") return false;
+  // Strip known terminated metadata so an `ESC[?1049h` swallowed inside an unclosed OSC title still fails.
+  return !main.replace(METADATA, "").includes(`${ESC}]`);
+}
+
+/**
+ * Validates one rendered screen section (`<prefix>ESC[H<grid><cursor><tail>`) and extracts its grid.
+ *
+ * @param section Either the full main-screen paint or the alternate-screen slice starting at `ESC[?1049h`.
+ * @param home Index of the `ESC[H` that opens the cell grid inside `section`.
+ * @param size The terminal's size and status report count.
+ * @returns The styled grid and right-trimmed plain rows, or `null` when any escape or bound fails.
+ */
+function readScreenBody(
+  section: string,
+  home: number,
+  size: SnapshotSize,
+): { readonly grid: string; readonly textRows: readonly string[] } | null {
   // Only the reset/mode/tab-stop setup seen before the formatter's home. Unknown setup declines.
-  const prefix = paint.slice(0, home).replace(PREFIX_CONTROL, "");
+  const prefix = section.slice(0, home).replace(PREFIX_CONTROL, "");
   if (prefix !== "") return null;
-  const body = paint.slice(home + 3);
+  const body = section.slice(home + 3);
   const cursor = CURSOR.exec(body);
   if (cursor === null) return null;
   const grid = body.slice(0, cursor.index).replace(/\r\n/g, "\n");
@@ -134,6 +160,40 @@ function readScreenPart(paint: string, size: SnapshotSize): { readonly grid: str
   return { grid, textRows: textRows.map((row) => row.replace(/ +$/u, "")) };
 }
 
+/** The screen part of a first paint, checked in its own right: the form of the paint and of every escape in it, with no plain read
+ * beside it. When the terminal is on the alternate screen (`ESC[?1049h`), hc writes the main screen first and then the
+ * alternate screen without an extra `ESC[2J`, so only the alternate screen is returned and proved against the plain read.
+ * What it returns is only as good as the proof the caller makes against a plain read (styledSnapshot, styledRead).
+ * TEST:snapshot.test.ts[an alternate-screen first paint from hc 0.1.23]
+ * @param paint The first paint as decoded UTF-8 text, in the screen-only form (whatever follows its end marker is cut off here).
+ * @param size The terminal's size and status report count.
+ * @returns The styled grid and its rows as text (right-trimmed of spaces), or null when the form or an escape is not known.
+ */
+function readScreenPart(paint: string, size: SnapshotSize): { readonly grid: string; readonly textRows: readonly string[] } | null {
+  if (!Number.isInteger(size.cols) || !Number.isInteger(size.rows) || size.cols <= 0 || size.rows <= 0) return null;
+  const paintEnd = firstPaintEnd(paint, size.reports);
+  if (paintEnd === null) return null;
+  paint = paint.slice(0, paintEnd);
+  const alt = paint.indexOf(ENTER_ALT);
+  if (alt >= 0) {
+    if (paint.indexOf(ENTER_ALT, alt + ENTER_ALT.length) >= 0) return null;
+    const altPart = paint.slice(alt);
+    // hc 0.1.15 places `ESC[?1049h` directly in the single setup prefix after `ESC[H ESC[2J`
+    // (no main screen before it). Only split on the hc 0.1.23 form that emits the main screen
+    // first and opens the alternate screen with `ESC[?1049h ESC[!p` and no extra `ESC[2J`.
+    if (altPart.startsWith(`${ENTER_ALT}${ESC}[!p`)) {
+      if (!validMainBeforeAlt(paint.slice(0, alt))) return null;
+      const home = altPart.indexOf(`${ESC}[H`);
+      if (home < 0) return null;
+      return readScreenBody(altPart, home, size);
+    }
+  }
+  const clear = paint.indexOf(`${ESC}[2J`);
+  const home = clear < 0 ? -1 : paint.indexOf(`${ESC}[H`, clear + 4);
+  if (home < 0) return null;
+  return readScreenBody(paint, home, size);
+}
+
 /** Rendered text + SGR only, or null when the snapshot cannot prove the plain read's whole grid.
  * The separate reads are not atomic: mismatched text or dimensions must not produce styled facts.
  */
@@ -155,10 +215,6 @@ export function styledSnapshot(
       textTrimmed.some((row, i) => row !== plainTrimmed[i])) return null;
   return part.grid;
 }
-
-/** Home plus clear screen: how hc 0.1.22 opens the screen part of a first paint, and, when it has scrollback to
- * show, the history part before it as well. */
-const CLEAR_SCREEN = `${ESC}[H${ESC}[2J`;
 
 /** Whether a piece of a paint is blank: nothing but spaces once the SGR is gone. */
 const blankPiece = (piece: string): boolean => /^ *$/u.test(stripSgr(piece));
@@ -201,6 +257,9 @@ export function styledRead(
   const paintEnd = firstPaintEnd(paint, size.reports);
   if (paintEnd === null) return null;
   paint = paint.slice(0, paintEnd);
+  // Alternate-screen paints carry the main screen (and any main history) before `ESC[?1049h`; only the
+  // alternate screen matches a screen read, while a stitched history read stays plain via the row check.
+  if (paint.includes(`${ENTER_ALT}${ESC}[!p`)) return styledSnapshot(paint, read, size);
   const first = paint.indexOf(CLEAR_SCREEN);
   const second = first < 0 ? -1 : paint.indexOf(CLEAR_SCREEN, first + CLEAR_SCREEN.length);
   // No pair, or one: the screen part alone (this is also every paint made without history).

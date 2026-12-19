@@ -46,6 +46,7 @@ import { REAL_SIGNAL_TIMERS, withPaneSignals } from "./pane-signals-mux.ts";
 import { LinkHostProof, linkHostCandidates, resolveAll } from "./link-host.ts";
 import { ProgramNotifier } from "./pane-notify.ts";
 import { pushName } from "./push-name.ts";
+import { pushNameParts } from "./push-name-parts.ts";
 import { mintClipboardId, PaneSignalStore, tailnetOf } from "./pane-signals-store.ts";
 import { gitBinary } from "./changes.ts";
 import { withWorktreeCapability } from "./worktree-capability.ts";
@@ -2318,6 +2319,8 @@ const makeSession: SessionFactory = (name, endpoint, isPrimary) => {
     () => notifyPrefs.current().individual,
     waiting === null ? undefined : (paneId) => (wordsOn() ? waiting.get(paneId) : undefined),
     notifyDelay,
+    // Dogr: a single pane's push says what the phone names the pane from (push-name-parts.ts).
+    pushNameParts,
   );
   // A pane whose adapter raises asks as data (ADR 0100) does not push on its way into `blocked`: the
   // ask guard decides, once per ask, after each poll. Every other pane, and every other transition,

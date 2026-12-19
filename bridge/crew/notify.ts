@@ -8,6 +8,7 @@ import {
   type PushSender,
 } from "../notifications.ts";
 import type { PushMessage } from "../push.ts";
+import { pushNameParts } from "../push-name-parts.ts";
 import { askFloodMessage, AskPush } from "../durable/ask-push.ts";
 import { DEFAULT_GUARD_SESSION } from "../durable/guard.ts";
 import type { AgentStatus, AgentView, CrewMode, PaneWire } from "../types.ts";
@@ -228,6 +229,7 @@ export class PeerNotifier<H = unknown> {
         this.deps.individual,
         undefined, // `wordsFor`: a crew member's panes push with no words, as upstream has it
         this.deps.delayFor,
+        pushNameParts, // Dogr: the phone names a member's pane from these, as it does a lead's own
       ),
       statuses: new Map<string, AgentStatus>(),
     } satisfies HostEntry<H>;

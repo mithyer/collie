@@ -141,6 +141,8 @@ describe("PeerNotifier — a peer's alerts on the lead's phone", () => {
       renotify: true,
       badge: 1,
       host: "laptop",
+      // Dogr: what the phone names the member's pane from (push-name-parts.ts)
+      nameParts: { agent: "claude", folder: "collie" },
     });
     // `session` does NOT ride it — a peer's merged pane names no session, and the sweep reads that
     // peer's primary (§5's "absent → primary").

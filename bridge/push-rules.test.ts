@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { loadConfig } from "./config.ts";
 import type { JsonObject } from "./json.ts";
 import { defaultPhoneRules, type EventRule, type PhoneRules, RulesGate, RulesStore } from "./notify-rules.ts";
-import { CLEAR_BURST_MS, Push } from "./push.ts";
+import { CLEAR_BURST_MS, Push, subscriptionHosts } from "./push.ts";
 import type { PushMessage, PushSender, SendOptions, StoredSubscription } from "./push.ts";
 
 // The seam between push.ts and the per-phone rules: what each subscription is sent, when, and what a
@@ -53,7 +53,7 @@ type Sent = { endpoint: string; body: JsonObject; options: SendOptions };
 
 /** A Push with the real gate, phones named by endpoint and pairing label, and a recording sender. */
 async function rig(
-  phones: { endpoint: string; device?: string; rules?: PhoneRules; alertOnly?: boolean }[],
+  phones: { endpoint: string; device?: string; rules?: PhoneRules; alertOnly?: boolean; hosts?: string[] }[],
   options: { bridgeDelayMs?: number; withGate?: boolean; revisions?: number[] } = {},
 ) {
   const cfg = { ...loadConfig(), stateDir: await tempDir() };
@@ -85,6 +85,7 @@ async function rig(
   for (const p of phones) {
     const row: StoredSubscription = { endpoint: p.endpoint, keys: { p256dh: "p", auth: "a" }, device: p.device };
     if (p.alertOnly === true) row.alertOnly = true;
+    if (p.hosts !== undefined) row.hosts = p.hosts;
     push["subs"].set(p.endpoint, row);
     if (p.device !== undefined && p.rules !== undefined) await store.set(p.device, p.rules);
   }
@@ -345,6 +346,81 @@ describe("Push and a client that cannot take an alert back", () => {
     // Registering the same endpoint again without the flag takes it away: the registration is the truth.
     await push.addSubscription({ endpoint: "https://relay.example/v1/push/x", keys }, {});
     expect(push["subs"].get("https://relay.example/v1/push/x")?.alertOnly).toBeUndefined();
+  });
+});
+
+// A phone that keeps a crew member's card but no card of the lead registers with `hosts`, and gets
+// the alerts of those members only (StoredSubscription.hosts).
+describe("Push and a registration for some crew members only", () => {
+  const keys = { p256dh: "p", auth: "a" };
+
+  test("the row gets its members' alerts and not the lead's own or another member's; a plain row gets all", async () => {
+    const { push, shown } = await rig([
+      { endpoint: "browser", device: "mac" },
+      { endpoint: "app", device: "pixel", alertOnly: true, hosts: ["mb24"] },
+    ]);
+    await push.send(alert("collie:herd:p1"));
+    await push.send({ ...alert("collie:herd:h:mb24:p2", "w1:p2"), host: "mb24" });
+    await push.send({ ...alert("collie:herd:h:mb9:p3", "w1:p3"), host: "mb9" });
+    expect(shown("browser").map((x) => x.body.tag)).toEqual([
+      "collie:herd:p1",
+      "collie:herd:h:mb24:p2",
+      "collie:herd:h:mb9:p3",
+    ]);
+    expect(shown("app").map((x) => x.body.tag)).toEqual(["collie:herd:h:mb24:p2"]);
+  });
+
+  test("a left-out alert neither waits nor reminds on that row", async () => {
+    const { push, clock, shown } = await rig([
+      { endpoint: "app", device: "pixel", alertOnly: true, hosts: ["mb24"], rules: rules({ blocked: { waitSec: 60 } }) },
+    ]);
+    await push.send(alert("collie:herd:p1"));
+    expect(push["parked"].get("app")?.size ?? 0).toBe(0);
+    await clock.advance(10 * 60_000);
+    expect(shown("app")).toHaveLength(0);
+  });
+
+  test("a machine alert follows the machine it names, and the lead's update alert is left out", async () => {
+    const { push, shown } = await rig([
+      { endpoint: "browser", device: "mac" },
+      { endpoint: "app", device: "pixel", alertOnly: true, hosts: ["mb24"] },
+    ]);
+    const load = (machine: string): PushMessage => ({
+      type: "machine",
+      tag: `collie:machine:${machine}:cpu`,
+      title: "CPU",
+      body: "busy",
+      machine,
+      target: "machine",
+    });
+    await push.send(load("mb24"));
+    await push.send(load("lead"));
+    await push.send({ type: "update", tag: "collie:update", title: "Update", body: "new" });
+    expect(shown("browser")).toHaveLength(3);
+    expect(shown("app").map((x) => x.body.tag)).toEqual(["collie:machine:mb24:cpu"]);
+  });
+
+  test("the list is what the registration says, and it survives a restart", async () => {
+    const { push } = await rig([]);
+    await push.addSubscription({ endpoint: "https://relay.example/v1/push/x", keys }, { hosts: ["mb24"] });
+    expect(push["subs"].get("https://relay.example/v1/push/x")?.hosts).toEqual(["mb24"]);
+    const again = new Push(push["cfg"], () => Promise.resolve());
+    await again.loadStore();
+    expect(again["subs"].get("https://relay.example/v1/push/x")?.hosts).toEqual(["mb24"]);
+    // Registering the same endpoint without the list takes it away: the row gets every alert again.
+    await push.addSubscription({ endpoint: "https://relay.example/v1/push/x", keys }, {});
+    expect(push["subs"].get("https://relay.example/v1/push/x")?.hosts).toBeUndefined();
+  });
+
+  test("subscriptionHosts reads absent, valid and malformed lists", () => {
+    expect(subscriptionHosts(undefined)).toBeUndefined();
+    expect(subscriptionHosts(["mb24", "mb9", "mb24"])).toEqual(["mb24", "mb9"]);
+    expect(subscriptionHosts([])).toBeNull();
+    expect(subscriptionHosts("mb24")).toBeNull();
+    expect(subscriptionHosts(["mb24", 7])).toBeNull();
+    expect(subscriptionHosts([""])).toBeNull();
+    expect(subscriptionHosts(["x".repeat(201)])).toBeNull();
+    expect(subscriptionHosts(Array.from({ length: 65 }, (_, n) => `m${n}`))).toBeNull();
   });
 });
 

@@ -65,6 +65,15 @@ export interface StoredSubscription extends PushSubscription {
    * itself on a seen read, so the clear owes the badge nothing either way.
    */
   badges?: boolean;
+  /**
+   * The crew members this row wants alerts of, by their crew id (the `host` of a relayed alert), and
+   * nothing else: no alert of the lead's own panes and no update alert of the lead. Set by the Dogr
+   * app for a phone that keeps a member's card but no card of the lead, so the lead does not wake it
+   * for machines it no longer shows. A machine-load alert counts as the machine it names. Absent on
+   * every row a browser registers, so those get every alert exactly as before. Clears are never
+   * filtered: a row only ever gets the clear of a slot it was sent.
+   */
+  hosts?: string[];
 }
 
 /** What a registration knows about itself beyond the subscription — see {@link Push.addSubscription}. */
@@ -87,6 +96,45 @@ export interface SubscriptionMeta {
   alertOnly?: boolean;
   /** Whether the page has the Badging API ({@link StoredSubscription.badges}). */
   badges?: boolean;
+  /** Only the alerts of these crew members ({@link StoredSubscription.hosts}); checked by {@link subscriptionHosts}. */
+  hosts?: string[];
+}
+
+/** At most this many crew ids in one registration's {@link StoredSubscription.hosts}. */
+const SUBSCRIPTION_HOSTS_MAX = 64;
+/** At most this long a crew id in {@link StoredSubscription.hosts}; a longer one is not an id. */
+const SUBSCRIPTION_HOST_LENGTH_MAX = 200;
+
+/**
+ * Reads the `hosts` field of a registration or a stored row ({@link StoredSubscription.hosts}).
+ *
+ * @param value The field as it came from the request body or the file, or undefined when absent.
+ * @returns `undefined` when the field is absent (every alert), `null` when it is there but not a
+ *   non-empty list of non-empty strings within the limits, else the ids in their first order without
+ *   repeats.
+ */
+// TEST: push-rules.test.ts
+export function subscriptionHosts(value: JsonValue | undefined): string[] | null | undefined {
+  if (value === undefined) return undefined;
+  if (!Array.isArray(value) || value.length === 0 || value.length > SUBSCRIPTION_HOSTS_MAX) return null;
+  const hosts: string[] = [];
+  for (const item of value) {
+    if (typeof item !== "string" || item === "" || item.length > SUBSCRIPTION_HOST_LENGTH_MAX) return null;
+    if (!hosts.includes(item)) hosts.push(item);
+  }
+  return hosts;
+}
+
+/**
+ * Whether a row wants an alert that belongs to `host` ({@link StoredSubscription.hosts}).
+ *
+ * @param sub The subscription row.
+ * @param host The crew member the alert belongs to, or undefined for the sending collie's own.
+ * @returns True for every row without a host list, else only when the list names `host`.
+ */
+function wantsHost(sub: StoredSubscription, host: string | undefined): boolean {
+  if (sub.hosts === undefined) return true;
+  return host !== undefined && sub.hosts.includes(host);
 }
 
 /**
@@ -137,6 +185,9 @@ function coerceStored(v: JsonValue | undefined): StoredSubscription | null {
   if (o.closesOwn === true) row.closesOwn = true;
   if (o.alertOnly === true) row.alertOnly = true;
   if (typeof o.badges === "boolean") row.badges = o.badges;
+  // A malformed list on disk is dropped rather than the row: the row then gets every alert, as before the field existed.
+  const hosts = subscriptionHosts(o.hosts);
+  if (hosts !== null && hosts !== undefined) row.hosts = hosts;
   return row;
 }
 
@@ -630,6 +681,8 @@ export class Push {
     // Like the two above, what this registration says and nothing carried over from an earlier one.
     if (meta.alertOnly === true) row.alertOnly = true;
     if (meta.badges !== undefined) row.badges = meta.badges;
+    // The crew filter too: a registration without it gets every alert again.
+    if (meta.hosts !== undefined && meta.hosts.length > 0) row.hosts = [...meta.hosts];
     this.subs.set(sub.endpoint, row);
     // A re-subscribe is fresh evidence even when the endpoint string is unchanged — the device just
     // told us it wants pushes, so it doesn't inherit the failure history of its predecessor.
@@ -746,9 +799,22 @@ export class Push {
     // A machine alert is the one push a visible app does not stand in for (web/src/lib/push-decision.ts),
     // so it is never held; a clear without a slot has nothing to hold.
     if (msg.type === "machine") {
-      this.log(msg.type, msg.tag, [...this.subs.values()].map((sub) => `${deviceName(sub)} sent`));
-      for (const sub of this.subs.values()) this.count(sub, "render");
-      await this.broadcast(body, options, msg.tag);
+      // A load alert belongs to the machine it names, so a row that wants only some crew members
+      // gets the alerts of those machines and not the lead's.
+      const owner = msg.host ?? msg.machine;
+      const verdicts: string[] = [];
+      const to: StoredSubscription[] = [];
+      for (const sub of this.subs.values()) {
+        if (!wantsHost(sub, owner)) {
+          verdicts.push(`${deviceName(sub)} skipped (another crew member's)`);
+          continue;
+        }
+        this.count(sub, "render");
+        verdicts.push(`${deviceName(sub)} sent`);
+        to.push(sub);
+      }
+      this.log(msg.type, msg.tag, verdicts);
+      await this.broadcast(to, body, options, msg.tag);
       return;
     }
     if (msg.type === "clear") {
@@ -779,7 +845,7 @@ export class Push {
       msg.type === undefined && this.gate !== undefined
         ? { kind: renderKind(msg.titleCode), paneId: msg.paneId, session: msg.session }
         : undefined;
-    await this.sendRender(body, options, msg.tag ?? "", msg.type ?? "render", msg.badge, judged);
+    await this.sendRender(body, options, msg.tag ?? "", msg.type ?? "render", msg.badge, judged, msg.host);
   }
 
   /** Convenience for a one-off render (used by the manual push-test script). */
@@ -794,12 +860,19 @@ export class Push {
     tag: string,
     kind: string,
     badge: number | undefined,
-    render?: GateRender,
+    render: GateRender | undefined,
+    host: string | undefined,
   ): Promise<void> {
     const now = this.clock.now();
     const out: StoredSubscription[] = [];
     const verdicts: string[] = [];
     for (const sub of this.subs.values()) {
+      // A row that wants only some crew members never sees another machine's alert: not now, not after
+      // a wait and not as a reminder, so it is left out before any of those is decided.
+      if (!wantsHost(sub, host)) {
+        verdicts.push(`${deviceName(sub)} skipped (another crew member's)`);
+        continue;
+      }
       if (this.gate !== undefined && render !== undefined) {
         // A newer render for the slot supersedes whatever this device was still waiting to be sent.
         this.parked.get(sub.endpoint)?.delete(tag);
@@ -1176,9 +1249,22 @@ export class Push {
     return this.tally;
   }
 
-  private async broadcast(body: PushBody, options: SendOptions, tag: string | undefined): Promise<void> {
+  /**
+   * Deliver one body to the given rows at once, with no hold and no rules (a machine-load alert).
+   *
+   * @param subs The rows to send to, already chosen by the caller.
+   * @param body The payload.
+   * @param options The delivery options.
+   * @param tag The notification slot, or undefined for none.
+   */
+  private async broadcast(
+    subs: readonly StoredSubscription[],
+    body: PushBody,
+    options: SendOptions,
+    tag: string | undefined,
+  ): Promise<void> {
     const names = tag === undefined ? [] : [tag];
-    await this.deliver([...this.subs.values()].map((sub) => ({ sub, body, options, names })));
+    await this.deliver(subs.map((sub) => ({ sub, body, options, names })));
   }
 
   /** Deliver each body to its subscription, then prune and evict from what came back. */

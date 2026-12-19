@@ -204,7 +204,7 @@ import {
 } from "./prompt-binding.ts";
 import { MAX_BIND_COLUMN, type ColumnRange } from "../web/src/lib/column-range.ts";
 import { MAX_TAIL_LINES } from "../web/src/lib/tail-lines.ts";
-import type { Push, PushMessage, PushSubscription } from "./push.ts";
+import { type Push, type PushMessage, type PushSubscription, subscriptionHosts } from "./push.ts";
 import { RefreshCoalescer } from "./refresh.ts";
 import { herdTagFor, selectView, type SessionRegistry, type SessionRuntime, widenedPanes } from "./sessions.ts";
 import type { Snooze } from "./snooze.ts";
@@ -4925,6 +4925,10 @@ export function startServer(opts: {
           return text("bad subscription", 400);
         }
         if (!isPushSubscription(body)) return text("bad subscription", 400);
+        // The Dogr app's crew filter (StoredSubscription.hosts): absent means every alert, a malformed
+        // list is refused rather than read as "every alert", which is the opposite of what was asked.
+        const hosts = subscriptionHosts(asJsonRecord(body)?.hosts);
+        if (hosts === null) return text("bad subscription", 400);
         // The device comes from the bearer token, never from the body: it is what joins this row
         // to the same device's polls (bridge/push.ts § the three rules), and a body could name any.
         await push.addSubscription(body, {
@@ -4934,6 +4938,7 @@ export function startServer(opts: {
           closesOwn: asJsonRecord(body)?.closesOwn === true,
           alertOnly: asJsonRecord(body)?.alertOnly === true,
           badges: subscribeBadges(body),
+          hosts,
         });
         return secure(new Response(null, { status: 204 }));
       }
@@ -5054,7 +5059,12 @@ export function startServer(opts: {
         if (req.method === "GET") {
           // `rules: null` says "never uploaded": the phone then shows the defaults and the bridge
           // judges this phone by its bridge-wide prefs alone.
-          return json({ rules: notifyRules.get(label) ?? null, defaults: defaultPhoneRules() }, encoding);
+          // `subscribeHosts` says this bridge honours the `hosts` list of a push registration
+          // (StoredSubscription.hosts); an older one ignores it, and the phone reads its absence as "cannot".
+          return json(
+            { rules: notifyRules.get(label) ?? null, defaults: defaultPhoneRules(), subscribeHosts: true },
+            encoding,
+          );
         }
         if (req.method === "PUT" || req.method === "POST") {
           let body: JsonValue;
@@ -5071,7 +5081,8 @@ export function startServer(opts: {
           // New rules can switch an event off for this phone: re-arm what is pending or showing.
           for (const rt of registry.all()) rt.notifications.applyPrefs();
           peerNotifier?.applyPrefs();
-          return json({ rules }, encoding);
+          // The same promise as the GET above, where the phone looks for it right before it subscribes.
+          return json({ rules, subscribeHosts: true }, encoding);
         }
         if (req.method === "DELETE") {
           await notifyRules.forget(label);

@@ -8,6 +8,7 @@ import { type CrewRuntimeMarker, crewRuntimePath, parseMarker } from "../bridge/
 import { linuxStartMs } from "../bridge/journal/process-start.ts";
 import { bridgeRunsBehind } from "./bridge-behind.ts";
 import { runningVersionOf } from "./snapshot-read.ts";
+import { RUNNER_DIR } from "./stable-runner.ts";
 import type { Exec, Files } from "./sys.ts";
 import { parseTaskXml, windowsPathKey } from "./task-scheduler.ts";
 import { agentFileInUse, taskFilePath, unitFilePath, unitName } from "./unit.ts";
@@ -94,8 +95,8 @@ export function serviceRunsInstall(deps: Pick<SiblingDeps, "ctx" | "files" | "ex
   return binary !== null && isInstallBinary(binary, installRoot, deps.host);
 }
 
-/** The service definition file of `who` on this host's tier, or null where the tier keeps none. */
-function definitionFile(deps: Pick<SiblingDeps, "ctx" | "files" | "exec" | "host">, who: ServiceOwner): string | null {
+/** The service definition file of `who` on this host's tier, or null where the tier keeps none. Exported for `cli/dogr-siblings.ts`. */
+export function definitionFile(deps: Pick<SiblingDeps, "ctx" | "files" | "exec" | "host">, who: ServiceOwner): string | null {
   const tier = supervisionTier(deps.exec, deps.host, deps.ctx.env);
   if (tier === "systemd") return unitFilePath(deps.ctx.home, who.instance);
   // Either label's agent (ADR 0196): the one on disk is the one that runs this instance.
@@ -116,6 +117,8 @@ export function isInstallBinary(binary: string, installRoot: string, host: Host)
   const name = win ? binaryName(host).toLowerCase() : binaryName(host);
   const found = key(binary);
   if (found === `${root}/bin/${name}` || found === `${root}/current/bin/${name}`) return true;
+  // DOGR: the stable copy a macOS binary install's launch agent runs (`cli/stable-runner.ts`).
+  if (found === `${root}/${RUNNER_DIR}/bin/${name}`) return true;
   const prefix = `${root}/versions/`;
   if (!found.startsWith(prefix)) return false;
   const rest = found.slice(prefix.length);

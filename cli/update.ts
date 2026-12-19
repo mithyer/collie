@@ -75,6 +75,7 @@ import {
 import { resolveStateDir } from "../bridge/config.ts";
 import { installLockInstance, installLockSentence, installRootOf as installRootOfCode } from "../bridge/install-lock-file.ts";
 import { serviceBinary, serviceRunsInstall, serviceStopped, type SiblingBridge, staleSiblingLines, unitStateWord } from "./sibling-bridges.ts";
+import { type DogrSiblingSeam, followSiblings, readSiblingPins } from "./dogr-siblings.ts";
 import { bridgeRunsBehind, installedFilesVersion } from "./bridge-behind.ts";
 import { instanceCommand } from "../bridge/instance-command.ts";
 import type { RestartVerdict } from "./snapshot-read.ts";
@@ -197,6 +198,12 @@ export interface UpdateDeps extends BuildDeps {
    * sibling whose bridge answers an older build is behind (`bridgeRunsBehind`).
    */
   siblings?: (installRoot: string, a: { readonly audience: CommandAudience; readonly installed: string }) => Promise<readonly SiblingBridge[]>;
+  /**
+   * DOGR: the other instances of this install by their service definitions (`cli/dogr-siblings.ts`):
+   * the version folders they still name, which the sweep after an update keeps, and the restart of the
+   * ones an update left on an older build. Absent: neither (the tests that do not ask for it).
+   */
+  dogrSiblings?: DogrSiblingSeam;
 }
 
 /** End the verb on a nothing-to-take verdict, and tell whoever asked ({@link UpdateDeps.nothingToTake}). */
@@ -2957,7 +2964,13 @@ function lastStableKept(
  * from. A failure here is a warning — a successful update must not report failure because a stale
  * directory was busy.
  */
-function collectOldVersions(deps: UpdateDeps, layout: BinaryLayout, keepVersion: string): void {
+function collectOldVersions(
+  deps: UpdateDeps,
+  layout: BinaryLayout,
+  keepVersion: string,
+  // DOGR: the folders other instances of this install still run from (`cli/dogr-siblings.ts`).
+  siblingPins: ReadonlySet<string> = new Set(),
+): void {
   const asked = Number.parseInt(deps.ctx.env.COLLIE_KEEP_VERSIONS ?? "", 10);
   const keep = Number.isFinite(asked) && asked >= 1 ? asked : 2;
   // Newest first, the version just installed excluded — it is `current` and is retained by
@@ -2965,7 +2978,7 @@ function collectOldVersions(deps: UpdateDeps, layout: BinaryLayout, keepVersion:
   const candidates = installedVersions(deps, layout)
     .filter((v) => v !== keepVersion)
     .toReversed();
-  const guards = new Set([keepVersion, layout.version, currentVersionDir(deps, layout) ?? keepVersion]);
+  const guards = new Set([keepVersion, layout.version, currentVersionDir(deps, layout) ?? keepVersion, ...siblingPins]);
   // THE LAST STABLE BUILD, while on Edge (M60 spec 01): kept beside the live and previous builds,
   // and never counted against `keep`, so "Go back now" is a flip and not a download.
   const lastStable = lastStableKept(
@@ -3352,6 +3365,8 @@ export function pruneVersions(
   deps: UpdateDeps,
   layout: BinaryLayout,
   keep: number = KEEP_VERSIONS,
+  // DOGR: the folders other instances of this install still run from (`cli/dogr-siblings.ts`).
+  siblingPins: ReadonlySet<string> = new Set(),
 ): string[] {
   const git = deps.ctx.root;
   const at = currentVersionDir(deps, layout);
@@ -3363,7 +3378,7 @@ export function pruneVersions(
   const lastStable =
     live === null ? null : lastStableKept(deps, live, newestFirst.filter((v) => v.complete && v.dir !== at));
   const others = newestFirst.filter((v) => v.dir !== at && v.dir !== lastStable);
-  const doomed = at === null ? others.slice(keep) : others.slice(Math.max(0, keep - 1));
+  const doomed = (at === null ? others.slice(keep) : others.slice(Math.max(0, keep - 1))).filter((v) => !siblingPins.has(v.dir));
   const removed: string[] = [];
   for (const v of doomed) {
     try {
@@ -4210,6 +4225,11 @@ async function driveRunner(deps: UpdateDeps, a: ApplyArgs, layout: BinaryLayout)
   // restarted process. Infinite until a restart happens, so nothing passes before one.
   let restartedAt = Number.POSITIVE_INFINITY;
 
+  // DOGR (`cli/dogr-siblings.ts`, rule A): the version folders the other instances of this install
+  // still run from, read before anything moves. The sweep keeps them; `null` (they could not be read)
+  // sweeps nothing this time. A rollback or a switch sweeps nothing anyway.
+  const siblingPins = runActionOf(a) === undefined ? await readSiblingPins(deps.dogrSiblings, layout.versionsDir) : new Set<string>();
+
   const run = await driveApply(
     {
       flip: flipTo,
@@ -4237,8 +4257,9 @@ async function driveRunner(deps: UpdateDeps, a: ApplyArgs, layout: BinaryLayout)
         // A rollback prunes nothing: the version it left is the one most likely wanted back. A
         // switch down neither: the Edge build it left is the one a volunteer may want again.
         if (runActionOf(a) !== undefined) return;
-        if (a.kind === "binary") collectOldVersions(deps, layout, a.to);
-        else pruneVersions(deps, layout);
+        if (siblingPins === null) return;
+        if (a.kind === "binary") collectOldVersions(deps, layout, a.to, siblingPins);
+        else pruneVersions(deps, layout, KEEP_VERSIONS, siblingPins);
       },
       logTail: () =>
         serviceLogTail(deps, unitName(deps.ctx.instance), logFilePath(deps.ctx.configDir, deps.ctx.instance)),
@@ -4271,9 +4292,27 @@ async function driveRunner(deps: UpdateDeps, a: ApplyArgs, layout: BinaryLayout)
     nudgeHooks(deps, collieBinary(layout.currentLink, deps.host));
     syncSkill(deps, collieBinary(layout.currentLink, deps.host));
     syncLinks(deps, collieBinary(layout.currentLink, deps.host));
+    const landed = a.version === "" ? a.to.replace(/^v/, "") : a.version;
+    // DOGR (`cli/dogr-siblings.ts`, rule B): after an update (not a rollback or a switch) the other
+    // instances of this install still on an older build are restarted onto this one.
+    const followed =
+      runActionOf(a) === undefined
+        ? await followSiblings(deps.dogrSiblings, {
+            installRoot: layout.installRoot,
+            versionsDir: layout.versionsDir,
+            binary: collieBinary(layout.currentLink, deps.host),
+            targetDir: a.to,
+            version: landed,
+            audience: audienceOf(deps),
+          })
+        : { lines: [], tried: [] };
     // The other instances of this install, on the terminal and in the record's log the update card
-    // shows. Text only: their services are theirs to restart.
-    const notes = await siblingLines(deps, layout.installRoot, a.version === "" ? a.to.replace(/^v/, "") : a.version);
+    // shows. Text only: their services are theirs to restart. (DOGR: one that rule B already tried has
+    // its own line above, so upstream's line about it is left out.)
+    const stale = (await siblingLines(deps, layout.installRoot, landed)).filter(
+      (line) => !followed.tried.some((name) => line.includes(`the instance ${name} `)),
+    );
+    const notes = [...followed.lines, ...stale];
     for (const line of notes) deps.io.out(line);
     if (notes.length > 0) {
       try {

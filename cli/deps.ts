@@ -1,7 +1,7 @@
 import { HOST } from "../bridge/host.ts";
 import { cmdRestart, type LifecycleDeps } from "./lifecycle.ts";
 import type { Io } from "./io.ts";
-import type { SiblingContext } from "./sibling-bridges.ts";
+import type { SiblingContext, SiblingDeps } from "./sibling-bridges.ts";
 import { type CliContext, type InstanceFolder, instanceAmbient, loadContext } from "./context.ts";
 import type { Ui } from "./render.ts";
 import { cmdServe } from "./serve.ts";
@@ -90,6 +90,20 @@ function loadSibling(folder: InstanceFolder): CliContext | null {
 }
 
 /**
+ * DOGR: the sibling seams `cli/dogr-siblings.ts` reads with, the same load and the same health read as
+ * the `siblings` reader of {@link updateDeps}.
+ *
+ * @param deps This run's lifecycle seams.
+ * @returns The seams for `siblingPins` and `restartBehindSiblings`.
+ */
+async function dogrSiblingDeps(deps: LifecycleDeps): Promise<SiblingDeps> {
+  const { identityHeader, readOwnSnapshot } = await import("./snapshot-read.ts");
+  const health = (sibling: SiblingContext) =>
+    readOwnSnapshot({ ctx: sibling, files: realFiles, fetch: (url, init) => fetch(url, init) }, { extraHeaders: identityHeader({ ctx: sibling }), path: "/api/health" });
+  return { ...deps, load: loadSibling, health };
+}
+
+/**
  * `update`'s dependencies: the lifecycle set plus `restart`, injected so the update tests can drive
  * the whole post-pull half without a service manager anywhere near them.
  */
@@ -114,6 +128,12 @@ export function updateDeps(io: Io): UpdateDeps {
       const health = (sibling: SiblingContext) =>
         readOwnSnapshot({ ctx: sibling, files: realFiles, fetch: (url, init) => fetch(url, init) }, { extraHeaders: identityHeader({ ctx: sibling }), path: "/api/health" });
       return findSiblingBridges({ ...deps, load: loadSibling, health }, installRoot, a);
+    },
+    // DOGR: the other instances of this install follow an update (`cli/dogr-siblings.ts`). Imported on
+    // first use, like the reader above.
+    dogrSiblings: {
+      pins: async (versionsDir) => (await import("./dogr-siblings.ts")).siblingPins(await dogrSiblingDeps(deps), versionsDir),
+      follow: async (a) => (await import("./dogr-siblings.ts")).restartBehindSiblings(await dogrSiblingDeps(deps), a),
     },
     arch: process.arch,
     // The detached updater's clock, wait and identity (M15/04). Real here; `cli/update.test.ts`

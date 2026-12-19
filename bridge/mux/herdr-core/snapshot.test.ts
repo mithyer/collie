@@ -278,3 +278,42 @@ describe("a paint and a plain read that are not cut at the same row (hc 0.1.22)"
     expect(styledRead(paint, { text: lacking, complete: true }, bounds)).toBeNull();
   });
 });
+
+describe("an alternate-screen first paint from hc 0.1.23", () => {
+  const path = join(import.meta.dirname, "fixtures", "alt-screen-v023");
+  const paint = readFileSync(`${path}.paint.ansi`, "utf8");
+  const screen = { text: readFileSync(`${path}.screen.txt`, "utf8"), complete: true };
+  const altSize = { cols: 200, rows: 120, reports: 0 };
+
+  test("keeps alternate-screen colours and attributes without leaking the main screen", () => {
+    expect(paint).toContain("\x1b[?1049h");
+    const grid = styledRead(paint, screen, altSize);
+    expect(grid).not.toBeNull();
+    expect(visibleRows(grid!)).toEqual(screen.text.split("\n").map((row) => row.trimEnd()));
+    expect(grid).not.toContain("main row");
+    expect(stripSgr(grid!)).not.toContain("\x1b");
+    const spans = parseAnsi(grid!);
+    expect(spans.find((span) => span.text === "red")).toMatchObject({ fg: "var(--ansi-1)" });
+    expect(spans.find((span) => span.text === "bold green")).toMatchObject({ fg: "var(--ansi-2)", bold: true });
+    expect(spans.find((span) => span.text === "orange")).toMatchObject({ fg: "rgb(255,135,0)" });
+    expect(spans.find((span) => span.text === "blue")).toMatchObject({ fg: "rgb(97,175,239)" });
+    expect(spans.find((span) => span.text === "italic")).toMatchObject({ italic: true });
+    expect(spans.find((span) => span.text === "underline")).toMatchObject({ underline: true });
+    expect(spans.find((span) => span.text === "inverse")).toMatchObject({ inverse: true });
+  });
+
+  test("keeps alternate-screen styling when main-screen history precedes it", () => {
+    const withMainHistory = paint.replace(
+      "\x1b[H\x1b[2J",
+      "\x1b[H\x1b[2J\x1b[4:3mhist row\x1b[0m\r\n" + "\n".repeat(altSize.rows) + "\x1b[H\x1b[2J",
+    );
+    expect(styledRead(withMainHistory, screen, altSize)).toBe(styledRead(paint, screen, altSize));
+  });
+
+  test("refuses a second alternate-screen switch, unclosed main OSC, unknown alt mode or mismatched plain read", () => {
+    expect(styledRead(paint.replace("\x1b[?1049h", "\x1b[?1049h\x1b[?1049h"), screen, altSize)).toBeNull();
+    expect(styledRead(paint.replace("\x1b]2;alt-title\x1b\\", "\x1b]2;unclosed"), screen, altSize)).toBeNull();
+    expect(styledRead(paint.replace("\x1b[?1049h\x1b[!p", "\x1b[?1049h\x1b[?6h\x1b[!p"), screen, altSize)).toBeNull();
+    expect(styledRead(paint, { text: "main row 1\nmain row 2", complete: true }, altSize)).toBeNull();
+  });
+});

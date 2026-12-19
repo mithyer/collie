@@ -212,6 +212,17 @@ more rows than the pane holds stayed plain too. Three facts:
    HcClient treats that read as styleable (`styleable`), because the proof checks every row; any other
    incomplete read (`how: "screen"`, a full-screen program) stays plain, and so does a screen read.
 
+**Alternate screen (hc 0.1.23, captured 2026-12-19, `fixtures/alt-screen-v023`).** When a terminal
+is on the alternate screen (mode 47, 1047 or 1049), hc's first paint writes the main screen first
+(with any main-screen history when `history > 0`), then `ESC[?1049h`, soft reset, modes and tab stops,
+`ESC[H`, the alternate grid (no extra `ESC[2J`), cursor and metadata. Before Collie handled that form,
+any pane on the alternate screen fell back to plain monochrome text while sibling panes on the main
+screen kept their colours. `snapshot.ts` now validates the main-screen boundary (prologue, 1 or 2
+`ESC[H ESC[2J` pairs, no unclosed OSC before `ESC[?1049h`, and only one `ESC[?1049h`), runs the same
+escape and pending-wrap checks on the alternate screen slice, and proves its rows against the plain
+read. A stitched read with more rows than the screen (`how: "stitched"`) still stays plain because the
+paint does not carry alternate-screen scrollback.
+
 **hc 0.1.22 differs in two measured ways** (captured 2026-11-23, `fixtures/shell-colors-v022`).
 The first paint starts with CAN (0x18) before `ESC [ ! p`, and both `terminal.read { lines: 0 }`
 and the paint stop at the last non-blank row (3 rows on a 200 × 120 terminal), where 0.1.15 kept

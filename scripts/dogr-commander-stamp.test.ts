@@ -11,12 +11,14 @@ import { member } from "../bridge/crew/fixtures.ts";
 import { CrewRegistry } from "../bridge/crew/registry.ts";
 import type { JsonObject, JsonValue } from "../bridge/json.ts";
 import { parseTerminal } from "../bridge/mux/herdr-core/client.ts";
-import { muxOk } from "../bridge/mux/types.ts";
+import { declareCapabilities } from "../bridge/mux/capabilities.ts";
+import { muxAck, muxOk, type MuxAck } from "../bridge/mux/types.ts";
 import { NotifyPrefsStore } from "../bridge/notify-prefs.ts";
 import { filePairingIo, PairingStore } from "../bridge/pairing.ts";
 import { Push } from "../bridge/push.ts";
 import { SessionRegistry, type SessionParts } from "../bridge/sessions.ts";
 import { Snooze } from "../bridge/snooze.ts";
+import type { AgentView, PaneWire } from "../bridge/types.ts";
 import type { UpdateMonitor } from "../bridge/update.ts";
 import { DOGR_COMMANDER_STAMPS } from "./dogr-commander-stamp.ts";
 
@@ -42,6 +44,12 @@ describe("the stamps", () => {
     });
   }
 });
+
+/** A stand-in with only what a test reads; `Partial` keeps each supplied member checked. */
+function stub<T>(impl: Partial<T>): T {
+  // SAFETY: no other member is reached by the tests below.
+  return impl as T;
+}
 
 /** The stamped copy of the bridge and the folder of the server's state. */
 let copy = "";
@@ -112,6 +120,166 @@ describe("a pane that runs the commander, after the stamp", () => {
   });
 });
 
+describe("text for a commander, after the stamp", () => {
+  type Protocol = typeof import("../bridge/surface/protocol.ts");
+  /** What the multiplexer says about the pane. */
+  interface Said {
+    readonly agent?: string;
+    readonly status: "idle" | "working" | "blocked" | "done" | "unknown";
+    readonly blockedBy?: "error";
+  }
+  /** An open question. */
+  const ASKS: Said = { status: "blocked" };
+  /** Every state in which a text goes in. */
+  const OPEN: readonly Said[] = [{ status: "working" }, { status: "idle" }, { status: "done" }, { status: "unknown" }, { status: "blocked", blockedBy: "error" }];
+
+  /** The stamped Send Protocol over a fake pane that shows a shell's rows, in which no reader finds a question. */
+  async function rigOf(said: Said) {
+    // SAFETY: the copies are the same modules with the stamps in them, which change no exported type.
+    const { rig, shellText } = (await import(join(copy, "bridge/surface/protocol.rig.ts"))) as typeof import("../bridge/surface/protocol.rig.ts");
+    // SAFETY: as above.
+    const { muxSendStatus } = (await import(join(copy, "bridge/surface/protocol.ts"))) as Protocol;
+    const made = rig({ mode: "generic", harness: said.agent ?? "dgrm", muxStatus: () => muxSendStatus(said), storeDir: mkdtempSync(join(state, "sends-")) });
+    made.pane.fixed = shellText();
+    return made;
+  }
+
+  test("a send or a command into an open question is refused agent_blocked, with nothing written", async () => {
+    for (const [mode, text] of [["send", "yes"], ["command", "/yes"]] as const) {
+      const { pane, send } = await rigOf(ASKS);
+      const answer = await send(text, { mode, fromPhone: true });
+      expect(answer.receipt).toMatchObject({ outcome: "refused", reason: "agent_blocked", keys: [] });
+      expect(answer.offers).toEqual(["keys"]);
+      // The person's override does not go past it either.
+      const over = await send(text, { mode, fromPhone: true, override: true, rowsHash: "offered" });
+      expect(over.receipt?.reason).toBe("agent_blocked");
+      expect([pane.calls, pane.keysSeen]).toEqual([[], []]);
+    }
+  });
+
+  test("no other mode writes into an open question", async () => {
+    for (const mode of ["append", "replace", "submit", "discard"] as const) {
+      const { pane, send } = await rigOf(ASKS);
+      const answer = await send("yes", { mode, fromPhone: true, override: true, rowsHash: "offered" });
+      expect([mode, answer.receipt?.outcome]).toEqual([mode, "refused"]);
+      expect([pane.calls, pane.keysSeen]).toEqual([[], []]);
+    }
+  });
+
+  test("in every other state it is sent as before, and other panes are left alone", async () => {
+    for (const said of [...OPEN, { agent: "some-tool", status: "blocked" } satisfies Said]) {
+      const { pane, send } = await rigOf(said);
+      const answer = await send("yes", { fromPhone: true });
+      expect([said, answer.receipt?.outcome, pane.keysSeen]).toEqual([said, "sent", ["Enter"]]);
+    }
+  });
+
+  test("the data road does not lead around an open question", async () => {
+    for (const said of [ASKS, { status: "idle" } satisfies Said]) {
+      const { deps, pane } = await rigOf(said);
+      // SAFETY: as above.
+      const { SendProtocol } = (await import(join(copy, "bridge/surface/protocol.ts"))) as Protocol;
+      let asked = 0;
+      const door = stub<NonNullable<ConstructorParameters<typeof SendProtocol>[0]["data"]>["door"]>({
+        partOf: () => {
+          asked++;
+          return null;
+        },
+      });
+      const protocol = new SendProtocol({ ...deps, data: { enabled: () => true, door } });
+      const answer = await protocol.handle({ id: "made-up-request-1", text: "yes", mode: "send" }, { session: "main", paneId: "%1", harness: "dgrm" });
+      const open = said.status === "idle";
+      expect([answer.receipt?.outcome, asked, pane.keysSeen.length]).toEqual(open ? ["sent", 1, 1] : ["refused", 0, 0]);
+    }
+  });
+
+  /** One request to the stamped server, whose only pane is `t1`, and what was written into the terminal beside the protocol. */
+  async function posted(said: Said, action: "reply" | "keys", body: JsonObject) {
+    // SAFETY: as above.
+    const { startServer } = (await import(join(copy, "bridge/server.ts"))) as typeof import("../bridge/server.ts");
+    const { protocol, pane } = await rigOf(said);
+    const wrote: string[] = [];
+    const ack = (what: string): Promise<MuxAck> => {
+      wrote.push(what);
+      return Promise.resolve(muxAck());
+    };
+    const herdr = stub<SessionParts["herdr"]>({
+      listSessions: () => Promise.resolve(muxOk([])),
+      typeText: (_pane, text) => ack(`text:${text}`),
+      writeKeys: (_pane, keys) => ack(`keys:${keys.join("+")}`),
+      capabilities: declareCapabilities({ supports: ["typeText", "sendKeys"], topologyLatency: { kind: "push" } }),
+    });
+    const view = stub<AgentView>({ paneId: "t1", agent: "dgrm", kind: "agent", cwd: "/w", workspaceId: "sp-1", tabId: "tb-1", ...said });
+    const parts = (): SessionParts => ({
+      herdr,
+      engine: stub<SessionParts["engine"]>({
+        current: () => ({ agents: [view], shellPanes: [], workspaces: [], tabs: [], bridge: "connected" }),
+        noteAttention: () => undefined,
+        noteInput: () => undefined,
+        pokeNow: () => undefined,
+        stop: () => undefined,
+      }),
+      poker: stub<SessionParts["poker"]>({ stop: () => undefined }),
+      notifications: stub<SessionParts["notifications"]>({ clearAll: () => undefined }),
+      send: protocol,
+    });
+    const cfg = { ...loadConfig({ HOME: state, COLLIE_STATE_DIR: state }), host: "127.0.0.1", port: 0 };
+    const pairing = new PairingStore(filePairingIo(mkdtempSync(join(state, "pair-"))));
+    const { token } = await pairing.enrolApproved("phone");
+    const server = startServer({
+      cfg,
+      registry: new SessionRegistry({ configRoot: state, primarySocketPath: join(state, "herdr.sock"), factory: parts, multiSession: false }),
+      push: new Push(cfg),
+      snooze: new Snooze(cfg),
+      notifyPrefs: new NotifyPrefsStore(cfg),
+      updateMonitor: stub<UpdateMonitor>({}),
+      version: "1.0.0",
+      audit: new AuditLog(() => undefined),
+      activity: new ActivityLedger(cfg),
+      crew: { mode: "solo", peerServesBrowser: false, conflict: null, trickReads: false },
+      pairing,
+    });
+    try {
+      const response = await fetch(`http://127.0.0.1:${String(server.port)}/api/pane/t1/${action}`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      return { status: response.status, body: await response.text(), wrote, pane };
+    } finally {
+      void server.stop(true);
+    }
+  }
+
+  test("the reply route, which a crew member serves for its lead as well, refuses a text, with or without Enter", async () => {
+    const sent = await posted(ASKS, "reply", { text: "yes", id: "made-up-request-2", mode: "send" });
+    expect([sent.status, sent.wrote, sent.pane.calls, sent.pane.keysSeen]).toEqual([200, [], [], []]);
+    expect(sent.body).toContain('"reason":"agent_blocked"');
+    const typed = await posted(ASKS, "reply", { text: "yes", submit: false });
+    expect([typed.status, typed.wrote]).toEqual([200, []]);
+    expect(JSON.parse(typed.body)).toMatchObject({ ok: false, textDelivered: false, code: "reply.send_failed" });
+    for (const said of OPEN) expect((await posted(said, "reply", { text: "yes", submit: false })).wrote).toEqual(["text:yes"]);
+  });
+
+  test("single keys always work", async () => {
+    for (const said of [ASKS, ...OPEN]) {
+      for (const key of ["Enter", "Up", "Escape"]) expect((await posted(said, "keys", { keys: [key] })).wrote).toEqual([`keys:${key}`]);
+    }
+  });
+});
+
+describe("Walky talky on a crew lead, after the stamp", () => {
+  test("a member's commander is a shell: no target, and skipped as a shell, never as resting", async () => {
+    // SAFETY: the copy is the same module with the stamps in it, which change no exported type.
+    const { crewSkipped, crewTargets } = (await import(join(copy, "bridge/walky/crew.ts"))) as typeof import("../bridge/walky/crew.ts");
+    const pane = (paneId: string, agent: string): PaneWire =>
+      stub<PaneWire>({ paneId, agent, kind: "agent", status: "done", cwd: "/w", workspaceId: "sp-1", workspaceLabel: "sp-1", lastActiveAt: 1 });
+    const members = [{ memberId: "laptop", name: "laptop", reachable: true, body: { sessions: [], agents: [pane("t1", "dgrm"), pane("t2", "pi")], shellPanes: [], workspaces: [], tabs: [] } }];
+    expect(crewTargets(members, true).map((one) => one.address)).toEqual(["laptop/t2"]);
+    expect(crewSkipped(members, true, () => true).map((one) => [one.address, one.reason])).toEqual([["laptop/t1", "shell"], ["laptop/t2", "resting"]]);
+  });
+});
+
 describe("the route, after the stamp", () => {
   let base = "";
   let token = "";
@@ -120,12 +288,6 @@ describe("the route, after the stamp", () => {
   const forwarded: string[] = [];
   /** How often the session's core was asked. */
   let asked = 0;
-
-  /** A session part with only what these routes read; `Partial` keeps each supplied method checked. */
-  function stub<T>(impl: Partial<T>): T {
-    // SAFETY: no other member is reached by the requests below.
-    return impl as T;
-  }
 
   beforeAll(async () => {
     // SAFETY: both copies are the same modules with the stamps in them, which change no exported type.

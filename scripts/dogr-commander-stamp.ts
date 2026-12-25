@@ -103,6 +103,75 @@ import { MachineAlertStore } from "./machine-alerts.ts";`,
 }
 
 /**
+ * The same on a crew lead, for the commanders of its members: no target, and listed under the shells instead of as resting.
+ * @param source Upstream bridge/walky/crew.ts.
+ * @returns The stamped source.
+ */
+export function stampCommanderCrewWalky(source: string): string {
+  const file = "bridge/walky/crew.ts";
+  const imported = replaceOnce(
+    source,
+    'import { OLDER_MEMBER, type BorderAnswer } from "./border.ts";',
+    `// Dogr commander: a member's takes no messages of other agents either.
+import { DOGR_COMMANDER_AGENT } from "../dogr-commander-agent.ts";
+import { OLDER_MEMBER, type BorderAnswer } from "./border.ts";`,
+    file,
+  );
+  const targets = replaceOnce(
+    imported,
+    '      if (pane.kind === "shell" || seen.has(pane.paneId)) continue;',
+    `      // Dogr commander: no target, like a shell.
+      if (pane.kind === "shell" || pane.agent === DOGR_COMMANDER_AGENT || seen.has(pane.paneId)) continue;`,
+    file,
+  );
+  return replaceOnce(
+    targets,
+    `    const shells = [...(member.body?.agents ?? []).filter((pane) => pane.kind === "shell"), ...(member.body?.shellPanes ?? [])];
+    const resting = member.reachable ? (member.body?.agents ?? []).filter((pane) => pane.kind !== "shell" && rests(`,
+    `    // Dogr commander: skipped as a shell, never as resting.
+    const shells = [...(member.body?.agents ?? []).filter((pane) => pane.kind === "shell" || pane.agent === DOGR_COMMANDER_AGENT), ...(member.body?.shellPanes ?? [])];
+    const resting = member.reachable ? (member.body?.agents ?? []).filter((pane) => pane.kind !== "shell" && pane.agent !== DOGR_COMMANDER_AGENT && rests(`,
+    file,
+  );
+}
+
+/**
+ * Refuses a text for a commander that asks something, with upstream's own `agent_blocked` and before anything is written: Collie
+ * types it blind there and presses Enter, which would answer the question. The data road is closed for that time as well, so that
+ * every send meets the refusal on the blind road.
+ * @param source Upstream bridge/surface/protocol.ts.
+ * @returns The stamped source.
+ */
+export function stampCommanderSend(source: string): string {
+  const file = "bridge/surface/protocol.ts";
+  const imported = replaceOnce(
+    source,
+    'import { MUX_SHELL_AGENT } from "../mux/agents.ts";',
+    `// Dogr commander: no text into its open question.
+import { DOGR_COMMANDER_AGENT } from "../dogr-commander-agent.ts";
+import { MUX_SHELL_AGENT } from "../mux/agents.ts";`,
+    file,
+  );
+  const data = replaceOnce(
+    imported,
+    '    if (data === undefined) return over ? this.overDraftMiss(state, "not-linked") : null;',
+    `    // Dogr commander: while it asks, the blind road below refuses the send.
+    const asks = target.harness === DOGR_COMMANDER_AGENT && this.deps.muxStatus?.(target.paneId) === "blocked";
+    if (data === undefined || asks) return over ? this.overDraftMiss(state, "not-linked") : null;`,
+    file,
+  );
+  const anchor = "    // No profile, no sign-in field to read: a sign-in code is never typed blind (2026-11-17).";
+  return replaceOnce(
+    data,
+    anchor,
+    `    // Dogr commander: Enter would press the highlighted button of its question.
+    if (state.target.harness === DOGR_COMMANDER_AGENT) this.gateBlocked(state, snap);
+${anchor}`,
+    file,
+  );
+}
+
+/**
  * Adds the route behind Collie's read gate and session resolver. The resolver also answers for a crew member (`?host=`).
  * @param source Upstream bridge/server.ts.
  * @returns The stamped source.
@@ -114,13 +183,14 @@ export function stampCommanderRoute(source: string): string {
     source,
     importAnchor,
     `// Dogr commander: the route's answer.
+import { commanderAsks } from "./dogr-commander-agent.ts";
 import { dogrCommandersRoute } from "./dogr-commander-route.ts";
 ${importAnchor}`,
     file,
   );
   const routeAnchor = "    // ── Structural creates: new tab / new space (each opens a fresh shell pane) ──";
   return replaceOnce(
-    imported,
+    stampCommanderReply(imported, file),
     routeAnchor,
     `    // Dogr commander: which spaces have one and which panes it directs; read only, also across a crew link.
     if (pathname === "/api/dogr/commanders" && req.method === "GET") {
@@ -132,6 +202,44 @@ ${importAnchor}`,
     }
 
 ${routeAnchor}`,
+    file,
+  );
+}
+
+/**
+ * Refuses the reply route's text without Enter for a commander that asks something. That text never passes the Send Protocol, where
+ * {@link stampCommanderSend} refuses all others. A crew member serves the texts of its lead through the same route.
+ * @param source Upstream bridge/server.ts, with the import of `commanderAsks`.
+ * @param file The file, for the message.
+ * @returns The stamped source.
+ */
+function stampCommanderReply(source: string, file: string): string {
+  const context = replaceOnce(
+    source,
+    "  /** The state engine's hint for the binding read of this pane (paneReadHint). Absent: none. */",
+    `  // Dogr commander: whether the pane is one that asks something, so that no text may go in. Absent: no.
+  readonly commanderAsks?: boolean;
+  /** The state engine's hint for the binding read of this pane (paneReadHint). Absent: none. */`,
+    file,
+  );
+  const told = replaceOnce(
+    context,
+    "        return afterPaneInput(rt.engine, await replyPane(herdr, cfg, paneId, req, audit_, device, session, { ...replySendOf(rt), readHint: paneReadHint(rt.engine, paneId) }));",
+    `        // Dogr commander: the state as the engine has it now.
+        return afterPaneInput(rt.engine, await replyPane(herdr, cfg, paneId, req, audit_, device, session, { ...replySendOf(rt), commanderAsks: commanderAsks(rt.engine.current().agents.find((pane) => pane.paneId === paneId)), readHint: paneReadHint(rt.engine, paneId) }));`,
+    file,
+  );
+  const anchor = "  const outcome = await sendReplySteps(herdr, paneId, txt, submit, cfg.submitKeys);";
+  return replaceOnce(
+    told,
+    anchor,
+    `  // Dogr commander: a text typed without Enter would wait in its question for the next key.
+  if (txt !== "" && send.commanderAsks === true) {
+    audit.record({ action: "reply", paneId, session, device, detail: { submit, submitted: false, textDelivered: false, reason: "agent_blocked" } });
+    const waiting: ActionResponse = { ok: false, textDelivered: false, ...apiError("reply.send_failed", { reason: "The commander is waiting on you. Answer it on the screen, then send again." }) };
+    return json(waiting, ae);
+  }
+${anchor}`,
     file,
   );
 }
@@ -167,6 +275,8 @@ export const DOGR_COMMANDER_STAMPS: readonly (readonly [string, (source: string)
   ["bridge/mux/agents.ts", stampCommanderAgentName],
   ["bridge/mux/herdr-core/layout.ts", stampCommanderLayout],
   ["bridge/index.ts", stampCommanderWalky],
+  ["bridge/walky/crew.ts", stampCommanderCrewWalky],
+  ["bridge/surface/protocol.ts", stampCommanderSend],
   ["bridge/server.ts", stampCommanderRoute],
   ["bridge/crew/forward.ts", stampCommanderForward],
 ];

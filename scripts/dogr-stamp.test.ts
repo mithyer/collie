@@ -26,6 +26,28 @@ import { tomlVersion } from "./release-tag.ts";
 
 const SCRIPT = join(import.meta.dir, "dogr-stamp.ts");
 
+/** The upstream text at which the commander stamp refuses a text for an open question on the reply route. */
+const REPLY_ANCHORS = [
+	"  /** The state engine's hint for the binding read of this pane (paneReadHint). Absent: none. */",
+	"        return afterPaneInput(rt.engine, await replyPane(herdr, cfg, paneId, req, audit_, device, session, { ...replySendOf(rt), readHint: paneReadHint(rt.engine, paneId) }));",
+	"  const outcome = await sendReplySteps(herdr, paneId, txt, submit, cfg.submitKeys);",
+] as const;
+
+/** Upstream lines the commander stamp needs around the texts for a commander, by file. */
+const COMMANDER_TEXT_ANCHORS: readonly (readonly [string, string])[] = [
+	...REPLY_ANCHORS.map((anchor) => ["bridge/server.ts", anchor] as const),
+	["bridge/surface/protocol.ts", 'import { MUX_SHELL_AGENT } from "../mux/agents.ts";'],
+	["bridge/surface/protocol.ts", '    if (data === undefined) return over ? this.overDraftMiss(state, "not-linked") : null;'],
+	["bridge/surface/protocol.ts", "    // No profile, no sign-in field to read: a sign-in code is never typed blind (2026-11-17)."],
+	["bridge/walky/crew.ts", 'import { OLDER_MEMBER, type BorderAnswer } from "./border.ts";'],
+	["bridge/walky/crew.ts", '      if (pane.kind === "shell" || seen.has(pane.paneId)) continue;'],
+	[
+		"bridge/walky/crew.ts",
+		`    const shells = [...(member.body?.agents ?? []).filter((pane) => pane.kind === "shell"), ...(member.body?.shellPanes ?? [])];
+    const resting = member.reachable ? (member.body?.agents ?? []).filter((pane) => pane.kind !== "shell" && rests(`,
+	],
+];
+
 describe("readDogrTag", () => {
 	test("reads a Dogr tag into its upstream base and counter", () => {
 		expect(readDogrTag("v1.28.1-dogr.1")).toEqual({ tag: "v1.28.1-dogr.1", base: "1.28.1", n: 1, version: "1.28.1-dogr.1" });
@@ -207,7 +229,8 @@ function scratch(version: string): string {
 		mkdirSync(dirname(path), { recursive: true });
 		// The server is also the worktree-route stamp's target, so its stand-in needs both anchors.
 		const worktreeAnchors = spot.file === "bridge/server.ts"
-			? 'import { parseWorktreeFolderBody, saveWorktreeFolder, worktreeFolderAnswer } from "./worktree-folder-route.ts";\n    // ── Structural creates: new tab / new space (each opens a fresh shell pane) ──\n'
+			? 'import { parseWorktreeFolderBody, saveWorktreeFolder, worktreeFolderAnswer } from "./worktree-folder-route.ts";\n    // ── Structural creates: new tab / new space (each opens a fresh shell pane) ──\n' +
+				REPLY_ANCHORS.join("\n")
 			: "";
 		// The bridge index is also the seen sync stamp's target: its stand-in needs the import anchor and the ask guard anchor.
 		const seenAnchors = spot.file === "bridge/index.ts"
@@ -226,7 +249,7 @@ function scratch(version: string): string {
 	writeFileSync(join(core, "adapter.ts"), 'import { randomUUID } from "node:crypto";\n  async snapshot(): Promise<MuxSnapshot> {\n');
 	writeFileSync(join(root, "bridge/mux/types.ts"), "// THE MUX PORT — everything Collie needs from a multiplexer, in Collie's words.\n  return methods;\n");
 	// The other files of the commander stamp are the real ones: its anchors there are several lines long.
-	for (const file of ["bridge/mux/agents.ts", "bridge/mux/herdr-core/layout.ts", "bridge/crew/forward.ts"]) {
+	for (const file of ["bridge/mux/agents.ts", "bridge/mux/herdr-core/layout.ts", "bridge/crew/forward.ts", "bridge/surface/protocol.ts", "bridge/walky/crew.ts"]) {
 		cpSync(join(import.meta.dir, "..", file), join(root, file));
 	}
 	// dogr-backend release stamping also transforms these 11 upstream files via DOGR_BACKEND_STAMPS.
@@ -361,6 +384,31 @@ describe("the command", () => {
 			rmSync(root, { recursive: true, force: true });
 		}
 	});
+
+	test("every anchor around the texts for a commander, missing or doubled, refuses the whole stamp and writes nothing", () => {
+		const root = scratch("1.28.1");
+		try {
+			const files = [...DOGR_COMMANDER_STAMPS.map(([file]) => file), "package.json", "web/package.json", "herdr-plugin.toml", "cli/install-kind.ts", "bridge/mux/registry.ts"];
+			const contents = () => files.map((file) => readFileSync(join(root, file), "utf8"));
+			for (const [file, anchor] of COMMANDER_TEXT_ANCHORS) {
+				const path = join(root, file);
+				const before = readFileSync(path, "utf8");
+				for (const [found, text] of [[0, "// moved upstream"], [2, `${anchor}\n${anchor}`]] as const) {
+					writeFileSync(path, before.replace(anchor, () => text));
+					const given = contents();
+					const done = run(root, "--tag", "v1.28.1-dogr.1", "--stamp", "--repo", "mithyer/collie");
+					expect(done.status).toBe(1);
+					expect(done.stderr).toContain(`${file}: the Dogr commander stamp expected this upstream text once, found ${String(found)}:\n    ${anchor}`);
+					expect(contents()).toEqual(given);
+				}
+				writeFileSync(path, before);
+			}
+			// With every anchor back, the same folder takes the stamp.
+			expect(run(root, "--tag", "v1.28.1-dogr.1", "--stamp", "--repo", "mithyer/collie").status).toBe(0);
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+		}
+	}, 60_000);
 
 	test("checks without writing when --stamp is not given", () => {
 		const root = scratch("1.28.1");

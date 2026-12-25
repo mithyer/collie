@@ -22,6 +22,17 @@ export function isCommanderReport<T extends { readonly app: string }>(status: T 
   return status !== null && status.app.trim().toLowerCase() === DOGR_COMMANDER_AGENT;
 }
 
+/**
+ * Whether a pane is a commander that waits for an answer. A text typed there ends with Enter, which presses the button that is
+ * highlighted. A turn that stopped on an error is `blocked` too, but asks nothing.
+ * @param pane The pane as the snapshot shows it; undefined when it is gone.
+ * @returns True while no text may be typed into it.
+ */
+// TEST:scripts/dogr-commander-stamp.test.ts[the reply route, which a crew member serves for its lead as well, refuses a text, with or without Enter]
+export function commanderAsks(pane: { readonly agent: string; readonly status: string; readonly blockedBy?: string | undefined } | undefined): boolean {
+  return pane?.agent === DOGR_COMMANDER_AGENT && pane.status === "blocked" && pane.blockedBy !== "error";
+}
+
 /** The name the desktop's setup script runs under; the script becomes `dgrm` (`SETUP_NAME` in the desktop's commander.rs). */
 const SETUP_NAME = "dogr-commander-setup";
 

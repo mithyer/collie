@@ -68,6 +68,19 @@ test("a machine without a commander answers an empty list and lists no terminals
   }
 });
 
+test("a malformed answer of the core is no answer: never an empty list, never an unknown form", async () => {
+  const listed: JsonValue = { schema: CLAIMS_SCHEMA, spaces: {} };
+  const malformed: JsonValue[] = [
+    null, "text", 7, [], {}, { value: null }, { value: listed },
+    { version: null, value: null }, { version: "1", value: listed }, { version: -1, value: null }, { version: 1.5, value: listed },
+  ];
+  for (const bad of malformed) {
+    const rpc: DogrWorkspaceRPC = { dogrWorkspaceCall: () => Promise.resolve(bad) };
+    const response = await dogrCommandersRoute(rpc, false);
+    expect([bad, response.status, await response.text()]).toEqual([bad, 502, '{"code":"unavailable"}']);
+  }
+});
+
 test("says what it cannot do, never with the core's own words", async () => {
   const code = async (response: Response): Promise<[number, string]> => [response.status, await response.text()];
   // A multiplexer without the Dogr transport.

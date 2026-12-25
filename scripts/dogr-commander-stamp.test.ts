@@ -86,7 +86,13 @@ describe("a pane that runs the commander, after the stamp", () => {
     const old = await paneOf({ foreground: front, status: null });
     expect([old.agent, old.status, old.programStatus]).toEqual(["dgrm", "unknown", undefined]);
     expect((await paneOf({ foreground: front, status: { app: "", state: "working" } })).status).toBe("unknown");
-    expect((await paneOf({ foreground: front, status: { app: "pi", state: "idle" } })).agent).toBe("dgrm");
+    // What another program left on the terminal is neither its state nor its words.
+    for (const status of [{ app: "pi", state: "idle" }, { app: "claude-code", state: "blocked", kind: "question", msg: "old words" }, { app: "some-tool", state: "error", msg: "old words" }]) {
+      const pane = await paneOf({ foreground: front, status });
+      expect([pane.agent, pane.status, pane.blockedBy, pane.programStatus]).toEqual(["dgrm", "unknown", undefined, undefined]);
+    }
+    const own = await paneOf({ foreground: front, status: { app: " DGRM ", state: "working" } });
+    expect([own.agent, own.status]).toEqual(["dgrm", "working"]);
   });
 
   test("leaves every other pane as it was", async () => {

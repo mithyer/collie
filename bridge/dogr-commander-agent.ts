@@ -11,6 +11,17 @@
 /** The agent name of a commander's pane, which is also the name it reports itself under (`APP` in its src/ui/status.ts). */
 export const DOGR_COMMANDER_AGENT = "dgrm";
 
+/**
+ * Whether a status record is the commander's own. A terminal keeps the record of the program that ran there before, and a commander
+ * older than 0.5.0 never replaces it.
+ * @param status The record of the terminal, or null.
+ * @returns True when the record names `dgrm`, whatever its case and the spaces around it.
+ */
+// TEST:scripts/dogr-commander-stamp.test.ts[is named without a report too, and never taken for the pi inside it]
+export function isCommanderReport<T extends { readonly app: string }>(status: T | null): status is T {
+  return status !== null && status.app.trim().toLowerCase() === DOGR_COMMANDER_AGENT;
+}
+
 /** The name the desktop's setup script runs under; the script becomes `dgrm` (`SETUP_NAME` in the desktop's commander.rs). */
 const SETUP_NAME = "dogr-commander-setup";
 

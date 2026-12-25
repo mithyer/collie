@@ -6,7 +6,7 @@
 // in its commander.rs). Where a terminal sits comes from the snapshot's own mapping, so this file and the panes never disagree.
 // TEST:bridge/dogr-commander.test.ts
 /* oxlint-disable anti-slop/no-runtime-typeof -- This module parses untrusted core JSON. */
-import { DOGR_COMMANDER_AGENT, mentionsDogrCommander } from "./dogr-commander-agent.ts";
+import { DOGR_COMMANDER_AGENT, isCommanderReport, mentionsDogrCommander } from "./dogr-commander-agent.ts";
 import type { JsonObject, JsonValue } from "./json.ts";
 import type { WireTerminal } from "./mux/herdr-core/client.ts";
 import { agentStatus, toSnapshot } from "./mux/herdr-core/layout.ts";
@@ -104,10 +104,10 @@ function runsCommander(terminal: WireTerminal): boolean {
   return argv.length > 0 ? mentionsDogrCommander(argv) : CLAIMED_AGENTS.has(programName(terminal));
 }
 
-/** Whether the commander reports a state this build knows. Only a program that names itself is believed, as in the snapshot. */
+/** Whether the commander reports a state this build knows. Only its own record counts, as in the snapshot. */
 function reportsState(terminal: WireTerminal): boolean {
   const status = terminal.status;
-  return status !== null && status.app.trim() !== "" && agentStatus(status.state) !== "unknown";
+  return isCommanderReport(status) && agentStatus(status.state) !== "unknown";
 }
 
 /** A directed pane while it is put together. */

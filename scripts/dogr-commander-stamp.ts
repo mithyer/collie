@@ -51,7 +51,7 @@ export function stampCommanderLayout(source: string): string {
     source,
     'import { cleanProgramStatus, type ProgramStatus } from "../program-status.ts";',
     `// Dogr commander: which pane runs it.
-import { DOGR_COMMANDER_AGENT, runsDogrCommander } from "../../dogr-commander-agent.ts";
+import { DOGR_COMMANDER_AGENT, isCommanderReport, runsDogrCommander } from "../../dogr-commander-agent.ts";
 import { cleanProgramStatus, type ProgramStatus } from "../program-status.ts";`,
     file,
   );
@@ -68,12 +68,12 @@ import { cleanProgramStatus, type ProgramStatus } from "../program-status.ts";`,
     `  if (status !== null && status.app.trim() !== "") {
     // A program that names itself decides, even when Collie has no harness for the name.
     const reported = agentForApp(status.app);`,
-    `  // Dogr commander: the command line names it as well, for one that is too old to report itself.
-  const commander = runsDogrCommander(foreground);
-  if (commander && (status === null || status.app.trim() === "")) return { agent: DOGR_COMMANDER_AGENT, status: "unknown" };
+    `  // Dogr commander: the command line names it as well, for one that is too old to report itself. What another program left on
+  // the terminal is neither its state nor its words.
+  if (runsDogrCommander(foreground) && !isCommanderReport(status)) return { agent: DOGR_COMMANDER_AGENT, status: "unknown" };
   if (status !== null && status.app.trim() !== "") {
     // A program that names itself decides, even when Collie has no harness for the name.
-    const reported = commander ? DOGR_COMMANDER_AGENT : agentForApp(status.app);`,
+    const reported = agentForApp(status.app);`,
     file,
   );
 }

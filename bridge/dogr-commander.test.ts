@@ -113,6 +113,10 @@ test("a commander that is too old to report a state is still one", () => {
   expect(reports(null)).toBe(false);
   expect(reports({ app: "dgrm", state: "something new" })).toBe(false);
   expect(reports({ app: "", state: "working" })).toBe(false);
+  // The record of a program that ran there before is not the commander's word.
+  expect(reports({ app: "claude-code", state: "blocked" })).toBe(false);
+  expect(reports({ app: "pi", state: "working" })).toBe(false);
+  expect(reports({ app: " DGRM ", state: "working" })).toBe(true);
   for (const state of ["idle", "working", "blocked", "done", "error"]) expect(reports({ app: "dgrm", state })).toBe(true);
 });
 

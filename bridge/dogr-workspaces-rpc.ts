@@ -9,8 +9,9 @@ import type { MuxAdapter } from "./mux/types.ts";
 export interface DogrWorkspaceRPC {
   /**
    * Calls the owning session through the adapter's existing connection.
-   * @param method One of the workspace transport operations. `terminal.list` is a read that only the seen sync
-   *   (bridge/dogr-seen.ts) uses, to learn when each terminal's status last changed; no HTTP route reaches it.
+   * @param method One of the workspace transport operations. `terminal.list` is a read for the seen sync
+   *   (bridge/dogr-seen.ts), which learns from it when each terminal's status last changed, and for `GET /api/dogr/commanders`
+   *   (bridge/dogr-commander-route.ts), which passes on chosen labels only and never a terminal record.
    * @param params Fixed document parameters, never arbitrary HTTP input.
    * @returns The owning core's answer.
    */

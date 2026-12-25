@@ -11,6 +11,7 @@ import { spawnSync } from "node:child_process";
 
 import { describe, expect, test } from "bun:test";
 
+import { DOGR_COMMANDER_STAMPS } from "./dogr-commander-stamp.ts";
 import {
 	REPO_SPOTS,
 	UPSTREAM_REPO,
@@ -212,9 +213,11 @@ function scratch(version: string): string {
 		const seenAnchors = spot.file === "bridge/index.ts"
 			? 'import { MachineAlertStore } from "./machine-alerts.ts";\n  if (guarded) {\n    engine.onUpdate((s) =>\n      askPush.observe(\n'
 			: "";
+		// The index also builds the panes of Walky talky, which the commander stamp changes.
+		const walkyAnchor = spot.file === "bridge/index.ts" ? "    const out = agents.map((view) => of(view, true));\n" : "";
 		// Config schema is also stamped by dogr-backend-stamp with the mux endpoint row.
 		const schemaAnchors = spot.file === "bridge/config-schema.ts" ? "\n  // ── access ──\n" : "";
-		writeFileSync(path, `// stand-in\n${spot.text}\n${worktreeAnchors}${seenAnchors}${schemaAnchors}`);
+		writeFileSync(path, `// stand-in\n${spot.text}\n${worktreeAnchors}${seenAnchors}${walkyAnchor}${schemaAnchors}`);
 	}
 	// Workspace release stamping also checks the existing core client and adapter before writing.
 	const core = join(root, "bridge/mux/herdr-core");
@@ -222,6 +225,10 @@ function scratch(version: string): string {
 	writeFileSync(join(core, "client.ts"), "  private call(method: string, params: JsonObject = {}, timeoutMs = this.timeoutMs): Promise<JsonValue> {\n");
 	writeFileSync(join(core, "adapter.ts"), 'import { randomUUID } from "node:crypto";\n  async snapshot(): Promise<MuxSnapshot> {\n');
 	writeFileSync(join(root, "bridge/mux/types.ts"), "// THE MUX PORT — everything Collie needs from a multiplexer, in Collie's words.\n  return methods;\n");
+	// The other files of the commander stamp are the real ones: its anchors there are several lines long.
+	for (const file of ["bridge/mux/agents.ts", "bridge/mux/herdr-core/layout.ts", "bridge/crew/forward.ts"]) {
+		cpSync(join(import.meta.dir, "..", file), join(root, file));
+	}
 	// dogr-backend release stamping also transforms these 11 upstream files via DOGR_BACKEND_STAMPS.
 	const backendStandIns: readonly [string, string][] = [
 		[
@@ -300,6 +307,8 @@ describe("the command", () => {
 			expect(readFileSync(join(root, "web", "package.json"), "utf8")).toContain('"version": "1.28.1-dogr.3"');
 			// The seen sync's hook went into the bridge index with the rest of the Dogr integration.
 			expect(readFileSync(join(root, "bridge/index.ts"), "utf8")).toContain("watchDogrSeen({ engine, activity, session: name, host: herdr, notifications });");
+			// And so did every hook of the commander support.
+			for (const [file] of DOGR_COMMANDER_STAMPS) expect(readFileSync(join(root, file), "utf8")).toContain("// Dogr commander:");
 			// A second run on the stamped copy is a no-op, not a failure.
 			expect(run(root, "--tag", "v1.28.1-dogr.3", "--stamp").status).toBe(0);
 		} finally {
@@ -334,6 +343,20 @@ describe("the command", () => {
 			expect(done.status).toBe(1);
 			expect(done.stderr).toContain("bridge/server.ts");
 			expect(readFileSync(join(root, "cli", "install-kind.ts"), "utf8")).toContain(UPSTREAM_REPO);
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+		}
+	});
+
+	test("upstream text the commander stamp does not find refuses the whole stamp and writes nothing", () => {
+		const root = scratch("1.28.1");
+		try {
+			writeFileSync(join(root, "bridge/crew/forward.ts"), "// upstream moved the list\n");
+			const done = run(root, "--tag", "v1.28.1-dogr.1", "--stamp", "--repo", "mithyer/collie");
+			expect(done.status).toBe(1);
+			expect(done.stderr).toContain("bridge/crew/forward.ts: the Dogr commander stamp expected this upstream text once, found 0");
+			expect(readFileSync(join(root, "bridge/server.ts"), "utf8")).not.toContain("Dogr");
+			expect(readFileSync(join(root, "package.json"), "utf8")).toContain('"version": "1.28.1"');
 		} finally {
 			rmSync(root, { recursive: true, force: true });
 		}

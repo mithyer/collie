@@ -33,20 +33,6 @@ export function commanderAsks(pane: { readonly agent: string; readonly status: s
   return pane?.agent === DOGR_COMMANDER_AGENT && pane.status === "blocked" && pane.blockedBy !== "error";
 }
 
-/**
- * Whether a pane's status, read now, is `blocked`. A read that throws is no report, as `SendDeps.muxStatus` has it.
- * @param read Reads the status.
- * @returns True only for a status that was read and is `blocked`.
- */
-// TEST:scripts/dogr-commander-stamp.test.ts[a status that cannot be read is no open question for the data road]
-export function reportsBlocked(read: () => string | undefined): boolean {
-  try {
-    return read() === "blocked";
-  } catch {
-    return false;
-  }
-}
-
 /** The name the desktop's setup script runs under; the script becomes `dgrm` (`SETUP_NAME` in the desktop's commander.rs). */
 const SETUP_NAME = "dogr-commander-setup";
 

@@ -3,10 +3,11 @@
 // How fixtures/dogr-commander/screens.json was made: a script opened `Screen` of dogr-pi-commander (src/ui/screen.ts, version 0.9.20) over a
 // terminal in memory, with made-up talk, agents, questions and settings, pressed the keys a person would press, and wrote down the cells
 // with their colours, as a styled read of the core gives them. No pi, no model and no session was involved. The names say what is shown;
-// "-wide" is 140 columns, "-narrow" 40, "-tiny" 20, the others 60 or 80.
+// "-wide" is 140 columns, "-narrow" 40, "-tiny" 20, the others 60 or 80, but "card-small" 24, and 140 where the agents or a selection
+// are shown. "selected" has text marked with the mouse while the agents have the keys.
 import { describe, expect, test } from "bun:test";
 import { readRows } from "../web/src/lib/surface/split.ts";
-import { commanderBox, commanderBoxHolds, commanderKeysTaken, commanderSays, hasStyles, type CommanderBox } from "./dogr-commander-box.ts";
+import { commanderBox, commanderBoxHolds, commanderHasText, commanderKeysTaken, commanderLines, commanderReady, commanderSendStatus, type CommanderBox } from "./dogr-commander-box.ts";
 import SCREENS from "./fixtures/dogr-commander/screens.json";
 
 type Name = keyof typeof SCREENS;
@@ -21,24 +22,53 @@ describe("the commander's box", () => {
       ["fresh", "free"], ["resting", "free"], ["resting-wide", "free"], ["resting-narrow", "free"], ["resting-tiny", "free"],
       ["working", "free"], ["working-wide", "free"], ["error", "free"], ["aside", "free"],
       ["form", "taken"], ["card", "taken"], ["card-wide", "taken"], ["settings", "taken"], ["resume", "taken"],
-      ["agents-focused", "taken"], ["agent-window", "taken"],
+      ["agents-focused", "taken"], ["agent-window", "taken"], ["typed-agents-focused", "taken"],
+      ["card-small", "taken"], ["selected", "taken"], ["selected-draft", "draft"],
+      // The box keeps its cursor while the search is open; the next test holds that one.
+      ["search", "free"], ["search-found", "free"], ["search-wide", "free"],
+      ["command-capitals", "draft"], ["typed-flag", "draft"], ["typed-signs", "draft"], ["typed-backslash", "draft"], ["typed-wide", "draft"],
       ["commands", "draft"], ["command-short", "draft"], ["command-whole", "draft"], ["draft", "draft"], ["draft-hint", "draft"],
       ["typed-cjk", "draft"], ["typed-cjk-wide", "draft"], ["typed-long", "draft"],
     ];
     expect(expected.map(([name]): string => name).toSorted()).toEqual(Object.keys(SCREENS).toSorted());
     for (const [name, box] of expected) {
       expect([name, commanderBox(readRows(SCREENS[name]))]).toEqual([name, box]);
-      // The same without colours, when a busy terminal gave no styled read. The rows are cut before the agents, so the next test holds that one.
-      if (name !== "agents-focused") expect([name, "plain", commanderBox(readRows(plain(SCREENS[name])))]).toEqual([name, "plain", box]);
+      // Without colours the rest of the screen says who has the keys.
+      const bare = plain(SCREENS[name]);
+      const judged = commanderKeysTaken(bare) ? "taken" : commanderBox(readRows(bare));
+      expect([name, "plain", judged]).toEqual([name, "plain", name.startsWith("search") ? "taken" : box]);
     }
   });
 
-  test("what takes the keys is found in a whole screen without colours", () => {
-    for (const name of ["card", "card-wide", "form", "settings", "resume", "agents-focused", "agent-window"] as const) {
+  test("what takes the keys is found in a whole screen", () => {
+    for (const name of ["card", "card-wide", "card-small", "form", "settings", "resume", "search", "search-found", "search-wide", "agents-focused", "typed-agents-focused", "agent-window", "selected"] as const) {
       expect([name, commanderKeysTaken(plain(SCREENS[name]))]).toEqual([name, true]);
     }
-    for (const name of ["resting", "resting-wide", "working-wide", "aside", "draft"] as const) expect([name, commanderKeysTaken(plain(SCREENS[name]))]).toEqual([name, false]);
-    expect([hasStyles(readRows(SCREENS.resting)), hasStyles(readRows(plain(SCREENS.resting)))]).toEqual([true, false]);
+    for (const name of ["resting", "resting-wide", "working-wide", "aside", "draft", "resting-tiny"] as const) expect([name, commanderKeysTaken(plain(SCREENS[name]))]).toEqual([name, false]);
+  });
+
+  test("a card with a foot that is cut off is still one", () => {
+    // The feet dgrm 0.9.20 draws in terminals of 15 to 24 columns, and the one of a long card.
+    for (const foot of ["Clic…", "Click,…", "Click, …", "Click, o…", "Click, or…", "Click, or ←→…", "↑↓ scr…", "↑↓ scroll · Cl…"]) expect([foot, commanderKeysTaken(`  ╰─ ${foot} ─╯`)]).toEqual([foot, true]);
+  });
+
+  test("only one inverse cell inside the box is its cursor", () => {
+    const [on, off] = ["\u001B[7m", "\u001B[0m"];
+    /** A coloured box with this row in it, and something behind it. */
+    const box = (row: string, behind = ""): string => `\u001B[34m╭──────────╮${off}\n│${row}│${behind}\n╰──────────╯`;
+    expect(commanderBox(readRows(box(`${on} ${off}         `)))).toBe("free");
+    // Marked text, two marked places, and a mark behind the box.
+    for (const text of [box(`${on}   ${off}       `), box(`${on} ${off}   ${on} ${off}     `), box(" ".repeat(10), ` ${on}x${off}`), box(" ".repeat(10))]) expect(commanderBox(readRows(text))).toBe("taken");
+  });
+
+  test("the side of the box is found behind signs whose width is in doubt, and nowhere else", () => {
+    const box = (row: string): CommanderBox => commanderBox(readRows(`╭──────────╮\n${row}\n╰──────────╯`));
+    // A flag takes two columns; the row is as wide as its edges.
+    expect(box("│ 🇩🇪       │")).toBe("draft");
+    // A side that stands one column off belongs to something else, unless a sign explains it.
+    for (const row of ["│         │", "│           │", "│ ab      │", "│ 请      │", "│          │x"]) expect([row, box(row)]).toEqual([row, "taken"]);
+    // The signs explain no more than their own columns.
+    expect(box("│ 🇩🇪   │")).toBe("taken");
   });
 
   test("a screen without the box is not free", () => {
@@ -50,22 +80,38 @@ describe("the commander's box", () => {
   test("Enter follows only when the box holds exactly the text", () => {
     const holds = (name: Name, typed: string): readonly boolean[] => [SCREENS[name], plain(SCREENS[name])].map((text) => commanderBoxHolds(readRows(text), typed));
     const long = `${"word ".repeat(120)}end`;
-    for (const [name, typed] of [["draft", "please also look at"], ["draft-hint", "/ for commands"], ["command-whole", "/new"], ["typed-cjk", CJK], ["typed-cjk-wide", CJK], ["typed-long", long]] as const) {
+    for (const [name, typed] of [["draft", "please also look at"], ["draft-hint", "/ for commands"], ["command-whole", "/new"], ["typed-cjk", CJK], ["typed-cjk-wide", CJK], ["typed-long", long], ["command-capitals", "/NEW"], ["typed-flag", "ship it 🇩🇪 today"], ["typed-signs", "น้ำ क्षि 1️⃣ 👩‍💻 ❤️ | │ é ok"], ["typed-backslash", "ends in \\"], ["typed-wide", "yes"]] as const) {
       expect([name, ...holds(name, typed)]).toEqual([name, true, true]);
       expect([name, ...holds(name, `${typed} more`)]).toEqual([name, false, false]);
     }
+    // A terminal may leave out the marks that only choose how a sign is drawn.
+    expect(commanderBoxHolds(readRows(SCREENS["typed-signs"].replace(/[\uFE0F\u200D]/gu, "")), "น้ำ क्षि 1️⃣ 👩‍💻 ❤️ | │ é ok")).toBe(true);
+    // The user moved up in a long draft: the end of the text is hidden.
+    const above = "╭──────────╮\n│ word     │\n╰─ ↓ 2 more ─╯".replace("╭──────────╮", "╭────────────╮").replace("│ word     │", "│ word       │");
+    expect(commanderBoxHolds(readRows(above), "word")).toBe(false);
+    expect(commanderBoxHolds(readRows(above.replace("─ ↓ 2 more ─", "─".repeat(12))), "word")).toBe(true);
     // Enter would run /setting here.
     expect(holds("command-short", "/s")).toEqual([false, false]);
     expect(holds("resting", "yes")).toEqual([false, false]);
     expect(holds("card", "yes")).toEqual([false, false]);
+    // The agents took the keys, and with them the cursor.
+    expect(holds("typed-agents-focused", "yes")[0]).toBe(false);
   });
 
   test("a state is known only when it was reported", () => {
-    expect(commanderSays(undefined)).toBe("unknown");
-    expect(commanderSays(() => "unknown")).toBe("unknown");
-    expect(commanderSays(() => { throw new Error("made up"); })).toBe("unknown");
-    expect(commanderSays(() => "blocked")).toBe("asks");
-    // An error comes without a status.
-    for (const status of ["working", "idle", "done", undefined]) expect(commanderSays(() => status)).toBe("ready");
+    expect(commanderReady(undefined)).toBe(false);
+    expect(commanderReady(() => { throw new Error("made up"); })).toBe(false);
+    for (const status of ["unknown", "blocked"]) expect([status, commanderReady(() => status)]).toEqual([status, false]);
+    for (const status of ["working", "idle", "done"]) expect([status, commanderReady(() => status)]).toEqual([status, true]);
+    // An error comes without a status, and so does a pane that is gone; only the first one takes a text.
+    const none = (): undefined => undefined;
+    expect(commanderReady(() => commanderSendStatus({ status: "blocked", blockedBy: "error" }, none))).toBe(true);
+    expect(commanderReady(() => commanderSendStatus(undefined, none))).toBe(false);
+  });
+
+  test("what is typed for a text", () => {
+    for (const lines of [["yes"], ["a\\b"], ["a\\ "], []]) expect(commanderLines(lines)).toEqual(lines);
+    expect(commanderLines(["one\\", "two\\"])).toEqual(["one\\", "two\\ "]);
+    expect([["yes"], ["", " a"], ["  "], [], ["\u200D"]].map(commanderHasText)).toEqual([true, true, false, false, false]);
   });
 });

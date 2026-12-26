@@ -139,11 +139,11 @@ import { OLDER_MEMBER, type BorderAnswer } from "./border.ts";`,
 
 /**
  * Refuses a text for a commander that asks something, with upstream's own `agent_blocked` and before anything is written: Collie
- * types it blind there and presses Enter, which would answer the question. The data road is closed for that time as well, so that
- * every send meets the refusal on the blind road.
+ * types it blind there and presses Enter, which would answer the question. The data road is closed for it altogether, so that
+ * every send is judged on the blind road.
  *
- * In every other state it reported, its own box decides in place of upstream's signs, which take the box for that of an agent without a
- * profile and refuse. The screen is read again before Enter: once with its cursor, which shows that the box took the text, and once
+ * A state that nobody knows is refused as well. In every other one its own box decides in place of upstream's signs, which take the box
+ * for that of an agent without a profile and refuse. The screen is read again before Enter: once with its cursor, which shows that the box took the text, and once
  * plain, which is quick. A new question of the commander ignores keys for 500 ms, so one that opens after the quick read is not answered.
  * @param source Upstream bridge/surface/protocol.ts.
  * @returns The stamped source.
@@ -154,17 +154,16 @@ export function stampCommanderSend(source: string): string {
     source,
     'import { MUX_SHELL_AGENT } from "../mux/agents.ts";',
     `// Dogr commander: no text into its open question, and its own box decides otherwise.
-import { DOGR_COMMANDER_AGENT, reportsBlocked } from "../dogr-commander-agent.ts";
-import { COMMANDER_LOOK_MS, COMMANDER_WORDS, commanderBox, commanderBoxHolds, commanderKeysTaken, commanderSays, hasStyles } from "../dogr-commander-box.ts";
+import { DOGR_COMMANDER_AGENT } from "../dogr-commander-agent.ts";
+import { COMMANDER_LOOK_MS, COMMANDER_WORDS, commanderBox, commanderBoxHolds, commanderHasText, commanderKeysTaken, commanderLines, commanderReady } from "../dogr-commander-box.ts";
 import { MUX_SHELL_AGENT } from "../mux/agents.ts";`,
     file,
   );
   const data = replaceOnce(
     imported,
     '    if (data === undefined) return over ? this.overDraftMiss(state, "not-linked") : null;',
-    `    // Dogr commander: while it asks, the blind road below refuses the send.
-    const asks = target.harness === DOGR_COMMANDER_AGENT && reportsBlocked(() => this.deps.muxStatus?.(target.paneId));
-    if (data === undefined || asks) return over ? this.overDraftMiss(state, "not-linked") : null;`,
+    `    // Dogr commander: it has no data road; the blind road below looks at its state and its box.
+    if (data === undefined || target.harness === DOGR_COMMANDER_AGENT) return over ? this.overDraftMiss(state, "not-linked") : null;`,
     file,
   );
   const anchor = "    // No profile, no sign-in field to read: a sign-in code is never typed blind (2026-11-17).";
@@ -180,21 +179,26 @@ ${anchor}`,
     asked,
     `    const road = blindRoadSign(snap.rows, snap.surface);
     const sign = await this.blindMenuSign(state, snap, road !== null);`,
-    `    // Dogr commander: "free" only for its own empty box, in a state it reported; null for every other program.
-    const commander = state.target.harness === DOGR_COMMANDER_AGENT ? await this.commanderFree(state, snap) : null;
-    const road = commander === "free" ? null : blindRoadSign(snap.rows, snap.surface);
-    const sign = commander === "free" ? null : await this.blindMenuSign(state, snap, road !== null);
-    if (commander === "unknown" && road === null && sign === null) {
-      throw new Ended("refused", "not_free", { surface: snap.surface, framed: false, offers: ["keys"], detail: COMMANDER_WORDS.unknown });
-    }`,
+    `    // Dogr commander: its own state and its own box decide, and no override goes past them. Every other program is judged below.
+    const commander = state.target.harness === DOGR_COMMANDER_AGENT;
+    if (commander) await this.commanderFree(state, snap, lines);
+    const road = commander ? null : blindRoadSign(snap.rows, snap.surface);
+    const sign = commander ? null : await this.blindMenuSign(state, snap, road !== null);`,
+    file,
+  );
+  const typed = replaceOnce(
+    judged,
+    "    const wrote = await this.write(state, lines, snap);",
+    `    // Dogr commander: a backslash at the end needs a blank behind it.
+    const wrote = await this.write(state, commander ? commanderLines(lines) : lines, snap);`,
     file,
   );
   const looked = replaceOnce(
-    judged,
+    typed,
     "    await this.sleep(BLIND_SETTLE_MS);",
     `    await this.sleep(BLIND_SETTLE_MS);
     // Dogr commander: Enter only while its box holds exactly this text.
-    if (commander === "free") await this.commanderTyped(state, lines);`,
+    if (commander) await this.commanderTyped(state, lines);`,
     file,
   );
   const methods = "  /** What every S0 read is held to before the mode's own rule: a held request's answer box, the manual Send's turn rule, the pane's generation. */";
@@ -202,19 +206,23 @@ ${anchor}`,
     looked,
     methods,
     `  // Dogr commander: the two looks at its box, before the text and before Enter.
-  /** Whether a text may be typed: "free", or "unknown" when the commander does not say what it does. Any other screen ends the send. */
-  private async commanderFree(state: RunState, snap: Snap): Promise<"free" | "unknown"> {
+  /** Ends the send with nothing typed unless the commander reported a state without a question and its empty box has the keys. */
+  private async commanderFree(state: RunState, snap: Snap, lines: readonly string[]): Promise<void> {
     const { mux, muxStatus } = this.deps;
+    const refusal = (reason: SendReason, detail: string): Ended => new Ended("refused", reason, { surface: snap.surface, framed: false, offers: ["keys"], detail });
+    if (!commanderHasText(lines)) throw refusal("not_free", COMMANDER_WORDS.blank);
     let box = commanderBox(snap.rows);
-    if (box === "free" && !hasStyles(snap.rows)) {
-      // Without a cursor to go by, the whole screen is asked; the rows are cut where the window is split.
-      const whole = await this.within(state, mux.readGrid(state.target.paneId, { scope: "viewport", lines: SEND_READ_LINES, styling: "strip" }));
-      if (!whole.ok || commanderKeysTaken(whole.value.text)) box = "taken";
+    if (box === "free") {
+      // The whole screen is asked as well: the rows are cut where the window is split. Nothing is typed yet, so a read that does not end
+      // is a refusal and never an unknown outcome.
+      const look = mux.readGrid(state.target.paneId, { scope: "viewport", lines: SEND_READ_LINES, styling: "strip" });
+      const whole = await this.within(state, look, this.now() + BOUNDS.s0.ms).catch(() => null);
       this.gateBlocked(state, snap);
+      if (whole === null) throw refusal("bound", COMMANDER_WORDS.slow);
+      if (!whole.ok || whole.value.partial === true || commanderKeysTaken(whole.value.text)) box = "taken";
     }
-    if (commanderSays(muxStatus === undefined ? undefined : () => muxStatus(state.target.paneId)) !== "ready") return "unknown";
-    if (box === "free") return box;
-    throw new Ended("refused", box === "draft" ? "draft_present" : "not_free", { surface: snap.surface, framed: false, offers: ["keys"], detail: COMMANDER_WORDS[box] });
+    if (!commanderReady(muxStatus === undefined ? undefined : () => muxStatus(state.target.paneId))) throw refusal("not_free", COMMANDER_WORDS.unknown);
+    if (box !== "free") throw refusal(box === "draft" ? "draft_present" : "not_free", COMMANDER_WORDS[box]);
   }
 
   /** Ends the send without Enter unless the box holds the text, still has the keys and nothing asks. The second read is the quick one. */
@@ -227,9 +235,10 @@ ${anchor}`,
     if (ready) {
       const from = this.now();
       const grid = await this.within(state, mux.readGrid(paneId, { scope: "viewport", lines: SEND_READ_LINES, styling: "strip" }));
-      ready = grid.ok && grid.value.partial !== true && commanderBoxHolds(readRows(grid.value.text), text) && this.now() - from < COMMANDER_LOOK_MS;
+      // The keys may have gone to the agents, which stand behind the split where the rows are cut.
+      ready = grid.ok && grid.value.partial !== true && !commanderKeysTaken(grid.value.text) && commanderBoxHolds(readRows(grid.value.text), text) && this.now() - from < COMMANDER_LOOK_MS;
     }
-    if (ready && commanderSays(muxStatus === undefined ? undefined : () => muxStatus(paneId)) === "ready") return;
+    if (ready && commanderReady(muxStatus === undefined ? undefined : () => muxStatus(paneId))) return;
     throw new Ended("typed_not_submitted", "changed", { framed: false, offers: ["keys"], detail: COMMANDER_WORDS.changed });
   }
 
@@ -250,7 +259,7 @@ export function stampCommanderRoute(source: string): string {
     source,
     importAnchor,
     `// Dogr commander: the route's answer.
-import { commanderAsks } from "./dogr-commander-agent.ts";
+import { commanderTextRefusal } from "./dogr-commander-box.ts";
 import { dogrCommandersRoute } from "./dogr-commander-route.ts";
 ${importAnchor}`,
     file,
@@ -292,9 +301,9 @@ function stampCommanderRules(source: string, file: string): string {
 }
 
 /**
- * Refuses the reply route's text without Enter for a commander that asks something. That text never passes the Send Protocol, where
- * {@link stampCommanderSend} refuses all others. A crew member serves the texts of its lead through the same route.
- * @param source Upstream bridge/server.ts, with the import of `commanderAsks`.
+ * Refuses the reply route's text without Enter for a commander that asks something, does not say what it does, or gives the keys to
+ * something other than its box. That text never passes the Send Protocol, where {@link stampCommanderSend} refuses all others. A crew member serves the texts of its lead through the same route.
+ * @param source Upstream bridge/server.ts, with the import of `commanderTextRefusal`.
  * @param file The file, for the message.
  * @returns The stamped source.
  */
@@ -302,26 +311,27 @@ function stampCommanderReply(source: string, file: string): string {
   const context = replaceOnce(
     source,
     "  /** The state engine's hint for the binding read of this pane (paneReadHint). Absent: none. */",
-    `  // Dogr commander: whether the pane is one that asks something, so that no text may go in. Absent: no.
-  readonly commanderAsks?: boolean;
+    `  // Dogr commander: the pane as the engine has it now, to tell whether a text may go in. Absent: no commander.
+  readonly commanderPane?: () => AgentView | undefined;
   /** The state engine's hint for the binding read of this pane (paneReadHint). Absent: none. */`,
     file,
   );
   const told = replaceOnce(
     context,
     "        return afterPaneInput(rt.engine, await replyPane(herdr, cfg, paneId, req, audit_, device, session, { ...replySendOf(rt), readHint: paneReadHint(rt.engine, paneId) }));",
-    `        // Dogr commander: the state as the engine has it now.
-        return afterPaneInput(rt.engine, await replyPane(herdr, cfg, paneId, req, audit_, device, session, { ...replySendOf(rt), commanderAsks: commanderAsks(rt.engine.current().agents.find((pane) => pane.paneId === paneId)), readHint: paneReadHint(rt.engine, paneId) }));`,
+    `        // Dogr commander: its pane, for the texts that do not pass the Send Protocol.
+        return afterPaneInput(rt.engine, await replyPane(herdr, cfg, paneId, req, audit_, device, session, { ...replySendOf(rt), commanderPane: () => rt.engine.current().agents.find((pane) => pane.paneId === paneId), readHint: paneReadHint(rt.engine, paneId) }));`,
     file,
   );
   const anchor = "  const outcome = await sendReplySteps(herdr, paneId, txt, submit, cfg.submitKeys);";
   return replaceOnce(
     told,
     anchor,
-    `  // Dogr commander: a text typed without Enter would wait in its question for the next key.
-  if (txt !== "" && send.commanderAsks === true) {
-    audit.record({ action: "reply", paneId, session, device, detail: { submit, submitted: false, textDelivered: false, reason: "agent_blocked" } });
-    const waiting: ActionResponse = { ok: false, textDelivered: false, ...apiError("reply.send_failed", { reason: "The commander is waiting on you. Answer it on the screen, then send again." }) };
+    `  // Dogr commander: a text typed without Enter would wait in its question for the next key, or go into whatever has the keys.
+  const unfit = txt === "" || send.commanderPane === undefined ? null : await commanderTextRefusal(send.commanderPane, herdr, paneId);
+  if (unfit !== null) {
+    audit.record({ action: "reply", paneId, session, device, detail: { submit, submitted: false, textDelivered: false, reason: unfit.reason } });
+    const waiting: ActionResponse = { ok: false, textDelivered: false, ...apiError("reply.send_failed", { reason: unfit.detail }) };
     return json(waiting, ae);
   }
 ${anchor}`,
@@ -486,6 +496,7 @@ function stampCommanderSessions(source: string): string {
     'import { NotificationCoordinator, makeNotifySink, type NotifyClock, type NotifyDelayFor } from "./notifications.ts";',
     `// Dogr commander: the quiet rule for the agents it directs.
 import { CommanderNotifications, memberDirected, sessionDirected } from "./dogr-commander-quiet.ts";
+import { commanderSendStatus } from "./dogr-commander-box.ts";
 import { makeNotifySink, type NotifyClock, type NotifyDelayFor } from "./notifications.ts";`,
     file,
   );
@@ -508,9 +519,16 @@ import { makeNotifySink, type NotifyClock, type NotifyDelayFor } from "./notific
 ${removed}`,
     file,
   );
+  const status = replaceOnce(
+    polled,
+    "          muxStatus: (paneId) => muxSendStatus(engine.current().agents.find((agent) => agent.paneId === paneId)),",
+    `          // Dogr commander: a pane that is gone must not look like an error stop, which has no status here.
+          muxStatus: (paneId) => commanderSendStatus(engine.current().agents.find((agent) => agent.paneId === paneId), muxSendStatus),`,
+    file,
+  );
   const asks = "        asks: askPush,\n      })";
   return replaceOnce(
-    polled,
+    status,
     asks,
     `        // Dogr commander: a member says who directs whom there; one that cannot has its agents push as ever.
         commanders: (memberId) => {

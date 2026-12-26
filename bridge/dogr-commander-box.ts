@@ -8,7 +8,10 @@
 // TEST:bridge/dogr-commander-box.test.ts, scripts/dogr-commander-stamp.test.ts
 
 import { rowText, type FrameRow } from "../web/src/lib/surface/frame.ts";
+import { readRows } from "../web/src/lib/surface/split.ts";
 import { displayWidth } from "../web/src/lib/text-width.ts";
+import { commanderAsks, DOGR_COMMANDER_AGENT } from "./dogr-commander-agent.ts";
+import type { MuxAdapter } from "./mux/types.ts";
 
 /** The edges of the box. A long text scrolls in it, and the edge then says how many lines are hidden. */
 const TOP = /^╭─+(?: ↑ \d+ more ─+)?╮/u;
@@ -18,13 +21,17 @@ const BOTTOM = /^╰─+(?: ↓ \d+ more ─+)?╯/u;
 const EMPTY = /^ {3}\/ for commands *$|^ *$/u;
 
 /**
- * What only something shows that has the keys instead of the box: the cross of a window that floats, the foot of a card with buttons,
- * and the head of the agents while the arrows choose among them. It is asked only when a read has no colours and so no cursor.
+ * What only something shows that has the keys instead of the box: the cross of a window that floats, the foot of a card with buttons
+ * (a narrow card cuts it off with "…"), the foot of the search in the conversation, and the head of the agents while the arrows choose
+ * among them. The cursor does not tell all of it: the box keeps it while the search is open.
  */
-const TAKES_KEYS = /✕ [─━][╮┓]|╰─ (?:↑↓ scroll · )?Click, or |The arrows choose/u;
+const TAKES_KEYS = /✕ [─━][╮┓]|╰─ (?:↑↓ scroll · )?(?:Click, or|C[a-z, ]{0,8}…)|╰─ ↑?↓?[a-z· ]*…|└─* ↑[^┘]* ↓[^┘]*┘|The arrows choose/u;
 
 /** A line of the list of commands below the box. */
 const LISTED = /^\s*(?:→\s*)?(\/[a-z]+)\s/u;
+
+/** Splits a text into what a reader sees as one sign. */
+const SIGNS = new Intl.Segmenter();
 
 /** The box as it stands on a screen. */
 interface Box {
@@ -33,39 +40,56 @@ interface Box {
   /** Whether lines are hidden above, or below, those that show. */
   readonly above: boolean;
   readonly below: boolean;
-  /** Whether what is typed goes into it. */
+  /** False when no cursor stands in it. True without colours, where none could be seen; see {@link commanderKeysTaken}. */
   readonly hasKeys: boolean;
   /** The rows below it. */
   readonly under: readonly string[];
 }
 
 /**
- * Cuts what stands between the sides of the box out of a row.
- * @param row The text of the row; the agents may stand behind the box.
- * @param width The columns of the box.
- * @returns The text, or null when the row has no such sides.
+ * By how many columns two programs may differ about the width of a text. They agree on single letters, and differ on signs of several
+ * code points, such as flags, and on the halves of flags: Collie counts a flag as one column, dgrm and terminals as two.
+ * @param text The text.
+ * @returns The columns; 0 for a text without such signs, whose sides must stand exactly where they belong.
  */
-function insideOf(row: string, width: number): string | null {
-  if (!row.startsWith("│")) return null;
-  for (let at = row.indexOf("│", 1); at !== -1; at = row.indexOf("│", at + 1)) {
-    if (displayWidth(row.slice(0, at)) === width - 1) return row.slice(1, at);
+function doubtIn(text: string): number {
+  let doubt = 0;
+  for (const { segment } of SIGNS.segment(text)) {
+    const points = [...segment].length;
+    if (points > 1 || /\p{Regional_Indicator}/u.test(segment)) doubt += points;
   }
-  return null;
+  return doubt;
 }
 
 /**
- * Whether an inverse cell, the cursor, stands in the columns of the box.
- * @param row The row with its styles.
+ * Finds the right side of the box in a row. A blank or the end of the row has to follow it.
+ * @param row The text of the row; the agents may stand behind the box.
  * @param width The columns of the box.
- * @returns True for a cursor.
+ * @returns Where the side stands in the text, or -1 when the row has no such sides.
  */
-function hasCursor(row: FrameRow, width: number): boolean {
-  let column = 0;
-  for (const run of row.segments) {
-    if (run.inverse === true && column < width) return true;
-    column += displayWidth(run.text);
+function sideOf(row: string, width: number): number {
+  if (!row.startsWith("│")) return -1;
+  for (let at = row.indexOf("│", 1); at !== -1; at = row.indexOf("│", at + 1)) {
+    const before = row.slice(0, at);
+    if (/^(?: |$)/u.test(row.slice(at + 1)) && Math.abs(displayWidth(before) - (width - 1)) <= doubtIn(before)) return at;
   }
-  return false;
+  return -1;
+}
+
+/**
+ * The inverse stretches of a row of the box.
+ * @param row The row with its styles.
+ * @param side Where the right side of the box stands in its text; what lies behind it is not the box.
+ * @returns Their texts.
+ */
+function inverseIn(row: FrameRow, side: number): readonly string[] {
+  const found: string[] = [];
+  let at = 0;
+  for (const run of row.segments) {
+    if (run.inverse === true && at < side) found.push(run.text);
+    at += run.text.length;
+  }
+  return found;
 }
 
 /**
@@ -73,17 +97,17 @@ function hasCursor(row: FrameRow, width: number): boolean {
  * @param rows The rows of the screen.
  * @returns True when a cursor would show.
  */
-export function hasStyles(rows: readonly FrameRow[]): boolean {
+function hasStyles(rows: readonly FrameRow[]): boolean {
   return rows.some((row) => row.segments.some((run) => run.fg !== undefined || run.bg !== undefined || run.inverse === true));
 }
 
 /**
- * Whether a screen without colours shows something that takes the keys. The rows a reader gets are cut where a window is split, and the
- * agents stand behind that cut, so this asks the whole text.
- * @param text The screen as it was read.
+ * Whether a screen shows something that takes the keys. The rows a reader gets are cut where a window is split, and the agents stand
+ * behind that cut, so this asks the whole text.
+ * @param text The screen as a plain read gives it; colours would stand between the signs.
  * @returns True when the box does not have the keys.
  */
-// TEST:bridge/dogr-commander-box.test.ts[what takes the keys is found in a whole screen without colours]
+// TEST:bridge/dogr-commander-box.test.ts[what takes the keys is found in a whole screen]
 export function commanderKeysTaken(text: string): boolean {
   return TAKES_KEYS.test(text);
 }
@@ -104,13 +128,17 @@ function findBox(rows: readonly FrameRow[]): Box | null {
   const width = displayWidth(edge);
   if (displayWidth(foot) !== width) return null;
   const inside: string[] = [];
-  for (const text of texts.slice(top + 1, bottom)) {
-    const line = insideOf(text, width);
-    if (line === null) return null;
-    inside.push(line);
+  const inverse: string[] = [];
+  for (const row of rows.slice(top + 1, bottom)) {
+    const text = rowText(row);
+    const side = sideOf(text, width);
+    if (side === -1) return null;
+    inside.push(text.slice(1, side));
+    inverse.push(...inverseIn(row, side));
   }
-  const box = rows.slice(top + 1, bottom);
-  const hasKeys = hasStyles(rows) ? box.some((row) => hasCursor(row, width)) : !texts.some((text) => TAKES_KEYS.test(text));
+  // The cursor is one cell. Text that is selected with the mouse is inverse too, and says nothing about the keys.
+  const cursor = inverse.length === 1 && [...SIGNS.segment(inverse[0]!)].length === 1;
+  const hasKeys = !hasStyles(rows) || cursor;
   return { inside, above: edge.includes("↑"), below: foot.includes("↓"), hasKeys, under: texts.slice(bottom + 1) };
 }
 
@@ -118,10 +146,9 @@ function findBox(rows: readonly FrameRow[]): Box | null {
 export type CommanderBox = "free" | "draft" | "taken";
 
 /**
- * Judges the screen before a text is typed.
+ * Judges the box before a text is typed. The whole screen has to be asked as well, see {@link commanderKeysTaken}.
  * @param rows The rows of the screen.
- * @returns `free` for an empty box that has the keys, `draft` for one with a text in it, `taken` when there is no box or something else
- * has the keys.
+ * @returns `free` for an empty box, `draft` for one with a text in it, `taken` when there is no box or its cursor is missing.
  */
 // TEST:bridge/dogr-commander-box.test.ts[only an empty box that has the keys is free]
 export function commanderBox(rows: readonly FrameRow[]): CommanderBox {
@@ -130,12 +157,16 @@ export function commanderBox(rows: readonly FrameRow[]): CommanderBox {
   return box.inside.length === 1 && EMPTY.test(box.inside[0]!) ? "free" : "draft";
 }
 
-/** A text without its blanks and without the marks that only choose how a sign is drawn: the box breaks lines, and a terminal may drop the marks. */
-const bare = (text: string): string => text.normalize("NFC").replace(/[\s\uFE0E\uFE0F\u200D]/gu, "");
+/**
+ * A text without its blanks and without the marks that only choose how a sign is drawn: the box breaks lines, and a terminal may drop the
+ * marks. dgrm draws some letters in their parts, such as the Thai "ำ", so both sides of a comparison are taken apart alike.
+ */
+const bare = (text: string): string => text.normalize("NFKC").replace(/[\s\uFE0E\uFE0F\u200D]/gu, "");
 
 /**
  * Whether the box holds the typed text and nothing else, so that Enter sends exactly that. It must still have the keys. Enter takes the
- * marked entry of an open list of commands, so the text has to be one of the entries then: `/s` would run `/setting`.
+ * marked entry of an open list of commands, so the text has to be one of the entries then, in
+ * small letters or capitals: `/s` would run `/setting`.
  * @param rows The rows of the screen, read after the text was typed into an empty box.
  * @param typed The text.
  * @returns True when Enter may follow.
@@ -145,29 +176,82 @@ export function commanderBoxHolds(rows: readonly FrameRow[], typed: string): boo
   const box = findBox(rows);
   if (box === null || !box.hasKeys || box.below) return false;
   const listed = box.under.flatMap((row) => LISTED.exec(row)?.[1] ?? []);
-  if (listed.length > 0 && !listed.includes(typed.trim())) return false;
+  if (listed.length > 0 && !listed.includes(typed.trim().toLowerCase())) return false;
   const [held, whole] = [bare(box.inside.join("")), bare(typed)];
   return held !== "" && (box.above ? whole.endsWith(held) : whole === held);
 }
 
-/** What the commander says about itself, as far as a text for it goes. */
-export type CommanderSays = "asks" | "ready" | "unknown";
+/**
+ * Whether there is anything in a text to send.
+ * @param lines The lines of the text.
+ * @returns False for one of blanks only, which would stay in the box.
+ */
+// TEST:bridge/dogr-commander-box.test.ts[what is typed for a text]
+export const commanderHasText = (lines: readonly string[]): boolean => bare(lines.join("")) !== "";
 
 /**
- * Tells from the reported status whether a text may go in.
- * @param read Reads the status as the Send Protocol gets it, where an agent that stopped on an error has none; undefined when nobody can.
- * @returns `asks` for an open question, `ready` for a state it reported itself, `unknown` when nobody can tell whether it asks.
+ * What to type for a text. The editor of dgrm turns a backslash and Enter into a new line. A blank behind the backslash prevents that, and
+ * the editor drops blanks at the end when it sends (tried with the editor of version 0.9.20).
+ * @param lines The lines of the text.
+ * @returns The lines to type.
+ */
+// TEST:bridge/dogr-commander-box.test.ts[what is typed for a text]
+export const commanderLines = (lines: readonly string[]): readonly string[] => (lines.at(-1)?.endsWith("\\") === true ? [...lines.slice(0, -1), `${lines.at(-1)!} `] : lines);
+
+/**
+ * The status of a pane for the Send Protocol. Upstream has none for an agent that stopped on an error, and none for a pane that is gone.
+ * A text may go to the first and not to the second.
+ * @param pane The pane as the engine has it; undefined when it is gone.
+ * @param status Upstream's own reading, `muxSendStatus`.
+ * @returns The status, and `unknown` for a pane that is gone.
  */
 // TEST:bridge/dogr-commander-box.test.ts[a state is known only when it was reported]
-export function commanderSays(read: (() => string | undefined) | undefined): CommanderSays {
-  if (read === undefined) return "unknown";
+export function commanderSendStatus<Pane, Status>(pane: Pane | undefined, status: (pane: Pane) => Status): Status | "unknown" {
+  return pane === undefined ? "unknown" : status(pane);
+}
+
+/**
+ * Whether the commander reported a state in which it takes a text: no open question, and not a state that nobody knows.
+ * @param read Reads the status as the Send Protocol gets it, where an agent that stopped on an error has none; undefined when nobody can.
+ * @returns True when a text may go in.
+ */
+// TEST:bridge/dogr-commander-box.test.ts[a state is known only when it was reported]
+export function commanderReady(read: (() => string | undefined) | undefined): boolean {
+  if (read === undefined) return false;
   try {
     const status = read();
-    if (status === "blocked") return "asks";
-    return status === "unknown" ? "unknown" : "ready";
+    return status !== "blocked" && status !== "unknown";
   } catch {
-    return "unknown";
+    return false;
   }
+}
+
+/** As many rows as the Send Protocol reads of a screen. */
+const READ_LINES = 120;
+
+/**
+ * Judges a text that the reply route types without Enter. It never passes the Send Protocol. A draft in the box is no reason against it:
+ * the text joins it, as it would when typed at the computer, and nothing is sent.
+ * @param pane Gives the pane as the engine has it now.
+ * @param mux Reads the screen.
+ * @param paneId The pane.
+ * @returns Why the text must not be typed, or null when it may; null for every other program.
+ */
+// TEST:scripts/dogr-commander-stamp.test.ts[a text without Enter is not typed when something else has the keys or the state is unknown]
+export async function commanderTextRefusal(
+  pane: () => { readonly agent: string; readonly status: string; readonly blockedBy?: string | undefined } | undefined,
+  mux: Pick<MuxAdapter, "readGrid">,
+  paneId: string,
+): Promise<{ readonly reason: "agent_blocked" | "not_free"; readonly detail: string } | null> {
+  if (pane()?.agent !== DOGR_COMMANDER_AGENT) return null;
+  const grid = await mux.readGrid(paneId, { scope: "viewport", lines: READ_LINES, styling: "strip" });
+  // The state is asked after the read, which takes a while.
+  const now = pane();
+  if (commanderAsks(now)) return { reason: "agent_blocked", detail: COMMANDER_WORDS.asks };
+  if (now === undefined || now.status === "unknown") return { reason: "not_free", detail: COMMANDER_WORDS.unknown };
+  const taken = { reason: "not_free", detail: COMMANDER_WORDS.taken } as const;
+  if (!grid.ok || grid.value.partial === true) return taken;
+  return commanderKeysTaken(grid.value.text) || commanderBox(readRows(grid.value.text)) === "taken" ? taken : null;
 }
 
 /** How long the quick read before Enter may take. A new question of the commander ignores keys for 500 ms; the rest is left for Enter itself. */
@@ -175,8 +259,11 @@ export const COMMANDER_LOOK_MS = 350;
 
 /** Why a text was refused, or why Enter did not follow it. A person reads these. */
 export const COMMANDER_WORDS = {
+  asks: "The commander is waiting on you. Answer it on the screen, then send again.",
   draft: "The commander's box already holds a text that was typed at the computer, so nothing was typed. Send or delete that text first.",
   taken: "The commander's box does not take text now: something else on its screen has the keys, or the box is not to be seen. Nothing was typed.",
   unknown: "The commander does not say what it does, so nobody can tell whether it asks something. Nothing was typed.",
+  blank: "There is nothing in this text to send. Nothing was typed.",
+  slow: "The commander's screen could not be read in time. Nothing was typed.",
   changed: "The commander's screen changed while the text was typed, so Enter was not pressed. Look at its screen before you go on.",
 } as const;

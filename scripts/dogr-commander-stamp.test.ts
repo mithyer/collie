@@ -9,6 +9,7 @@ import { AuditLog } from "../bridge/audit.ts";
 import { loadConfig } from "../bridge/config.ts";
 import { member } from "../bridge/crew/fixtures.ts";
 import { CrewRegistry } from "../bridge/crew/registry.ts";
+import { COMMANDER_WORDS, commanderSendStatus } from "../bridge/dogr-commander-box.ts";
 import type { DirectedBy } from "../bridge/dogr-commander-quiet.ts";
 import SCREENS from "../bridge/fixtures/dogr-commander/screens.json";
 import type { JsonObject, JsonValue } from "../bridge/json.ts";
@@ -159,8 +160,62 @@ describe("text for a commander, after the stamp", () => {
       .map((row) => (row.includes("/ for commands") ? `│ ${text}\u001B[7m \u001B[0m${" ".repeat(76 - text.length)}│` : row))
       .join("\n");
 
-  /** The stamped Send Protocol over a fake pane. The commander shows a screen of its own window and what is typed; others a shell's rows. */
-  async function rigOf(said: Said, screen: string = SCREENS.resting) {
+  /** A screen without its colours, as a plain read gives it. */
+  // eslint-disable-next-line no-control-regex -- the escape character is what is looked for
+  const plain = (text: string): string => text.replace(/\u001B\[[\d;:]*m/gu, "");
+
+  /** One read of the screen, as a test may change it. */
+  interface Read {
+    /** "preserve" with colours, "strip" without. */
+    readonly styling: "preserve" | "strip";
+    /** Counts from 1. */
+    readonly n: number;
+    readonly pane: { fixed: string | null; readonly calls: readonly string[] };
+    readonly clock: { now: number };
+  }
+
+  /** What a test may script beside the screen. */
+  interface Script {
+    /** Changes one read: another text, `partial`, `fail` for one that did not work, `throw` for one that ends in an exception. */
+    readonly reads?: (read: Read) => { readonly text?: string; readonly partial?: true; readonly fail?: true; readonly throws?: true } | undefined;
+    /** The status as it is at the time of asking, in place of `said`. */
+    readonly now?: () => Said | "gone";
+  }
+
+  /**
+   * The stamped Send Protocol over a fake pane. The commander shows a screen of its own window and what is typed; others a shell's rows.
+   * A plain read has no colours here, as in the core.
+   */
+  async function rigOf(said: Said, screen: string = SCREENS.resting, script: Script = {}) {
+    const made = await paneOfRig(said, screen);
+    // SAFETY: the copy is the same module with the stamp in it, which changes no exported type.
+    const { SendProtocol, muxSendStatus } = (await import(join(copy, "bridge/surface/protocol.ts"))) as Protocol;
+    const { pane, clock } = made;
+    let n = 0;
+    const readGrid: typeof made.deps.mux.readGrid = async (paneId, request) => {
+      const change = script.reads?.({ styling: request.styling, n: ++n, pane, clock });
+      if (change?.throws === true) throw new Error("made up");
+      const grid = await pane.readGrid(paneId, request);
+      if (!grid.ok) return grid;
+      if (change?.fail === true) return { ok: false, reason: "unreachable", detail: "made up" };
+      const text = change?.text ?? grid.value.text;
+      const shown = { ...grid.value, text: request.styling === "strip" ? plain(text) : text };
+      return muxOk(change?.partial === true ? { ...shown, partial: true as const } : shown);
+    };
+    const muxStatus = (): Said["status"] | undefined => {
+      const now = script.now?.() ?? said;
+      return now === "gone" ? commanderSendStatus(undefined, muxSendStatus) : commanderSendStatus(now, muxSendStatus);
+    };
+    const deps = { ...made.deps, mux: { ...made.deps.mux, readGrid }, muxStatus };
+    const protocol = new SendProtocol(deps);
+    const where = { session: "main", paneId: "%1", harness: said.agent ?? "dgrm" };
+    let id = 0;
+    const send = (text: string, over: Partial<Parameters<typeof protocol.handle>[0]> = {}) => protocol.handle({ id: `made-up-request-${String(++id)}`, text, mode: "send", fromPhone: true, ...over }, where);
+    return { ...made, deps, protocol, send };
+  }
+
+  /** The fake pane of {@link rigOf} and what upstream's rig builds around it. */
+  async function paneOfRig(said: Said, screen: string) {
     // SAFETY: the copies are the same modules with the stamps in them, which change no exported type.
     const { rig, shellText } = (await import(join(copy, "bridge/surface/protocol.rig.ts"))) as typeof import("../bridge/surface/protocol.rig.ts");
     // SAFETY: as above.
@@ -211,8 +266,8 @@ describe("text for a commander, after the stamp", () => {
 
   test("nothing is typed when something else has the keys, or beside a draft", async () => {
     const screens = [
-      ...(["card", "card-wide", "form", "settings", "resume", "agents-focused", "agent-window"] as const).map((name) => [name, "not_free"] as const),
-      ...(["draft", "commands", "typed-long"] as const).map((name) => [name, "draft_present"] as const),
+      ...(["card", "card-wide", "card-small", "form", "settings", "resume", "search", "search-wide", "agents-focused", "agent-window", "selected"] as const).map((name) => [name, "not_free"] as const),
+      ...(["draft", "commands", "typed-long", "typed-flag"] as const).map((name) => [name, "draft_present"] as const),
     ];
     for (const [name, reason] of screens) {
       const { pane, send } = await rigOf({ status: "idle" }, SCREENS[name]);
@@ -224,8 +279,6 @@ describe("text for a commander, after the stamp", () => {
   });
 
   test("without colours, the agents that take the keys are still seen", async () => {
-    // eslint-disable-next-line no-control-regex -- the escape character is what is looked for
-    const plain = (text: string): string => text.replace(/\u001B\[[\d;:]*m/gu, "");
     for (const [name, outcome] of [["agents-focused", "refused"], ["resting-wide", "sent"]] as const) {
       const { pane, send } = await rigOf({ status: "idle" }, plain(SCREENS[name]));
       const answer = await send("yes", { fromPhone: true });
@@ -233,10 +286,91 @@ describe("text for a commander, after the stamp", () => {
     }
   });
 
-  test("a commander that does not say what it does gets no text", async () => {
-    const { pane, send } = await rigOf(SILENT);
-    const answer = await send("yes", { fromPhone: true });
-    expect([answer.receipt?.outcome, answer.receipt?.reason, pane.calls]).toEqual(["refused", "not_free", []]);
+  test("a commander that does not say what it does gets no text, and no override goes past that", async () => {
+    for (const name of ["resting", "draft", "card", "form"] as const) {
+      for (const now of [SILENT, "gone"] as const) {
+        const { pane, protocol, send } = await rigOf(SILENT, SCREENS[name], { now: () => now });
+        const answer = await send("yes");
+        expect([name, answer.receipt?.outcome, answer.receipt?.reason, answer.offers, answer.detail]).toEqual([name, "refused", "not_free", ["keys"], COMMANDER_WORDS.unknown]);
+        expect(answer.rowsHash ?? null).toBeNull();
+        // The hash of the very rows, as a client could have it from somewhere else.
+        const { rowsHash } = await protocol.handle({ id: "made-up-look", text: "", mode: "prepare" }, { session: "main", paneId: "%1", harness: "dgrm" });
+        const over = await send("yes", { override: true, rowsHash });
+        expect([name, over.receipt?.outcome, over.receipt?.reason, pane.calls, pane.keysSeen]).toEqual([name, "refused", "not_free", [], []]);
+      }
+    }
+  });
+
+  test("no Enter when the keys go elsewhere between the two reads, in the part of the window behind the split too", async () => {
+    // The agents take the keys (Ctrl+T) after the box was seen with the text in it.
+    for (const colours of [true, false]) {
+      const { pane, send } = await rigOf({ status: "idle" }, SCREENS["resting-wide"], {
+        reads: ({ styling, pane: at }) => {
+          const text = at.calls.length === 0 ? SCREENS["resting-wide"] : SCREENS[styling === "strip" ? "typed-agents-focused" : "typed-wide"];
+          return { text: colours ? text : plain(text) };
+        },
+      });
+      const answer = await send("yes");
+      expect([colours, answer.receipt?.outcome, answer.receipt?.reason, pane.calls, pane.keysSeen]).toEqual([colours, "typed_not_submitted", "changed", ["type:yes"], []]);
+    }
+  });
+
+  test("the read right before Enter must be whole, quick and free of a new question", async () => {
+    const after = (change: (read: Read) => ReturnType<NonNullable<Script["reads"]>>): Script => ({ reads: (read) => (read.pane.calls.length > 0 && read.styling === "strip" ? change(read) : undefined) });
+    const cases: readonly (readonly [string, Script, string])[] = [
+      ["as it should be", {}, "sent"],
+      ["in time", after(({ clock }) => void (clock.now += 349)), "sent"],
+      ["too slow", after(({ clock }) => void (clock.now += 350)), "typed_not_submitted"],
+      ["not whole", after(() => ({ partial: true })), "typed_not_submitted"],
+      ["failed", after(() => ({ fail: true })), "typed_not_submitted"],
+      ["a card", after(() => ({ text: SCREENS.card })), "typed_not_submitted"],
+    ];
+    for (const [name, script, outcome] of cases) {
+      const { pane, send } = await rigOf({ status: "idle" }, SCREENS.resting, script);
+      expect([name, (await send("yes")).receipt?.outcome, pane.calls, pane.keysSeen]).toEqual([name, outcome, ["type:yes"], outcome === "sent" ? ["Enter"] : []]);
+    }
+  });
+
+  test("the whole screen is read once more before the text, and only a good read counts", async () => {
+    let said: Said = { status: "idle" };
+    const cases = [
+      ["good", {}, "sent", undefined, undefined],
+      ["not whole", { partial: true }, "refused", "not_free", COMMANDER_WORDS.taken],
+      ["failed", { fail: true }, "refused", "not_free", COMMANDER_WORDS.taken],
+      ["no answer", { throws: true }, "refused", "bound", COMMANDER_WORDS.slow],
+      ["a question opens", {}, "refused", "agent_blocked", undefined],
+    ] as const;
+    for (const [name, change, outcome, reason, detail] of cases) {
+      said = { status: "idle" };
+      const { pane, send } = await rigOf(said, SCREENS.resting, {
+        now: () => said,
+        reads: ({ styling, pane: at }) => {
+          if (styling !== "strip" || at.calls.length > 0) return undefined;
+          if (name === "a question opens") said = ASKS;
+          return change;
+        },
+      });
+      const answer = await send("yes");
+      expect([name, answer.receipt?.outcome, pane.calls.length]).toEqual([name, outcome, outcome === "sent" ? 1 : 0]);
+      if (reason !== undefined) expect([name, answer.receipt?.reason, answer.rowsHash ?? null]).toEqual([name, reason, null]);
+      if (detail !== undefined) expect([name, answer.detail]).toEqual([name, detail]);
+    }
+  });
+
+  test("a text goes in as it was written, or not at all", async () => {
+    // dgrm makes a new line of a backslash and Enter; its editor drops the blank behind it again when it sends.
+    const slash = await rigOf({ status: "idle" });
+    expect([(await slash.send("ends in \\")).receipt?.outcome, slash.pane.calls, slash.pane.keysSeen]).toEqual(["sent", ["type:ends in \\ "], ["Enter"]]);
+    const blank = await rigOf({ status: "idle" });
+    const answer = await blank.send("   ");
+    expect([answer.receipt?.outcome, answer.receipt?.reason, answer.detail, blank.pane.calls]).toEqual(["refused", "not_free", COMMANDER_WORDS.blank, []]);
+    for (const [name, text, mode] of [["typed-flag", "ship it 🇩🇪 today", "send"], ["command-capitals", "/NEW", "command"]] as const) {
+      const { pane, send } = await rigOf({ status: "idle" });
+      pane.afterInput = (one, what) => {
+        one.fixed = what.startsWith("type:") ? SCREENS[name] : SCREENS.resting;
+      };
+      expect([name, (await send(text, { mode })).receipt?.outcome, pane.calls, pane.keysSeen]).toEqual([name, "sent", [`type:${text}`], ["Enter"]]);
+    }
   });
 
   test("no Enter when a question opens, or the box changes, after the text was typed", async () => {
@@ -255,28 +389,8 @@ describe("text for a commander, after the stamp", () => {
     }
   });
 
-  test("a status that cannot be read is no open question for the data road", async () => {
-    const { deps } = await rigOf(ASKS);
-    // SAFETY: as above.
-    const { SendProtocol } = (await import(join(copy, "bridge/surface/protocol.ts"))) as Protocol;
-    let asked = 0;
-    const door = stub<NonNullable<ConstructorParameters<typeof SendProtocol>[0]["data"]>["door"]>({
-      partOf: () => {
-        asked++;
-        return null;
-      },
-    });
-    const muxStatus = () => {
-      throw new Error("made up");
-    };
-    const protocol = new SendProtocol({ ...deps, muxStatus, data: { enabled: () => true, door } });
-    const answer = await protocol.handle({ id: "made-up-request-2", text: "yes", mode: "send" }, { session: "main", paneId: "%1", harness: "dgrm" });
-    // The data road was asked; the blind road then types nothing for a commander whose state nobody knows.
-    expect([asked > 0, answer.receipt?.outcome, answer.receipt?.reason]).toEqual([true, "refused", "not_free"]);
-  });
-
-  test("the data road does not lead around an open question", async () => {
-    for (const said of [ASKS, { status: "idle" } satisfies Said]) {
+  test("the data road is closed for a commander in every state, and open for others", async () => {
+    for (const said of [ASKS, SILENT, ...OPEN, { agent: "some-tool", status: "idle" } satisfies Said]) {
       const { deps, pane } = await rigOf(said);
       // SAFETY: as above.
       const { SendProtocol } = (await import(join(copy, "bridge/surface/protocol.ts"))) as Protocol;
@@ -288,17 +402,17 @@ describe("text for a commander, after the stamp", () => {
         },
       });
       const protocol = new SendProtocol({ ...deps, data: { enabled: () => true, door } });
-      const answer = await protocol.handle({ id: "made-up-request-1", text: "yes", mode: "send" }, { session: "main", paneId: "%1", harness: "dgrm" });
-      const open = said.status === "idle";
-      expect([answer.receipt?.outcome, asked, pane.keysSeen.length]).toEqual(open ? ["sent", 1, 1] : ["refused", 0, 0]);
+      const answer = await protocol.handle({ id: "made-up-request-1", text: "yes", mode: "send" }, { session: "main", paneId: "%1", harness: said.agent ?? "dgrm" });
+      const open = said !== ASKS && said !== SILENT;
+      expect([said, answer.receipt?.outcome, asked, pane.keysSeen.length]).toEqual([said, open ? "sent" : "refused", said.agent === undefined ? 0 : 1, open ? 1 : 0]);
     }
   });
 
   /** One request to the stamped server, whose only pane is `t1`, and what was written into the terminal beside the protocol. */
-  async function posted(said: Said, action: "reply" | "keys", body: JsonObject) {
+  async function posted(said: Said, action: "reply" | "keys", body: JsonObject, screen: string = SCREENS.resting) {
     // SAFETY: as above.
     const { startServer } = (await import(join(copy, "bridge/server.ts"))) as typeof import("../bridge/server.ts");
-    const { protocol, pane } = await rigOf(said);
+    const { protocol, pane } = await rigOf(said, screen);
     const wrote: string[] = [];
     const ack = (what: string): Promise<MuxAck> => {
       wrote.push(what);
@@ -306,6 +420,7 @@ describe("text for a commander, after the stamp", () => {
     };
     const herdr = stub<SessionParts["herdr"]>({
       listSessions: () => Promise.resolve(muxOk([])),
+      readGrid: pane.readGrid,
       typeText: (_pane, text) => ack(`text:${text}`),
       writeKeys: (_pane, keys) => ack(`keys:${keys.join("+")}`),
       capabilities: declareCapabilities({ supports: ["typeText", "sendKeys"], topologyLatency: { kind: "push" } }),
@@ -360,6 +475,22 @@ describe("text for a commander, after the stamp", () => {
     expect([typed.status, typed.wrote]).toEqual([200, []]);
     expect(JSON.parse(typed.body)).toMatchObject({ ok: false, textDelivered: false, code: "reply.send_failed" });
     for (const said of OPEN) expect((await posted(said, "reply", { text: "yes", submit: false })).wrote).toEqual(["text:yes"]);
+  });
+
+  test("a text without Enter is not typed when something else has the keys or the state is unknown", async () => {
+    const cases: readonly (readonly [Said, string, string | null])[] = [
+      [{ status: "idle" }, SCREENS.settings, COMMANDER_WORDS.taken],
+      [{ status: "idle" }, plain(SCREENS["agents-focused"]), COMMANDER_WORDS.taken],
+      [SILENT, SCREENS.resting, COMMANDER_WORDS.unknown],
+      // It joins a draft, as it would when typed at the computer; nothing is sent.
+      [{ status: "idle" }, SCREENS.draft, null],
+      [{ agent: "some-tool", status: "unknown" }, SCREENS.settings, null],
+    ];
+    for (const [said, screen, words] of cases) {
+      const typed = await posted(said, "reply", { text: "yes", submit: false }, screen);
+      expect([typed.status, typed.wrote]).toEqual([200, words === null ? ["text:yes"] : []]);
+      if (words !== null) expect(typed.body).toContain(words);
+    }
   });
 
   test("the reply route puts a text into the box once, in every state the commander reported", async () => {

@@ -33,8 +33,26 @@ const REPLY_ANCHORS = [
 	"  const outcome = await sendReplySteps(herdr, paneId, txt, submit, cfg.submitKeys);",
 ] as const;
 
-/** Upstream lines the commander stamp needs around the texts for a commander, by file. */
-const COMMANDER_TEXT_ANCHORS: readonly (readonly [string, string])[] = [
+/** The upstream text of bridge/index.ts at which the commander stamp puts the quiet rule for notifications in place. */
+const SESSION_ANCHORS = [
+	'import { NotificationCoordinator, makeNotifySink, type NotifyClock, type NotifyDelayFor } from "./notifications.ts";',
+	"  const notifications = new NotificationCoordinator(\n    clock,",
+	"  engine.onRemove((paneId) => notifications.onRemove(paneId));",
+	"        asks: askPush,\n      })",
+] as const;
+
+/** Upstream lines the commander stamp needs around the texts for a commander and its agents' notifications, by file. */
+const COMMANDER_ANCHORS: readonly (readonly [string, string])[] = [
+	...SESSION_ANCHORS.map((anchor) => ["bridge/index.ts", anchor] as const),
+	["bridge/push.ts", 'import { renderKind, type GateRender, type RenderGate } from "./notify-rules.ts";'],
+	["bridge/push.ts", "  nameParts?: PushNameParts;\n}"],
+	["bridge/push.ts", "    const { topic, ...raw } = message;"],
+	["bridge/push.ts", "        ? { kind: renderKind(msg.titleCode), paneId: msg.paneId, session: msg.session }"],
+	["bridge/crew/notify.ts", 'import type { PushMessage } from "../push.ts";'],
+	["bridge/crew/notify.ts", "  readonly asks?: AskPush;\n}"],
+	["bridge/crew/notify.ts", "  readonly coordinator: NotificationCoordinator<H>;"],
+	["bridge/crew/notify.ts", "    const diff = diffPeerAgents(entry.statuses, body.agents);"],
+	["bridge/crew/notify.ts", "      coordinator: new NotificationCoordinator<H>("],
 	...REPLY_ANCHORS.map((anchor) => ["bridge/server.ts", anchor] as const),
 	["bridge/surface/protocol.ts", 'import { MUX_SHELL_AGENT } from "../mux/agents.ts";'],
 	["bridge/surface/protocol.ts", '    if (data === undefined) return over ? this.overDraftMiss(state, "not-linked") : null;'],
@@ -236,8 +254,8 @@ function scratch(version: string): string {
 		const seenAnchors = spot.file === "bridge/index.ts"
 			? 'import { MachineAlertStore } from "./machine-alerts.ts";\n  if (guarded) {\n    engine.onUpdate((s) =>\n      askPush.observe(\n'
 			: "";
-		// The index also builds the panes of Walky talky, which the commander stamp changes.
-		const walkyAnchor = spot.file === "bridge/index.ts" ? "    const out = agents.map((view) => of(view, true));\n" : "";
+		// The index also builds the panes of Walky talky and the notification coordinators, which the commander stamp changes.
+		const walkyAnchor = spot.file === "bridge/index.ts" ? `    const out = agents.map((view) => of(view, true));\n${SESSION_ANCHORS.join("\n")}\n` : "";
 		// Config schema is also stamped by dogr-backend-stamp with the mux endpoint row.
 		const schemaAnchors = spot.file === "bridge/config-schema.ts" ? "\n  // ── access ──\n" : "";
 		writeFileSync(path, `// stand-in\n${spot.text}\n${worktreeAnchors}${seenAnchors}${walkyAnchor}${schemaAnchors}`);
@@ -249,7 +267,7 @@ function scratch(version: string): string {
 	writeFileSync(join(core, "adapter.ts"), 'import { randomUUID } from "node:crypto";\n  async snapshot(): Promise<MuxSnapshot> {\n');
 	writeFileSync(join(root, "bridge/mux/types.ts"), "// THE MUX PORT — everything Collie needs from a multiplexer, in Collie's words.\n  return methods;\n");
 	// The other files of the commander stamp are the real ones: its anchors there are several lines long.
-	for (const file of ["bridge/mux/agents.ts", "bridge/mux/herdr-core/layout.ts", "bridge/crew/forward.ts", "bridge/surface/protocol.ts", "bridge/walky/crew.ts"]) {
+	for (const file of ["bridge/mux/agents.ts", "bridge/mux/herdr-core/layout.ts", "bridge/crew/forward.ts", "bridge/surface/protocol.ts", "bridge/walky/crew.ts", "bridge/push.ts", "bridge/crew/notify.ts"]) {
 		cpSync(join(import.meta.dir, "..", file), join(root, file));
 	}
 	// dogr-backend release stamping also transforms these 11 upstream files via DOGR_BACKEND_STAMPS.
@@ -385,12 +403,12 @@ describe("the command", () => {
 		}
 	});
 
-	test("every anchor around the texts for a commander, missing or doubled, refuses the whole stamp and writes nothing", () => {
+	test("every anchor around the texts for a commander and its agents' notifications, missing or doubled, refuses the whole stamp and writes nothing", () => {
 		const root = scratch("1.28.1");
 		try {
 			const files = [...DOGR_COMMANDER_STAMPS.map(([file]) => file), "package.json", "web/package.json", "herdr-plugin.toml", "cli/install-kind.ts", "bridge/mux/registry.ts"];
 			const contents = () => files.map((file) => readFileSync(join(root, file), "utf8"));
-			for (const [file, anchor] of COMMANDER_TEXT_ANCHORS) {
+			for (const [file, anchor] of COMMANDER_ANCHORS) {
 				const path = join(root, file);
 				const before = readFileSync(path, "utf8");
 				for (const [found, text] of [[0, "// moved upstream"], [2, `${anchor}\n${anchor}`]] as const) {

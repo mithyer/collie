@@ -332,14 +332,9 @@ import { makeNotifySink, type NotifyClock, type NotifyDelayFor } from "./notific
     imported,
     "  const notifications = new NotificationCoordinator(\n    clock,",
     `  // Dogr commander: what it tells of itself is quiet on each phone that did not ask for it.
+  const commanderWiring = { read: crew.mode === "peer" ? undefined : sessionDirected(herdr), push, mute: herdPushGate(crew.mode, snooze), herdTag: herdTagFor(isPrimary, name), ident: { session: isPrimary ? undefined : name } };
   const notifications = new CommanderNotifications(
-    {
-      read: crew.mode === "peer" ? undefined : sessionDirected(herdr),
-      push,
-      mute: herdPushGate(crew.mode, snooze),
-      herdTag: herdTagFor(isPrimary, name),
-      ident: { session: isPrimary ? undefined : name },
-    },
+    commanderWiring,
     clock,`,
     file,
   );

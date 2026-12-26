@@ -9,11 +9,13 @@ import { AuditLog } from "../bridge/audit.ts";
 import { loadConfig } from "../bridge/config.ts";
 import { member } from "../bridge/crew/fixtures.ts";
 import { CrewRegistry } from "../bridge/crew/registry.ts";
+import type { DirectedBy } from "../bridge/dogr-commander-quiet.ts";
 import type { JsonObject, JsonValue } from "../bridge/json.ts";
 import { parseTerminal } from "../bridge/mux/herdr-core/client.ts";
 import { declareCapabilities } from "../bridge/mux/capabilities.ts";
 import { muxAck, muxOk, type MuxAck } from "../bridge/mux/types.ts";
 import { NotifyPrefsStore } from "../bridge/notify-prefs.ts";
+import { defaultPhoneRules, RulesGate, RulesStore } from "../bridge/notify-rules.ts";
 import { filePairingIo, PairingStore } from "../bridge/pairing.ts";
 import { Push } from "../bridge/push.ts";
 import { SessionRegistry, type SessionParts } from "../bridge/sessions.ts";
@@ -309,6 +311,82 @@ describe("Walky talky on a crew lead, after the stamp", () => {
     const members = [{ memberId: "laptop", name: "laptop", reachable: true, body: { sessions: [], agents: [pane("t1", "dgrm"), pane("t2", "pi")], shellPanes: [], workspaces: [], tabs: [] } }];
     expect(crewTargets(members, true).map((one) => one.address)).toEqual(["laptop/t2"]);
     expect(crewSkipped(members, true, () => true).map((one) => [one.address, one.reason])).toEqual([["laptop/t1", "shell"], ["laptop/t2", "resting"]]);
+  });
+});
+
+describe("the quiet rule on a crew lead, after the stamp", () => {
+  /** The stamped lead's notifier and push layer, with one phone that chose nothing and one that wants the agents of `box/sp-1`. */
+  async function lead(answer: () => Promise<readonly DirectedBy[] | null>) {
+    // SAFETY: the copies are the same modules with the stamps in them, which change no exported type but add the member below.
+    const { Push: StampedPush } = (await import(join(copy, "bridge/push.ts"))) as typeof import("../bridge/push.ts");
+    // SAFETY: as above.
+    const { PeerNotifier } = (await import(join(copy, "bridge/crew/notify.ts"))) as typeof import("../bridge/crew/notify.ts");
+    const cfg = { ...loadConfig(), stateDir: mkdtempSync(join(state, "quiet-")) };
+    const store = new RulesStore(cfg);
+    const atOnce = { on: true, waitSec: 0, steadySec: 0 };
+    const chosen = { ...defaultPhoneRules(), blocked: atOnce, done: atOnce };
+    await store.set("quiet", chosen);
+    await store.set("loud", { ...chosen, commanderAgents: { "box/sp-1": "on" } });
+    const gate = new RulesGate({ store, prefs: () => ({ blocked: true, done: true }), bridgeDelayMs: 0, revision: () => Promise.resolve(undefined), sleep: () => Promise.resolve(), now: Date.now });
+    const sent: [string, JsonObject][] = [];
+    const push = new StampedPush(cfg, (to, payload) => {
+      sent.push([to.endpoint, JSON.parse(payload)]);
+      return Promise.resolve();
+    }, { gate });
+    push["_enabled"] = true;
+    for (const device of ["quiet", "loud"]) push["subs"].set(device, { endpoint: device, keys: { p256dh: "p", auth: "a" }, device });
+    const due: (() => void)[] = [];
+    const asked: string[] = [];
+    const deps = {
+      clock: { schedule: (fn: () => void) => due.push(fn), cancel: () => undefined },
+      push,
+      mute: { isMuted: () => false },
+      delayMs: 0,
+      isNotifiable: (status: string) => status === "blocked" || status === "done",
+      commanders: (host: string) => {
+        asked.push(host);
+        return answer();
+      },
+    };
+    const notifier = new PeerNotifier(deps);
+    /** One sweep of the member, and what each phone got by it: the phone, the pane and the kind. */
+    const sweep = async (...agents: PaneWire[]) => {
+      notifier.observe("box", stub<Parameters<typeof notifier.observe>[1]>({ agents, shellPanes: [], sessions: [] }));
+      await Bun.sleep(0);
+      for (const fn of due.splice(0)) fn();
+      await Bun.sleep(0);
+      return sent.splice(0).map(([phone, body]) => {
+        expect(JSON.stringify(body)).not.toContain("commander");
+        return [phone, body.paneId, body.titleCode];
+      });
+    };
+    return { sweep, asked };
+  }
+  const of = (paneId: string, status: AgentView["status"], extra: Partial<PaneWire> = {}): PaneWire =>
+    stub<PaneWire>({ paneId, workspaceId: "sp-1", workspaceLabel: "demo", tabId: "tb", agent: "pi", status, cwd: "/w", kind: "agent", ...extra });
+  const boss = of("t1", "working", { agent: "dgrm" });
+  const PAIRS: readonly DirectedBy[] = [{ paneId: "t1", workspaceId: "sp-1", agents: [{ paneId: "t2" }] }];
+
+  test("each phone gets what it chose, and the mark never leaves the computer", async () => {
+    const { sweep, asked } = await lead(() => Promise.resolve(PAIRS));
+    expect(await sweep(boss, of("t2", "working"))).toEqual([]);
+    expect(await sweep(boss, of("t2", "done"))).toEqual([["loud", "t2", "agent.done"]]);
+    await sweep(boss, of("t2", "working"));
+    expect(await sweep(boss, of("t2", "blocked", { blockedBy: "error" }))).toEqual([["loud", "t2", "agent.blocked"]]);
+    await sweep(boss, of("t2", "working"));
+    // A question is for everybody.
+    expect(await sweep(boss, of("t2", "blocked"))).toEqual([["quiet", "t2", "agent.blocked"], ["loud", "t2", "agent.blocked"]]);
+    expect(asked).toEqual(["box"]);
+  });
+
+  test("a member that cannot say, or whose commander stopped, has its agents push as ever", async () => {
+    const everybody = [["quiet", "t2", "agent.done"], ["loud", "t2", "agent.done"]];
+    const older = await lead(() => Promise.resolve(null));
+    await older.sweep(boss, of("t2", "working"));
+    expect(await older.sweep(boss, of("t2", "done"))).toEqual(everybody);
+    const stopped = await lead(() => Promise.resolve(PAIRS));
+    await stopped.sweep(boss, of("t2", "working"));
+    expect(await stopped.sweep(of("t2", "done"))).toEqual(everybody);
   });
 });
 

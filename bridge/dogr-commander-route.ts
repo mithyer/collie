@@ -4,7 +4,7 @@
 // TEST:bridge/dogr-commander-route.test.ts
 /* oxlint-disable anti-slop/no-runtime-typeof -- This module parses untrusted core JSON. */
 import { commandersIn, CLAIMS_DOCUMENT, parseCommanderClaims, type CommanderPane, type DirectedPane } from "./dogr-commander.ts";
-import { dogrWorkspaceRPC, type WorkspaceHost } from "./dogr-workspaces-rpc.ts";
+import { dogrWorkspaceRPC, type DogrWorkspaceRPC, type WorkspaceHost } from "./dogr-workspaces-rpc.ts";
 import type { JsonValue } from "./json.ts";
 import { parseTerminal, type WireTerminal } from "./mux/herdr-core/client.ts";
 import { redactText } from "./redact.ts";
@@ -60,6 +60,23 @@ function wire(commander: CommanderPane, redact: boolean): CommanderWire {
 }
 
 /**
+ * Reads which commanders run on one core.
+ * @param rpc The session's own core.
+ * @returns The commanders, or `null` for claims in a form this build does not know.
+ * @throws When the core does not answer, or its answer is malformed.
+ */
+// TEST:bridge/dogr-commander-route.test.ts
+export async function readCommanders(rpc: DogrWorkspaceRPC): Promise<CommanderPane[] | null> {
+  const document = await rpc.dogrWorkspaceCall("doc.get", { name: CLAIMS_DOCUMENT });
+  // An answer without a version is a fault of the core, not a machine without commanders and not another form of the claims.
+  if (!hasVersion(document)) throw new Error("invalid version");
+  const claims = parseCommanderClaims(document);
+  if (claims === null) return null;
+  // Most machines have no commander: the terminals are not worth a call then.
+  return claims.size === 0 ? [] : commandersIn(claims, terminalsOf(await rpc.dogrWorkspaceCall("terminal.list", {})));
+}
+
+/**
  * Answers which commanders run in one session.
  * @param adapter The resolved session's adapter.
  * @param redact Whether this bridge masks secret shapes (`COLLIE_REDACT`).
@@ -72,13 +89,8 @@ export async function dogrCommandersRoute(adapter: WorkspaceHost, redact: boolea
   const rpc = dogrWorkspaceRPC(adapter);
   if (rpc === null) return answer({ code: "unsupported" }, 501);
   try {
-    const document = await rpc.dogrWorkspaceCall("doc.get", { name: CLAIMS_DOCUMENT });
-    // An answer without a version is a fault of the core, not a machine without commanders and not another form of the claims.
-    if (!hasVersion(document)) throw new Error("invalid version");
-    const claims = parseCommanderClaims(document);
-    if (claims === null) return answer({ code: "unsupported_schema" }, 422);
-    // Most machines have no commander: the terminals are not worth a call then.
-    const found = claims.size === 0 ? [] : commandersIn(claims, terminalsOf(await rpc.dogrWorkspaceCall("terminal.list", {})));
+    const found = await readCommanders(rpc);
+    if (found === null) return answer({ code: "unsupported_schema" }, 422);
     return answer({ commanders: found.map((commander) => wire(commander, redact)) });
   } catch {
     return answer({ code: "unavailable" }, 502);

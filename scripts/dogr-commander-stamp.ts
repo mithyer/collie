@@ -192,7 +192,7 @@ ${importAnchor}`,
   );
   const routeAnchor = "    // ── Structural creates: new tab / new space (each opens a fresh shell pane) ──";
   return replaceOnce(
-    stampCommanderReply(imported, file),
+    stampCommanderRules(stampCommanderReply(imported, file), file),
     routeAnchor,
     `    // Dogr commander: which spaces have one and which panes it directs; read only, also across a crew link.
     if (pathname === "/api/dogr/commanders" && req.method === "GET") {
@@ -204,6 +204,24 @@ ${importAnchor}`,
     }
 
 ${routeAnchor}`,
+    file,
+  );
+}
+
+/**
+ * Lets the upload of a phone's rules answer with what is stored now. An upload that does not name `commanderAgents` keeps the stored
+ * choice (`RulesStore.set`), and the answer has to say so.
+ * @param source Upstream bridge/server.ts.
+ * @param file The file, for the message.
+ * @returns The stamped source.
+ */
+// TEST:scripts/dogr-commander-stamp.test.ts[an upload of rules is answered with what is stored]
+function stampCommanderRules(source: string, file: string): string {
+  return replaceOnce(
+    source,
+    "          return json({ rules, subscribeHosts: true }, encoding);",
+    `          // Dogr commander: with the choice per commander, which an upload may leave out.
+          return json({ rules: notifyRules.get(label) ?? rules, subscribeHosts: true }, encoding);`,
     file,
   );
 }

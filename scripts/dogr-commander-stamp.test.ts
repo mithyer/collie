@@ -16,7 +16,7 @@ import { declareCapabilities } from "../bridge/mux/capabilities.ts";
 import { muxAck, muxOk, type MuxAck } from "../bridge/mux/types.ts";
 import { NotifyPrefsStore } from "../bridge/notify-prefs.ts";
 import type { PeerSnapshotBody } from "../bridge/crew/merge.ts";
-import { defaultPhoneRules, type PhoneRules, RulesGate, RulesStore } from "../bridge/notify-rules.ts";
+import { defaultPhoneRules, type PhoneRules, RulesGate, RulesStore, type RulesUpload } from "../bridge/notify-rules.ts";
 import { filePairingIo, PairingStore } from "../bridge/pairing.ts";
 import { Push, type PushMessage } from "../bridge/push.ts";
 import { SessionRegistry, type SessionParts } from "../bridge/sessions.ts";
@@ -573,7 +573,7 @@ describe("the route, after the stamp", () => {
       herdr: stub<SessionParts["herdr"]>(herdr),
       engine: stub<SessionParts["engine"]>({ current: () => ({ agents: [], shellPanes: [], workspaces: [], tabs: [], bridge: "connected" }), noteAttention: () => undefined, stop: () => undefined }),
       poker: stub<SessionParts["poker"]>({ stop: () => undefined }),
-      notifications: stub<SessionParts["notifications"]>({ clearAll: () => undefined }),
+      notifications: stub<SessionParts["notifications"]>({ clearAll: () => undefined, applyPrefs: () => undefined }),
     });
     const crewLead = new CrewLead({
       log: () => undefined,
@@ -600,6 +600,7 @@ describe("the route, after the stamp", () => {
       audit: new AuditLog(() => undefined),
       activity: new ActivityLedger(cfg),
       crew: { mode: "lead", peerServesBrowser: false, conflict: null, trickReads: false },
+      notifyRules: new RulesStore(cfg),
       // A crew surface that takes no request itself: with one the server reads `?host=`.
       crewRouter: () => () => Promise.resolve(null),
       crewLead,
@@ -619,6 +620,23 @@ describe("the route, after the stamp", () => {
     const response = await ask("");
     expect([response.status, await response.json()]).toEqual([200, { commanders: [] }]);
     expect(asked).toBe(1);
+  });
+
+  test("an upload of rules is answered with what is stored", async () => {
+    const url = base.replace("/dogr/commanders", "/notifications/rules");
+    const { commanderAgents: _unsaid, ...older } = defaultPhoneRules();
+    /** The choice per commander in the answer to an upload, and in the answer to a read after it. */
+    const put = async (rules: RulesUpload) => {
+      const headers = { authorization: `Bearer ${token}`, "content-type": "application/json" };
+      const uploaded = await fetch(url, { method: "PUT", headers, body: JSON.stringify(rules) });
+      const read = await fetch(url, { headers });
+      return [(await uploaded.json()).rules.commanderAgents, (await read.json()).rules.commanderAgents];
+    };
+    expect(await put(older)).toEqual([{}, {}]);
+    expect(await put({ ...older, commanderAgents: { "sp-1": "on" } })).toEqual([{ "sp-1": "on" }, { "sp-1": "on" }]);
+    // An app that does not know the field leaves the choice as it is, and hears it.
+    expect(await put(older)).toEqual([{ "sp-1": "on" }, { "sp-1": "on" }]);
+    expect(await put({ ...older, commanderAgents: {} })).toEqual([{}, {}]);
   });
 
   test("asks no core for a request that has no token or is no GET", async () => {

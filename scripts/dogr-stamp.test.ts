@@ -31,6 +31,7 @@ const REPLY_ANCHORS = [
 	"  /** The state engine's hint for the binding read of this pane (paneReadHint). Absent: none. */",
 	"        return afterPaneInput(rt.engine, await replyPane(herdr, cfg, paneId, req, audit_, device, session, { ...replySendOf(rt), readHint: paneReadHint(rt.engine, paneId) }));",
 	"  const outcome = await sendReplySteps(herdr, paneId, txt, submit, cfg.submitKeys);",
+	"          return json({ rules, subscribeHosts: true }, encoding);",
 ] as const;
 
 /** The upstream text of bridge/index.ts at which the commander stamp puts the quiet rule for notifications in place. */

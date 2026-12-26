@@ -379,20 +379,26 @@ export function stampClearOrder(source: string): string {
   const taken = replaceOnce(
     again,
     "    const tags = [...burst.keys()];",
-    `    const tags = [...burst.keys()];
+    `    const slots = [...burst.keys()];
     // Dogr commander: taken at once, because the next burst starts its own.
     const { rendered } = this;
     this.rendered = new Map();`,
     file,
   );
+  const logged = replaceOnce(
+    taken,
+    '    this.log("clear", tags.length === 1 ? tags[0] : `${tags.length} slots`, verdicts);',
+    `    // Dogr commander: the whole burst; each device's verdict says what it got.
+    this.log("clear", slots.length === 1 ? slots[0] : \`\${slots.length} slots\`, verdicts);`,
+    file,
+  );
   const anchor = "      // A client that cannot take an alert back would show the clear as a message of its own. The";
   const start = "    for (const sub of this.subs.values()) {\n";
   return replaceOnce(
-    taken,
+    logged,
     `${start}${anchor}`,
-    `    // Dogr commander: each device's own list, without the slots that hold something newer there.
-    const all = tags;
-${start}      const tags = all.filter((tag) => rendered.get(tag)?.has(sub.endpoint) !== true);
+    `    // Dogr commander: each device has its own list, without the slots that hold something newer there.
+${start}      const tags = slots.filter((tag) => rendered.get(tag)?.has(sub.endpoint) !== true);
       if (tags.length === 0) {
         verdicts.push(\`\${deviceName(sub)} skipped (a newer alert took the slot)\`);
         continue;

@@ -54,6 +54,7 @@ const COMMANDER_ANCHORS: readonly (readonly [string, string])[] = [
 	["bridge/push.ts", "    if (sub.device !== undefined && this.looking(sub.device, now)) {"],
 	["bridge/push.ts", "    this.burst.delete(tag);"],
 	["bridge/push.ts", "    const tags = [...burst.keys()];"],
+	["bridge/push.ts", '    this.log("clear", tags.length === 1 ? tags[0] : `${tags.length} slots`, verdicts);'],
 	[
 		"bridge/push.ts",
 		"    for (const sub of this.subs.values()) {\n      // A client that cannot take an alert back would show the clear as a message of its own. The",

@@ -51,7 +51,7 @@ export function stampCommanderLayout(source: string): string {
     source,
     'import { cleanProgramStatus, type ProgramStatus } from "../program-status.ts";',
     `// Dogr commander: which pane runs it.
-import { DOGR_COMMANDER_AGENT, isCommanderReport, runsDogrCommander } from "../../dogr-commander-agent.ts";
+import { DOGR_COMMANDER_AGENT, isCommanderReport, isIdleShell, runsDogrCommander } from "../../dogr-commander-agent.ts";
 import { cleanProgramStatus, type ProgramStatus } from "../program-status.ts";`,
     file,
   );
@@ -71,6 +71,8 @@ import { cleanProgramStatus, type ProgramStatus } from "../program-status.ts";`,
     `  // Dogr commander: the command line names it as well, for one that is too old to report itself. What another program left on
   // the terminal is neither its state nor its words.
   if (runsDogrCommander(foreground) && !isCommanderReport(status)) return { agent: DOGR_COMMANDER_AGENT, status: "unknown" };
+  // The other way round: a killed commander leaves its record behind, and the shell that is back in front is just a shell.
+  if (isCommanderReport(status) && isIdleShell(foreground)) return { agent: MUX_SHELL_AGENT, status: "unknown" };
   if (status !== null && status.app.trim() !== "") {
     // A program that names itself decides, even when Collie has no harness for the name.
     const reported = agentForApp(status.app);`,
@@ -148,7 +150,7 @@ export function stampCommanderSend(source: string): string {
     source,
     'import { MUX_SHELL_AGENT } from "../mux/agents.ts";',
     `// Dogr commander: no text into its open question.
-import { DOGR_COMMANDER_AGENT } from "../dogr-commander-agent.ts";
+import { DOGR_COMMANDER_AGENT, reportsBlocked } from "../dogr-commander-agent.ts";
 import { MUX_SHELL_AGENT } from "../mux/agents.ts";`,
     file,
   );
@@ -156,7 +158,7 @@ import { MUX_SHELL_AGENT } from "../mux/agents.ts";`,
     imported,
     '    if (data === undefined) return over ? this.overDraftMiss(state, "not-linked") : null;',
     `    // Dogr commander: while it asks, the blind road below refuses the send.
-    const asks = target.harness === DOGR_COMMANDER_AGENT && this.deps.muxStatus?.(target.paneId) === "blocked";
+    const asks = target.harness === DOGR_COMMANDER_AGENT && reportsBlocked(() => this.deps.muxStatus?.(target.paneId));
     if (data === undefined || asks) return over ? this.overDraftMiss(state, "not-linked") : null;`,
     file,
   );
@@ -270,11 +272,162 @@ export function stampCommanderForward(source: string): string {
   );
 }
 
+/**
+ * Lets the push layer hand the mark of the quiet rule to the phones' rules, and keeps it from the phone.
+ * @param source Upstream bridge/push.ts.
+ * @returns The stamped source.
+ */
+export function stampCommanderPush(source: string): string {
+  const file = "bridge/push.ts";
+  const imported = replaceOnce(
+    source,
+    'import { renderKind, type GateRender, type RenderGate } from "./notify-rules.ts";',
+    `// Dogr commander: the mark of an alert that a commander tells of.
+import type { CommanderQuiet } from "./notify-rules.ts";
+import { renderKind, type GateRender, type RenderGate } from "./notify-rules.ts";`,
+    file,
+  );
+  const field = replaceOnce(
+    imported,
+    "  nameParts?: PushNameParts;\n}",
+    `  nameParts?: PushNameParts;
+  // Dogr commander: set by bridge/dogr-commander-quiet.ts for the phones' rules. Never sent to the device.
+  commander?: CommanderQuiet;
+}`,
+    file,
+  );
+  const kept = replaceOnce(
+    field,
+    "    const { topic, ...raw } = message;",
+    `    // Dogr commander: its mark is for the gate below, not for the payload.
+    const { topic, commander, ...raw } = message;`,
+    file,
+  );
+  return replaceOnce(
+    kept,
+    "        ? { kind: renderKind(msg.titleCode), paneId: msg.paneId, session: msg.session }",
+    `        ? // Dogr commander: each phone chooses whether it wants an alert that a commander tells of.
+          { kind: renderKind(msg.titleCode), paneId: msg.paneId, session: msg.session, ...(commander === undefined ? {} : { commander }) }`,
+    file,
+  );
+}
+
+/**
+ * Gives each session the coordinator with the quiet rule (bridge/dogr-commander-quiet.ts), and a crew lead a way to ask a member. A
+ * crew member pushes nothing itself, so it asks its core nothing for this.
+ * @param source Upstream bridge/index.ts.
+ * @returns The stamped source.
+ */
+function stampCommanderSessions(source: string): string {
+  const file = "bridge/index.ts";
+  const imported = replaceOnce(
+    source,
+    'import { NotificationCoordinator, makeNotifySink, type NotifyClock, type NotifyDelayFor } from "./notifications.ts";',
+    `// Dogr commander: the quiet rule for the agents it directs.
+import { CommanderNotifications, memberDirected, sessionDirected } from "./dogr-commander-quiet.ts";
+import { makeNotifySink, type NotifyClock, type NotifyDelayFor } from "./notifications.ts";`,
+    file,
+  );
+  const made = replaceOnce(
+    imported,
+    "  const notifications = new NotificationCoordinator(\n    clock,",
+    `  // Dogr commander: what it tells of itself is quiet on each phone that did not ask for it.
+  const notifications = new CommanderNotifications(
+    {
+      read: crew.mode === "peer" ? undefined : sessionDirected(herdr),
+      push,
+      mute: herdPushGate(crew.mode, snooze),
+      herdTag: herdTagFor(isPrimary, name),
+      ident: { session: isPrimary ? undefined : name },
+    },
+    clock,`,
+    file,
+  );
+  const removed = "  engine.onRemove((paneId) => notifications.onRemove(paneId));";
+  const polled = replaceOnce(
+    made,
+    removed,
+    `  // Dogr commander: whether one runs is read off the poll; the core is asked only when one does.
+  engine.onUpdate((s) => notifications.poll(s.agents));
+${removed}`,
+    file,
+  );
+  const asks = "        asks: askPush,\n      })";
+  return replaceOnce(
+    polled,
+    asks,
+    `        // Dogr commander: a member says who directs whom there; one that cannot has its agents push as ever.
+        commanders: (memberId) => {
+          const found = crewLead?.resolve(memberId);
+          return crewLeadClient === null || found?.kind !== "peer" ? Promise.resolve(null) : memberDirected(crewLeadClient.proxy(found.link, "dogr/commanders"));
+        },
+${asks}`,
+    file,
+  );
+}
+
+/**
+ * The quiet rule for the agents on a crew member, whose alerts the lead raises.
+ * @param source Upstream bridge/crew/notify.ts.
+ * @returns The stamped source.
+ */
+export function stampCommanderCrewNotify(source: string): string {
+  const file = "bridge/crew/notify.ts";
+  const imported = replaceOnce(
+    source,
+    'import type { PushMessage } from "../push.ts";',
+    `// Dogr commander: the quiet rule for the agents a member's commander directs.
+import { CommanderNotifications, type DirectedBy } from "../dogr-commander-quiet.ts";
+import type { PushMessage } from "../push.ts";`,
+    file,
+  );
+  const asked = replaceOnce(
+    imported,
+    "  readonly asks?: AskPush;\n}",
+    `  readonly asks?: AskPush;
+  // Dogr commander: asks a member who directs whom there. Absent: every agent there pushes.
+  readonly commanders?: (host: string) => Promise<readonly DirectedBy[] | null>;
+}`,
+    file,
+  );
+  const typed = replaceOnce(
+    asked,
+    "  readonly coordinator: NotificationCoordinator<H>;",
+    `  // Dogr commander: the one with the quiet rule.
+  readonly coordinator: CommanderNotifications<H>;`,
+    file,
+  );
+  const polled = replaceOnce(
+    typed,
+    "    const diff = diffPeerAgents(entry.statuses, body.agents);",
+    `    // Dogr commander: before the transitions, so that they are judged by this very body.
+    entry.coordinator.poll(body.agents);
+    const diff = diffPeerAgents(entry.statuses, body.agents);`,
+    file,
+  );
+  return replaceOnce(
+    polled,
+    "      coordinator: new NotificationCoordinator<H>(",
+    `      // Dogr commander: the arguments after the first are upstream's own.
+      coordinator: new CommanderNotifications<H>(
+        {
+          read: this.deps.commanders === undefined ? undefined : () => this.deps.commanders?.(host) ?? Promise.resolve(null),
+          push: this.deps.push,
+          mute: this.deps.mute,
+          herdTag: crewHerdTagFor(host, true, ""),
+          ident: { host },
+        },`,
+    file,
+  );
+}
+
 /** Every upstream file the commander support changes, with its stamp. */
 export const DOGR_COMMANDER_STAMPS: readonly (readonly [string, (source: string) => string])[] = [
   ["bridge/mux/agents.ts", stampCommanderAgentName],
   ["bridge/mux/herdr-core/layout.ts", stampCommanderLayout],
-  ["bridge/index.ts", stampCommanderWalky],
+  ["bridge/index.ts", (source) => stampCommanderSessions(stampCommanderWalky(source))],
+  ["bridge/push.ts", stampCommanderPush],
+  ["bridge/crew/notify.ts", stampCommanderCrewNotify],
   ["bridge/walky/crew.ts", stampCommanderCrewWalky],
   ["bridge/surface/protocol.ts", stampCommanderSend],
   ["bridge/server.ts", stampCommanderRoute],

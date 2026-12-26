@@ -33,6 +33,20 @@ export function commanderAsks(pane: { readonly agent: string; readonly status: s
   return pane?.agent === DOGR_COMMANDER_AGENT && pane.status === "blocked" && pane.blockedBy !== "error";
 }
 
+/**
+ * Whether a pane's status, read now, is `blocked`. A read that throws is no report, as `SendDeps.muxStatus` has it.
+ * @param read Reads the status.
+ * @returns True only for a status that was read and is `blocked`.
+ */
+// TEST:scripts/dogr-commander-stamp.test.ts[a status that cannot be read is no open question for the data road]
+export function reportsBlocked(read: () => string | undefined): boolean {
+  try {
+    return read() === "blocked";
+  } catch {
+    return false;
+  }
+}
+
 /** The name the desktop's setup script runs under; the script becomes `dgrm` (`SETUP_NAME` in the desktop's commander.rs). */
 const SETUP_NAME = "dogr-commander-setup";
 
@@ -92,4 +106,23 @@ export function runsDogrCommander(foreground: { readonly argv?: readonly string[
   const flag = rest.findIndex((word) => /^-[a-z]*c$/u.test(word));
   const started = flag === -1 ? undefined : rest[flag + 3];
   return started !== undefined && isStartCommand(started);
+}
+
+/** The shells that can wait for a person at a prompt: those above and the ones of Windows. */
+const PROMPT_SHELLS: ReadonlySet<string> = new Set([...SHELLS, "cmd", "powershell", "pwsh"]);
+
+/** The options that leave a shell at its prompt. Any other word may be a program or a script it runs. */
+const PROMPT_OPTION = /^(?:-[il]+|--login|--interactive|-nologo|-noprofile)$/iu;
+
+/**
+ * Whether the program in front is plainly a shell at its prompt, so that a commander's record on the terminal was left behind. A
+ * shell that runs something (`-c`, a script, a word this does not know) may be the wrapper of a commander, and without a command
+ * line nobody can tell: both are no.
+ * @param foreground The program in front as the core names it, or null.
+ * @returns True only when no commander can be what runs there.
+ */
+// TEST:bridge/dogr-commander-agent.test.ts[only a shell at its prompt is one]
+export function isIdleShell(foreground: { readonly argv?: readonly string[] } | null): boolean {
+  const [program, ...rest] = foreground?.argv ?? [];
+  return program !== undefined && PROMPT_SHELLS.has(baseName(program).toLowerCase()) && rest.every((word) => PROMPT_OPTION.test(word));
 }

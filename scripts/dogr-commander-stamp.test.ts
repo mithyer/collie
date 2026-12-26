@@ -103,6 +103,19 @@ describe("a pane that runs the commander, after the stamp", () => {
     expect([own.agent, own.status]).toEqual(["dgrm", "working"]);
   });
 
+  test("a record left behind by a killed commander does not make a shell one", async () => {
+    const asked = { app: "dgrm", state: "blocked", kind: "question", msg: "old words" };
+    for (const argv of [["zsh", "-li"], ["-zsh"], ["cmd.exe"]]) {
+      const pane = await paneOf({ foreground: { name: "shell", argv }, status: asked });
+      expect([pane.agent, pane.status, pane.programStatus]).toEqual(["shell", "unknown", undefined]);
+    }
+    // In doubt it stays one: node, a development folder, a wrapper, a program nobody knows, and a core that names none.
+    for (const argv of [front.argv, ["bun", "src/dgrm.ts"], ["zsh", "-lic", "dgrm"], ["sh", "./start"], ["some-wrapper"], undefined]) {
+      const pane = await paneOf({ foreground: argv === undefined ? { name: "zsh" } : { name: "x", argv }, status: asked });
+      expect([pane.agent, pane.status]).toEqual(["dgrm", "blocked"]);
+    }
+  });
+
   test("leaves every other pane as it was", async () => {
     expect((await paneOf({ foreground: { name: "node", argv: ["pi"] }, status: { app: "pi", state: "idle" } })).agent).toBe("pi");
     expect((await paneOf({ foreground: { name: "vim", argv: ["vim", "dgrm.ts"] } })).agent).toBe("shell");
@@ -172,6 +185,25 @@ describe("text for a commander, after the stamp", () => {
       const answer = await send("yes", { fromPhone: true });
       expect([said, answer.receipt?.outcome, pane.keysSeen]).toEqual([said, "sent", ["Enter"]]);
     }
+  });
+
+  test("a status that cannot be read is no open question for the data road", async () => {
+    const { deps } = await rigOf(ASKS);
+    // SAFETY: as above.
+    const { SendProtocol } = (await import(join(copy, "bridge/surface/protocol.ts"))) as Protocol;
+    let asked = 0;
+    const door = stub<NonNullable<ConstructorParameters<typeof SendProtocol>[0]["data"]>["door"]>({
+      partOf: () => {
+        asked++;
+        return null;
+      },
+    });
+    const muxStatus = () => {
+      throw new Error("made up");
+    };
+    const protocol = new SendProtocol({ ...deps, muxStatus, data: { enabled: () => true, door } });
+    const answer = await protocol.handle({ id: "made-up-request-2", text: "yes", mode: "send" }, { session: "main", paneId: "%1", harness: "dgrm" });
+    expect([asked > 0, answer.receipt?.outcome]).toEqual([true, "sent"]);
   });
 
   test("the data road does not lead around an open question", async () => {

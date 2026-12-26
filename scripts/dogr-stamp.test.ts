@@ -48,6 +48,7 @@ const COMMANDER_ANCHORS: readonly (readonly [string, string])[] = [
 	["bridge/push.ts", 'import { renderKind, type GateRender, type RenderGate } from "./notify-rules.ts";'],
 	["bridge/push.ts", "  nameParts?: PushNameParts;\n}"],
 	["bridge/push.ts", "    const { topic, ...raw } = message;"],
+	["bridge/push.ts", "        const verdict = this.gate.judge(sub.device, render, now);"],
 	["bridge/push.ts", "        ? { kind: renderKind(msg.titleCode), paneId: msg.paneId, session: msg.session }"],
 	["bridge/push.ts", "  private burstDone: Promise<void> = Promise.resolve();"],
 	["bridge/push.ts", "    if (sub.device !== undefined && this.looking(sub.device, now)) {"],

@@ -321,8 +321,17 @@ import { renderKind, type GateRender, type RenderGate } from "./notify-rules.ts"
     const { topic, commander, ...raw } = message;`,
     file,
   );
-  return replaceOnce(
+  const judged = "        const verdict = this.gate.judge(sub.device, render, now);";
+  const unshown = replaceOnce(
     kept,
+    judged,
+    `${judged}
+        // Dogr commander: nothing was ever shown in this slot, so a later clear has nothing to close there and is not sent.
+        if (verdict.act !== "send" && render.commander?.neverShown === true && this.slotOf(sub.endpoint, tag) === undefined) this.setSlot(sub.endpoint, tag, "closed");`,
+    file,
+  );
+  return replaceOnce(
+    unshown,
     "        ? { kind: renderKind(msg.titleCode), paneId: msg.paneId, session: msg.session }",
     `        ? // Dogr commander: each phone chooses whether it wants an alert that a commander tells of.
           { kind: renderKind(msg.titleCode), paneId: msg.paneId, session: msg.session, commander }`,
@@ -479,7 +488,7 @@ import type { PushMessage } from "../push.ts";`,
     typed,
     "    const diff = diffPeerAgents(entry.statuses, body.agents);",
     `    // Dogr commander: before the transitions, so that they are judged by this very body.
-    entry.coordinator.poll(body.agents);
+    entry.coordinator.pollMember(body);
     const diff = diffPeerAgents(entry.statuses, body.agents);`,
     file,
   );

@@ -9,6 +9,7 @@
 // second one beside it, and the release stamp puts it in place (scripts/dogr-commander-stamp.ts).
 // TEST:bridge/dogr-commander-quiet.test.ts, scripts/dogr-commander-stamp.test.ts
 /* oxlint-disable anti-slop/no-runtime-typeof -- This module parses a crew member's untrusted JSON. */
+import { narrowedSessionOf, type PeerSnapshotBody } from "./crew/merge.ts";
 import type { PeerOutcome } from "./crew/peer-client.ts";
 import type { CommanderPane } from "./dogr-commander.ts";
 import { DOGR_COMMANDER_AGENT } from "./dogr-commander-agent.ts";
@@ -18,16 +19,23 @@ import type { JsonValue } from "./json.ts";
 import { makeNotifySink, NotificationCoordinator, paneClears, type MuteGate, type NotifyIdentity, type PushSender, type SeenStamps } from "./notifications.ts";
 import { commanderKey, type CommanderQuiet } from "./notify-rules.ts";
 import type { PushMessage } from "./push.ts";
-import type { AgentStatus, AgentView, AskPushText } from "./types.ts";
+import { NARROW_VIEW } from "./sessions.ts";
+import type { AgentStatus, AgentView, AskPushText, PaneWire } from "./types.ts";
 
 /** The shortest time between the starts of two reads, however often the panes change. */
 export const READ_GAP_MS = 5_000;
 /** The same after a read that failed. */
 export const FAILED_GAP_MS = 30_000;
-/** A pairing is read again after this long even when no pane came or went, because a claim can change by itself. */
-export const REFRESH_MS = 120_000;
+/**
+ * A pairing is read again after this long even when no pane came or went, because a claim can change by itself. Short, because a
+ * `dgrm` that was killed can leave its record in the core, which mutes its agents until this read says that it no longer runs.
+ */
+export const REFRESH_MS = 30_000;
 /** A pairing older than this counts for nothing: the core has stopped answering. */
 export const STALE_MS = 300_000;
+
+/** The agent name of the only program a commander directs. */
+const DIRECTED_AGENT = "pi";
 
 /** What is read of a commander. */
 export type DirectedBy = Pick<CommanderPane, "paneId" | "workspaceId"> & { readonly agents: readonly { readonly paneId: string }[] };
@@ -59,6 +67,8 @@ export class DirectedAgents {
   private panes: ReadonlyMap<string, WatchedPane> = new Map();
   /** Agent pane to its commander, from the last good read. */
   private pairs: ReadonlyMap<string, Pairing> = new Map();
+  /** The panes of the first poll that had any: an earlier run of this bridge may have shown something for them. Null before it. */
+  private first: ReadonlySet<string> | null = null;
   /** Every agent that was once paired and is still there, so that its finish is not muted for a parent that is gone. */
   private readonly known = new Set<string>();
   /** When the last read started, for the age of the pairs. */
@@ -86,6 +96,8 @@ export class DirectedAgents {
   // TEST:bridge/dogr-commander-quiet.test.ts[asks the core only while a commander speaks, and only when something changed]
   observe(panes: readonly WatchedPane[]): void {
     this.panes = new Map(panes.map((pane) => [pane.paneId, pane]));
+    // An empty poll may be a core that is still starting, so it does not count as the first.
+    if (this.first === null && panes.length > 0) this.first = new Set(this.panes.keys());
     for (const paneId of this.known) if (!this.panes.has(paneId)) this.known.delete(paneId);
     const now = this.now();
     if (this.running || now < this.nextRead || !panes.some(speaking)) return;
@@ -113,13 +125,15 @@ export class DirectedAgents {
   }
 
   /**
-   * The commander that speaks for a pane now.
+   * The commander that speaks for a pane now. Only for one that runs `pi`: whatever else stands in a directed pane is not the agent
+   * the commander waits for. The route's answer is not cut like this, so an app also lists an agent that is still starting.
    * @param paneId The agent's pane.
    * @returns The id of the commander's own space, which is another one than the agent's in a worktree; undefined when nobody does.
    */
   // TEST:bridge/dogr-commander-quiet.test.ts[a commander speaks only while it runs, says so and is still paired]
   speaker(paneId: string): string | undefined {
-    const pair = this.now() - this.readAt < STALE_MS ? this.pairs.get(paneId) : undefined;
+    const running = this.panes.get(paneId)?.agent === DIRECTED_AGENT;
+    const pair = running && this.now() - this.readAt < STALE_MS ? this.pairs.get(paneId) : undefined;
     const commander = pair === undefined ? undefined : this.panes.get(pair.paneId);
     return pair !== undefined && commander !== undefined && speaking(commander) && commander.workspaceId === pair.home ? pair.home : undefined;
   }
@@ -131,6 +145,16 @@ export class DirectedAgents {
    */
   directs(paneId: string): boolean {
     return this.known.has(paneId);
+  }
+
+  /**
+   * Whether a pane came after the first poll, so that no phone can still show an alert of it from before this bridge started.
+   * @param paneId The agent's pane.
+   * @returns False as well while there was no poll with a pane in it.
+   */
+  // TEST:scripts/dogr-commander-stamp.test.ts[an agent of before the bridge started may still be on the phone, so its clear is sent]
+  cameLater(paneId: string): boolean {
+    return this.first !== null && !this.first.has(paneId);
   }
 }
 
@@ -167,6 +191,10 @@ export class CommanderNotifications<H = unknown> extends NotificationCoordinator
   private readonly told: NotificationCoordinator<H>;
   /** Who directs whom. */
   private readonly directed: DirectedAgents;
+  /** The panes whose error was left to a commander and that are `blocked` ever since. */
+  private readonly failed = new Set<string>();
+  /** On a crew lead: the member's first session, the only one its commanders are read of. Undefined when the panes name none. */
+  private session: string | undefined;
   /** Whether the last poll found a snooze. */
   private wasMuted = false;
 
@@ -186,7 +214,7 @@ export class CommanderNotifications<H = unknown> extends NotificationCoordinator
         const paneId = message.type === undefined ? message.paneId : undefined;
         const home = paneId === undefined ? undefined : directed.speaker(paneId);
         if (paneId === undefined || home === undefined) return wiring.push.send(message);
-        const commander: CommanderQuiet = { key: commanderKey(home, wiring.ident.session, wiring.ident.host), speaks: () => directed.speaker(paneId) === home };
+        const commander: CommanderQuiet = { key: commanderKey(home, wiring.ident.session, wiring.ident.host), speaks: () => directed.speaker(paneId) === home, neverShown: directed.cameLater(paneId) };
         // The release stamp gives PushMessage this field and keeps it from the phone (bridge/push.ts).
         const marked: PushMessage & { commander: CommanderQuiet } = { ...message, commander };
         wiring.push.send(marked);
@@ -199,24 +227,52 @@ export class CommanderNotifications<H = unknown> extends NotificationCoordinator
   /**
    * Takes the agent panes of a poll. The snooze route closes the pane slots only with "one notification per agent" on, so a snooze
    * that began since the last poll closes these here.
+   *
+   * An error that turns into a question keeps the status `blocked`, so nobody reports a transition. The phones that were not told of
+   * the error have to hear the question, so it is raised here as a new one.
    * @param panes Every agent pane.
    */
   // TEST:bridge/dogr-commander-quiet.test.ts[a snooze closes what a phone that asked for the agents still shows]
-  poll(panes: readonly WatchedPane[]): void {
+  // TEST:scripts/dogr-commander-stamp.test.ts[a question that follows an error without work in between arrives once, with its reminders]
+  poll(panes: readonly AgentView[]): void {
     if (this.wiring.read === undefined) return;
     this.directed.observe(panes);
+    // The transition takes the pane out of `failed`, so it is raised once.
+    for (const pane of panes) if (this.failed.has(pane.paneId) && pane.status === "blocked" && pane.blockedBy === undefined) this.onTransition(pane, "blocked", "blocked");
     const muted = this.wiring.mute.isMuted();
     if (muted && !this.wasMuted) for (const clear of paneClears(this.wiring.herdTag, this.told.outstandingPaneIds())) this.wiring.push.send(clear);
     this.wasMuted = muted;
   }
 
+  /**
+   * {@link poll} for the panes of a crew member. A member says who directs whom in its first session alone, and another session can
+   * have the same pane ids, so the rule sees no other panes.
+   * @param body What the member answered.
+   */
+  // TEST:scripts/dogr-commander-stamp.test.ts[only the panes of a member's first session are left to its commander]
+  pollMember(body: PeerSnapshotBody): void {
+    this.session = narrowedSessionOf(body.sessions, NARROW_VIEW);
+    this.poll(body.agents.filter((pane) => this.covers(pane)));
+  }
+
+  /** Whether the rule sees a pane. One without a session is of a member too old to name it, or of this machine. */
+  private covers(pane: PaneWire): boolean {
+    return pane.session === undefined || this.session === undefined || pane.session === this.session;
+  }
+
   /** As the base has it, but a finish or an error goes to the second coordinator while a commander speaks for the agent. */
   // TEST:bridge/dogr-commander-quiet.test.ts[an agent's finish and error are left to its commander, its question is not]
   override onTransition(agent: AgentView, from: AgentStatus, to: AgentStatus, cause?: "ask", askText?: AskPushText): void {
+    if (!this.covers(agent)) {
+      super.onTransition(agent, from, to, cause, askText);
+      return;
+    }
+    this.failed.delete(agent.paneId);
     const pane = this.directed.directs(agent.paneId) ? unmuted(agent) : agent;
     // A pane has one alert: the coordinator that does not take the new state gives up the old one.
     if (cause === undefined && ends(agent, from, to) && this.directed.speaker(agent.paneId) !== undefined) {
       super.onRemove(agent.paneId);
+      if (to === "blocked") this.failed.add(agent.paneId);
       this.told.onTransition(pane, from, to);
       return;
     }
@@ -228,6 +284,7 @@ export class CommanderNotifications<H = unknown> extends NotificationCoordinator
   override onRemove(paneId: string): void {
     super.onRemove(paneId);
     this.told.onRemove(paneId);
+    this.failed.delete(paneId);
   }
 
   /** The base's, for both coordinators. */
@@ -247,6 +304,7 @@ export class CommanderNotifications<H = unknown> extends NotificationCoordinator
   override clearAll(): void {
     super.clearAll();
     this.told.clearAll();
+    this.failed.clear();
   }
 
   /** The base's, for both coordinators. */

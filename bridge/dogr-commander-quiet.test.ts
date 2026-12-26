@@ -79,6 +79,44 @@ describe("DirectedAgents", () => {
     expect(agents.speaker("t2")).toBeUndefined();
   });
 
+  test("a commander speaks only for a pane that runs pi", async () => {
+    const { agents, poll } = watch();
+    for (const agent of ["claude", "shell", ""]) {
+      await poll(dgrm(), pane("t2", "working", { agent }));
+      expect(agents.speaker("t2")).toBeUndefined();
+    }
+    await poll(dgrm(), pane("t2", "working"));
+    expect(agents.speaker("t2")).toBe("sp-1");
+    // Gone from the poll.
+    await poll(dgrm());
+    expect(agents.speaker("t2")).toBeUndefined();
+  });
+
+  test("a record that a killed commander left does not mute for long", async () => {
+    const { at, agents, poll } = watch();
+    await poll(dgrm(), pane("t2", "working"));
+    expect(agents.speaker("t2")).toBe("sp-1");
+    // The pane still says dgrm, but the core's read knows better.
+    at.answer = [];
+    at.now += 30_000;
+    await poll(dgrm(), pane("t2", "working"));
+    expect(agents.speaker("t2")).toBeUndefined();
+  });
+
+  test("a pane counts as new only after a poll that had panes", async () => {
+    const { agents, poll } = watch();
+    expect(agents.cameLater("t2")).toBe(false);
+    await poll();
+    expect(agents.cameLater("t2")).toBe(false);
+    await poll(dgrm(), pane("t2", "working"));
+    await poll(dgrm(), pane("t2", "working"), pane("t3", "working"));
+    expect(["t2", "t3"].map((id) => agents.cameLater(id))).toEqual([false, true]);
+    // One of before stays one, also when it was away for a poll.
+    await poll(dgrm());
+    await poll(dgrm(), pane("t2", "working"));
+    expect(agents.cameLater("t2")).toBe(false);
+  });
+
   test("a core that fails or is slow leaves everybody unpaired, and is not asked at every poll", async () => {
     for (const answer of [new Error("made up"), null]) {
       const { at, agents, poll } = watch(answer);

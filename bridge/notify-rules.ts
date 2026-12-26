@@ -69,6 +69,11 @@ export interface CommanderQuiet {
   readonly key: string;
   /** Whether the commander still speaks for the agent, asked again right before the alert goes out. */
   speaks(): boolean;
+  /**
+   * The pane is newer than this run of the bridge. A phone that gets nothing now, and of whose slot the push layer knows nothing,
+   * then shows nothing there, and needs no silent clear later. Absent or false: an alert of an earlier run may still be there.
+   */
+  readonly neverShown?: boolean;
 }
 
 /** Everything one phone decides about its pushes. */

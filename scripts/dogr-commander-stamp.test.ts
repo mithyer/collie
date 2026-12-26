@@ -511,6 +511,9 @@ describe("what two phones show of a commander's agents, after the stamp", () => 
     return { pane, poll, clock, push, store, news, shown, slot: (paneId: string) => `${herdSlot}:${paneId}`, herdSlot };
   }
 
+  const FAILED = { blockedBy: "error" } as const;
+  const EVERYWHERE: readonly Options[] = [{}, { individual: true }, { crew: true }, { crew: true, individual: true }];
+
   test("a question right after a finish stays, although the finish is taken back on the same slot", async () => {
     for (const crew of [false, true]) {
       const { pane, poll, shown, slot } = await phones({ crew, individual: true });
@@ -544,6 +547,85 @@ describe("what two phones show of a commander's agents, after the stamp", () => 
       const late = [`agent.blocked ${slot("t2")}`];
       expect(news()).toEqual({ quiet: late, loud: late });
     }
+  });
+
+  test("a question that follows an error without work in between arrives once, with its reminders", async () => {
+    for (const options of EVERYWHERE) {
+      const { pane, poll, clock, news, slot, herdSlot } = await phones({ ...options, rules: { repeat: { on: true, everyMin: 1, count: 1 } } });
+      const where = options.individual === true ? slot("t2") : herdSlot;
+      await poll(1_500, pane("t2", "blocked", FAILED));
+      expect(news()).toEqual({ quiet: [], loud: [`agent.blocked ${slot("t2")}`] });
+      for (let i = 0; i < 4; i++) await poll(1_500, pane("t2", "blocked"));
+      const asked = `agent.blocked ${where}`;
+      const heard = news();
+      expect([heard.quiet, heard.loud.filter((one) => !one.startsWith("clear"))]).toEqual([[asked], [asked]]);
+      await clock.advance(120_000);
+      expect(news()).toEqual({ quiet: [asked], loud: [asked] });
+      // A program that wavers between the two is no new question.
+      await poll(1_500, pane("t2", "blocked", FAILED));
+      await poll(1_500, pane("t2", "blocked"));
+      expect(news()).toEqual({ quiet: [], loud: [] });
+      // The next spell is a new one.
+      await poll(1_500, pane("t2", "working"));
+      await poll(1_500, pane("t2", "blocked", FAILED));
+      news();
+      await poll(1_500, pane("t2", "blocked"));
+      expect(news().quiet).toEqual([asked]);
+    }
+  });
+
+  test("an error is forgotten when its pane works again or goes away", async () => {
+    for (const crew of [false, true]) {
+      const { pane, poll, news, herdSlot } = await phones({ crew });
+      await poll(1_500, pane("t2", "blocked", FAILED));
+      await poll(1_500, pane("t2", "working"));
+      news();
+      await poll(1_500, pane("t2", "blocked"));
+      expect(news().quiet).toEqual([`agent.blocked ${herdSlot}`]);
+    }
+  });
+
+  test("an agent that was never shown costs no silent clear", async () => {
+    for (const options of EVERYWHERE) {
+      const { pane, poll, news } = await phones(options);
+      await poll(1_500, pane("t2", "done"));
+      await poll(1_500, pane("t2", "working"));
+      await poll(1_500, pane("t2", "blocked", FAILED));
+      await poll(1_500, pane("t2", "working"));
+      const heard = news();
+      expect(heard.quiet).toEqual([]);
+      expect(heard.loud.filter((one) => one.startsWith("clear"))).toHaveLength(2);
+    }
+  });
+
+  test("a message that was still waiting when the agent went on costs none either", async () => {
+    const { pane, poll, news } = await phones({ rules: { done: { on: true, waitSec: 60, steadySec: 0 } } });
+    await poll(1_500, pane("t2", "done"));
+    await poll(120_000, pane("t2", "working"));
+    expect(news()).toEqual({ quiet: [], loud: [] });
+  });
+
+  test("an agent of before the bridge started may still be on the phone, so its clear is sent", async () => {
+    for (const options of EVERYWHERE) {
+      const { pane, poll, news, slot } = await phones(options);
+      await poll(1_500, pane("t3", "done"));
+      await poll(1_500, pane("t3", "working"));
+      expect(news().quiet).toEqual([`clear ${slot("t3")}`]);
+      // Now it is known.
+      await poll(1_500, pane("t3", "done"));
+      await poll(1_500, pane("t3", "working"));
+      expect(news().quiet).toEqual([]);
+    }
+  });
+
+  test("only the panes of a member's first session are left to its commander", async () => {
+    const { pane, poll, news, herdSlot } = await phones({ crew: true });
+    const other = { session: "other" };
+    await poll(1_500, pane("t2", "working"), pane("t9", "working", other));
+    // The same id as an agent of the commander, in another session.
+    await poll(1_500, pane("t2", "working", other));
+    await poll(1_500, pane("t2", "done", other));
+    expect(news().quiet).toEqual([`agent.done ${herdSlot}`]);
   });
 });
 

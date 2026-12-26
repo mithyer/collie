@@ -362,6 +362,14 @@ describe("text for a commander, after the stamp", () => {
     for (const said of OPEN) expect((await posted(said, "reply", { text: "yes", submit: false })).wrote).toEqual(["text:yes"]);
   });
 
+  test("the reply route puts a text into the box once, in every state the commander reported", async () => {
+    for (const said of OPEN) {
+      const sent = await posted(said, "reply", { text: "yes", id: "made-up-request-4", mode: "send" });
+      expect([sent.status, sent.wrote, sent.pane.calls, sent.pane.keysSeen]).toEqual([200, [], ["type:yes"], ["Enter"]]);
+      expect(sent.body).toContain('"outcome":"sent"');
+    }
+  });
+
   test("single keys always work", async () => {
     for (const said of [ASKS, ...OPEN]) {
       for (const key of ["Enter", "Up", "Escape"]) expect((await posted(said, "keys", { keys: [key] })).wrote).toEqual([`keys:${key}`]);

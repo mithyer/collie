@@ -69,6 +69,9 @@ const COMMANDER_ANCHORS: readonly (readonly [string, string])[] = [
 	["bridge/surface/protocol.ts", 'import { MUX_SHELL_AGENT } from "../mux/agents.ts";'],
 	["bridge/surface/protocol.ts", '    if (data === undefined) return over ? this.overDraftMiss(state, "not-linked") : null;'],
 	["bridge/surface/protocol.ts", "    // No profile, no sign-in field to read: a sign-in code is never typed blind (2026-11-17)."],
+	["bridge/surface/protocol.ts", "    const road = blindRoadSign(snap.rows, snap.surface);\n    const sign = await this.blindMenuSign(state, snap, road !== null);"],
+	["bridge/surface/protocol.ts", "    await this.sleep(BLIND_SETTLE_MS);"],
+	["bridge/surface/protocol.ts", "  /** What every S0 read is held to before the mode's own rule: a held request's answer box, the manual Send's turn rule, the pane's generation. */"],
 	["bridge/walky/crew.ts", 'import { OLDER_MEMBER, type BorderAnswer } from "./border.ts";'],
 	["bridge/walky/crew.ts", '      if (pane.kind === "shell" || seen.has(pane.paneId)) continue;'],
 	[

@@ -10,6 +10,7 @@ import { loadConfig } from "../bridge/config.ts";
 import { member } from "../bridge/crew/fixtures.ts";
 import { CrewRegistry } from "../bridge/crew/registry.ts";
 import type { DirectedBy } from "../bridge/dogr-commander-quiet.ts";
+import SCREENS from "../bridge/fixtures/dogr-commander/screens.json";
 import type { JsonObject, JsonValue } from "../bridge/json.ts";
 import { parseTerminal } from "../bridge/mux/herdr-core/client.ts";
 import { declareCapabilities } from "../bridge/mux/capabilities.ts";
@@ -147,16 +148,30 @@ describe("text for a commander, after the stamp", () => {
   /** An open question. */
   const ASKS: Said = { status: "blocked" };
   /** Every state in which a text goes in. */
-  const OPEN: readonly Said[] = [{ status: "working" }, { status: "idle" }, { status: "done" }, { status: "unknown" }, { status: "blocked", blockedBy: "error" }];
+  const OPEN: readonly Said[] = [{ status: "working" }, { status: "idle" }, { status: "done" }, { status: "blocked", blockedBy: "error" }];
+  /** A commander that does not say what it does. */
+  const SILENT: Said = { status: "unknown" };
 
-  /** The stamped Send Protocol over a fake pane that shows a shell's rows, in which no reader finds a question. */
-  async function rigOf(said: Said) {
+  /** The resting screen with a short text in the box and the cursor behind it. */
+  const holding = (text: string): string =>
+    SCREENS.resting
+      .split("\n")
+      .map((row) => (row.includes("/ for commands") ? `│ ${text}\u001B[7m \u001B[0m${" ".repeat(76 - text.length)}│` : row))
+      .join("\n");
+
+  /** The stamped Send Protocol over a fake pane. The commander shows a screen of its own window and what is typed; others a shell's rows. */
+  async function rigOf(said: Said, screen: string = SCREENS.resting) {
     // SAFETY: the copies are the same modules with the stamps in them, which change no exported type.
     const { rig, shellText } = (await import(join(copy, "bridge/surface/protocol.rig.ts"))) as typeof import("../bridge/surface/protocol.rig.ts");
     // SAFETY: as above.
     const { muxSendStatus } = (await import(join(copy, "bridge/surface/protocol.ts"))) as Protocol;
     const made = rig({ mode: "generic", harness: said.agent ?? "dgrm", muxStatus: () => muxSendStatus(said), storeDir: mkdtempSync(join(state, "sends-")) });
-    made.pane.fixed = shellText();
+    made.pane.fixed = said.agent === undefined ? screen : shellText();
+    if (said.agent === undefined) {
+      made.pane.afterInput = (pane, what) => {
+        pane.fixed = what.startsWith("type:") ? holding(what.slice("type:".length)) : SCREENS.resting;
+      };
+    }
     return made;
   }
 
@@ -182,11 +197,61 @@ describe("text for a commander, after the stamp", () => {
     }
   });
 
-  test("in every other state it is sent as before, and other panes are left alone", async () => {
+  test("in every other state it reported, a text goes into its box once, and other panes are left alone", async () => {
     for (const said of [...OPEN, { agent: "some-tool", status: "blocked" } satisfies Said]) {
       const { pane, send } = await rigOf(said);
       const answer = await send("yes", { fromPhone: true });
-      expect([said, answer.receipt?.outcome, pane.keysSeen]).toEqual([said, "sent", ["Enter"]]);
+      expect([said, answer.receipt?.outcome, pane.calls, pane.keysSeen]).toEqual([said, "sent", ["type:yes"], ["Enter"]]);
+    }
+    for (const name of ["working", "working-wide", "error", "aside", "resting-narrow", "resting-wide", "fresh"] as const) {
+      const { pane, send } = await rigOf({ status: "working" }, SCREENS[name]);
+      expect([name, (await send("yes", { fromPhone: true })).receipt?.outcome, pane.keysSeen]).toEqual([name, "sent", ["Enter"]]);
+    }
+  });
+
+  test("nothing is typed when something else has the keys, or beside a draft", async () => {
+    const screens = [
+      ...(["card", "card-wide", "form", "settings", "resume", "agents-focused", "agent-window"] as const).map((name) => [name, "not_free"] as const),
+      ...(["draft", "commands", "typed-long"] as const).map((name) => [name, "draft_present"] as const),
+    ];
+    for (const [name, reason] of screens) {
+      const { pane, send } = await rigOf({ status: "idle" }, SCREENS[name]);
+      const answer = await send("yes", { fromPhone: true });
+      expect([name, answer.receipt?.outcome, answer.receipt?.reason, answer.offers]).toEqual([name, "refused", reason, ["keys"]]);
+      const over = await send("yes", { fromPhone: true, override: true, rowsHash: "offered" });
+      expect([name, over.receipt?.outcome, pane.calls]).toEqual([name, "refused", []]);
+    }
+  });
+
+  test("without colours, the agents that take the keys are still seen", async () => {
+    // eslint-disable-next-line no-control-regex -- the escape character is what is looked for
+    const plain = (text: string): string => text.replace(/\u001B\[[\d;:]*m/gu, "");
+    for (const [name, outcome] of [["agents-focused", "refused"], ["resting-wide", "sent"]] as const) {
+      const { pane, send } = await rigOf({ status: "idle" }, plain(SCREENS[name]));
+      const answer = await send("yes", { fromPhone: true });
+      expect([name, answer.receipt?.outcome, pane.calls]).toEqual([name, outcome, outcome === "sent" ? ["type:yes"] : []]);
+    }
+  });
+
+  test("a commander that does not say what it does gets no text", async () => {
+    const { pane, send } = await rigOf(SILENT);
+    const answer = await send("yes", { fromPhone: true });
+    expect([answer.receipt?.outcome, answer.receipt?.reason, pane.calls]).toEqual(["refused", "not_free", []]);
+  });
+
+  test("no Enter when a question opens, or the box changes, after the text was typed", async () => {
+    for (const [status, after] of [["blocked", holding("yes")], ["idle", SCREENS.card], ["idle", holding("yes and more")], ["idle", SCREENS.resting]] as const) {
+      let now: Said = { status: "idle" };
+      const { pane, deps } = await rigOf(now);
+      // SAFETY: as above.
+      const { SendProtocol, muxSendStatus } = (await import(join(copy, "bridge/surface/protocol.ts"))) as Protocol;
+      pane.afterInput = (one) => {
+        one.fixed = after;
+        now = { status };
+      };
+      const protocol = new SendProtocol({ ...deps, muxStatus: () => muxSendStatus(now) });
+      const answer = await protocol.handle({ id: "made-up-request-3", text: "yes", mode: "send" }, { session: "main", paneId: "%1", harness: "dgrm" });
+      expect([answer.receipt?.outcome, answer.receipt?.reason, answer.offers, pane.calls]).toEqual(["typed_not_submitted", "changed", ["keys"], ["type:yes"]]);
     }
   });
 
@@ -206,7 +271,8 @@ describe("text for a commander, after the stamp", () => {
     };
     const protocol = new SendProtocol({ ...deps, muxStatus, data: { enabled: () => true, door } });
     const answer = await protocol.handle({ id: "made-up-request-2", text: "yes", mode: "send" }, { session: "main", paneId: "%1", harness: "dgrm" });
-    expect([asked > 0, answer.receipt?.outcome]).toEqual([true, "sent"]);
+    // The data road was asked; the blind road then types nothing for a commander whose state nobody knows.
+    expect([asked > 0, answer.receipt?.outcome, answer.receipt?.reason]).toEqual([true, "refused", "not_free"]);
   });
 
   test("the data road does not lead around an open question", async () => {

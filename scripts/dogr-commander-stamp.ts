@@ -141,6 +141,10 @@ import { OLDER_MEMBER, type BorderAnswer } from "./border.ts";`,
  * Refuses a text for a commander that asks something, with upstream's own `agent_blocked` and before anything is written: Collie
  * types it blind there and presses Enter, which would answer the question. The data road is closed for that time as well, so that
  * every send meets the refusal on the blind road.
+ *
+ * In every other state it reported, its own box decides in place of upstream's signs, which take the box for that of an agent without a
+ * profile and refuse. The screen is read again before Enter: once with its cursor, which shows that the box took the text, and once
+ * plain, which is quick. A new question of the commander ignores keys for 500 ms, so one that opens after the quick read is not answered.
  * @param source Upstream bridge/surface/protocol.ts.
  * @returns The stamped source.
  */
@@ -149,8 +153,9 @@ export function stampCommanderSend(source: string): string {
   const imported = replaceOnce(
     source,
     'import { MUX_SHELL_AGENT } from "../mux/agents.ts";',
-    `// Dogr commander: no text into its open question.
+    `// Dogr commander: no text into its open question, and its own box decides otherwise.
 import { DOGR_COMMANDER_AGENT, reportsBlocked } from "../dogr-commander-agent.ts";
+import { COMMANDER_LOOK_MS, COMMANDER_WORDS, commanderBox, commanderBoxHolds, commanderKeysTaken, commanderSays, hasStyles } from "../dogr-commander-box.ts";
 import { MUX_SHELL_AGENT } from "../mux/agents.ts";`,
     file,
   );
@@ -163,12 +168,72 @@ import { MUX_SHELL_AGENT } from "../mux/agents.ts";`,
     file,
   );
   const anchor = "    // No profile, no sign-in field to read: a sign-in code is never typed blind (2026-11-17).";
-  return replaceOnce(
+  const asked = replaceOnce(
     data,
     anchor,
     `    // Dogr commander: Enter would press the highlighted button of its question.
     if (state.target.harness === DOGR_COMMANDER_AGENT) this.gateBlocked(state, snap);
 ${anchor}`,
+    file,
+  );
+  const judged = replaceOnce(
+    asked,
+    `    const road = blindRoadSign(snap.rows, snap.surface);
+    const sign = await this.blindMenuSign(state, snap, road !== null);`,
+    `    // Dogr commander: "free" only for its own empty box, in a state it reported; null for every other program.
+    const commander = state.target.harness === DOGR_COMMANDER_AGENT ? await this.commanderFree(state, snap) : null;
+    const road = commander === "free" ? null : blindRoadSign(snap.rows, snap.surface);
+    const sign = commander === "free" ? null : await this.blindMenuSign(state, snap, road !== null);
+    if (commander === "unknown" && road === null && sign === null) {
+      throw new Ended("refused", "not_free", { surface: snap.surface, framed: false, offers: ["keys"], detail: COMMANDER_WORDS.unknown });
+    }`,
+    file,
+  );
+  const looked = replaceOnce(
+    judged,
+    "    await this.sleep(BLIND_SETTLE_MS);",
+    `    await this.sleep(BLIND_SETTLE_MS);
+    // Dogr commander: Enter only while its box holds exactly this text.
+    if (commander === "free") await this.commanderTyped(state, lines);`,
+    file,
+  );
+  const methods = "  /** What every S0 read is held to before the mode's own rule: a held request's answer box, the manual Send's turn rule, the pane's generation. */";
+  return replaceOnce(
+    looked,
+    methods,
+    `  // Dogr commander: the two looks at its box, before the text and before Enter.
+  /** Whether a text may be typed: "free", or "unknown" when the commander does not say what it does. Any other screen ends the send. */
+  private async commanderFree(state: RunState, snap: Snap): Promise<"free" | "unknown"> {
+    const { mux, muxStatus } = this.deps;
+    let box = commanderBox(snap.rows);
+    if (box === "free" && !hasStyles(snap.rows)) {
+      // Without a cursor to go by, the whole screen is asked; the rows are cut where the window is split.
+      const whole = await this.within(state, mux.readGrid(state.target.paneId, { scope: "viewport", lines: SEND_READ_LINES, styling: "strip" }));
+      if (!whole.ok || commanderKeysTaken(whole.value.text)) box = "taken";
+      this.gateBlocked(state, snap);
+    }
+    if (commanderSays(muxStatus === undefined ? undefined : () => muxStatus(state.target.paneId)) !== "ready") return "unknown";
+    if (box === "free") return box;
+    throw new Ended("refused", box === "draft" ? "draft_present" : "not_free", { surface: snap.surface, framed: false, offers: ["keys"], detail: COMMANDER_WORDS[box] });
+  }
+
+  /** Ends the send without Enter unless the box holds the text, still has the keys and nothing asks. The second read is the quick one. */
+  private async commanderTyped(state: RunState, lines: readonly string[]): Promise<void> {
+    const { mux, muxStatus } = this.deps;
+    const { paneId } = state.target;
+    const text = lines.join("\\n");
+    const shown = await this.read(state, "s1");
+    let ready = shown !== null && commanderBoxHolds(shown.rows, text);
+    if (ready) {
+      const from = this.now();
+      const grid = await this.within(state, mux.readGrid(paneId, { scope: "viewport", lines: SEND_READ_LINES, styling: "strip" }));
+      ready = grid.ok && grid.value.partial !== true && commanderBoxHolds(readRows(grid.value.text), text) && this.now() - from < COMMANDER_LOOK_MS;
+    }
+    if (ready && commanderSays(muxStatus === undefined ? undefined : () => muxStatus(paneId)) === "ready") return;
+    throw new Ended("typed_not_submitted", "changed", { framed: false, offers: ["keys"], detail: COMMANDER_WORDS.changed });
+  }
+
+${methods}`,
     file,
   );
 }

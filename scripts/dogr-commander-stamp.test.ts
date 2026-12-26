@@ -324,6 +324,10 @@ describe("text for a commander, after the stamp", () => {
       ["not whole", after(() => ({ partial: true })), "typed_not_submitted"],
       ["failed", after(() => ({ fail: true })), "typed_not_submitted"],
       ["a card", after(() => ({ text: SCREENS.card })), "typed_not_submitted"],
+      // Somebody typed on at the computer.
+      ["another text", after(() => ({ text: holding("yes and more") })), "typed_not_submitted"],
+      // Only the read with colours shows that the cursor is gone.
+      ["no cursor", { reads: ({ styling, pane: at }) => (at.calls.length > 0 && styling === "preserve" ? { text: holding("yes").replace("\u001B[7m", "") } : undefined) }, "typed_not_submitted"],
     ];
     for (const [name, script, outcome] of cases) {
       const { pane, send } = await rigOf({ status: "idle" }, SCREENS.resting, script);
@@ -409,10 +413,10 @@ describe("text for a commander, after the stamp", () => {
   });
 
   /** One request to the stamped server, whose only pane is `t1`, and what was written into the terminal beside the protocol. */
-  async function posted(said: Said, action: "reply" | "keys", body: JsonObject, screen: string = SCREENS.resting) {
+  async function posted(said: Said, action: "reply" | "keys", body: JsonObject, screen: string = SCREENS.resting, script: Script = {}) {
     // SAFETY: as above.
     const { startServer } = (await import(join(copy, "bridge/server.ts"))) as typeof import("../bridge/server.ts");
-    const { protocol, pane } = await rigOf(said, screen);
+    const { protocol, pane, deps } = await rigOf(said, screen, script);
     const wrote: string[] = [];
     const ack = (what: string): Promise<MuxAck> => {
       wrote.push(what);
@@ -420,7 +424,7 @@ describe("text for a commander, after the stamp", () => {
     };
     const herdr = stub<SessionParts["herdr"]>({
       listSessions: () => Promise.resolve(muxOk([])),
-      readGrid: pane.readGrid,
+      readGrid: deps.mux.readGrid,
       typeText: (_pane, text) => ack(`text:${text}`),
       writeKeys: (_pane, keys) => ack(`keys:${keys.join("+")}`),
       capabilities: declareCapabilities({ supports: ["typeText", "sendKeys"], topologyLatency: { kind: "push" } }),
@@ -481,6 +485,8 @@ describe("text for a commander, after the stamp", () => {
     const cases: readonly (readonly [Said, string, string | null])[] = [
       [{ status: "idle" }, SCREENS.settings, COMMANDER_WORDS.taken],
       [{ status: "idle" }, plain(SCREENS["agents-focused"]), COMMANDER_WORDS.taken],
+      // No box at all.
+      [{ status: "idle" }, "made up\n$ ", COMMANDER_WORDS.taken],
       [SILENT, SCREENS.resting, COMMANDER_WORDS.unknown],
       // It joins a draft, as it would when typed at the computer; nothing is sent.
       [{ status: "idle" }, SCREENS.draft, null],
@@ -491,6 +497,16 @@ describe("text for a commander, after the stamp", () => {
       expect([typed.status, typed.wrote]).toEqual([200, words === null ? ["text:yes"] : []]);
       if (words !== null) expect(typed.body).toContain(words);
     }
+    for (const change of [{ partial: true }, { fail: true }] as const) {
+      const typed = await posted({ status: "idle" }, "reply", { text: "yes", submit: false }, SCREENS.resting, { reads: () => change });
+      expect([change, typed.wrote]).toEqual([change, []]);
+      expect(typed.body).toContain(COMMANDER_WORDS.taken);
+    }
+  });
+
+  test("the engine's list tells the protocol that a pane is gone", () => {
+    // The entry point of the bridge cannot be started in a test, so its text is asked.
+    expect(readFileSync(join(copy, "bridge/index.ts"), "utf8")).toContain("muxStatus: (paneId) => commanderSendStatus(engine.current().agents.find((agent) => agent.paneId === paneId), muxSendStatus),");
   });
 
   test("the reply route puts a text into the box once, in every state the commander reported", async () => {

@@ -60,6 +60,17 @@ export interface QuietRule {
 /** A pane's own choice. A pane with no entry inherits (alerts on). */
 export type PaneChoice = "on" | "off";
 
+/**
+ * A finish or an error of an agent that a running commander (`dgrm`, dogr-pi-commander) directs. The commander tells of it, so a
+ * phone stays quiet unless it asked for these agents (bridge/dogr-commander-quiet.ts).
+ */
+export interface CommanderQuiet {
+  /** The commander, as {@link PhoneRules.commanderAgents} names it ({@link commanderKey}). */
+  readonly key: string;
+  /** Whether the commander still speaks for the agent, asked again right before the alert goes out. */
+  speaks(): boolean;
+}
+
 /** Everything one phone decides about its pushes. */
 export interface PhoneRules {
   blocked: EventRule;
@@ -68,7 +79,15 @@ export interface PhoneRules {
   quiet: QuietRule;
   /** Per-pane choices, keyed by {@link paneKey}. */
   panes: Record<string, PaneChoice>;
+  /**
+   * Per commander, whether the finishes and errors of the agents it directs push, keyed by {@link commanderKey}. A commander with no
+   * entry is `off`: only it tells of its agents.
+   */
+  commanderAgents: Record<string, PaneChoice>;
 }
+
+/** An upload: without `commanderAgents` it comes from an app that does not know the choice, and the stored one stays. */
+export type RulesUpload = Omit<PhoneRules, "commanderAgents"> & Partial<Pick<PhoneRules, "commanderAgents">>;
 
 /** The ranges every number is clamped into, on the way in and on the way off disk. */
 export const RULE_LIMITS = {
@@ -80,7 +99,9 @@ export const RULE_LIMITS = {
   utcOffsetMin: { min: -720, max: 840 },
   /** Pane choices kept per phone. More are cut off: a profile is a few switches, not a log. */
   panes: 200,
-  /** Longest pane key accepted. */
+  /** Commander choices kept per phone, cut off the same way. */
+  commanderAgents: 200,
+  /** Longest pane or commander key accepted. */
   paneKey: 120,
   /** Phones kept; the oldest upload is forgotten first. */
   devices: 50,
@@ -97,6 +118,7 @@ export function defaultPhoneRules(): PhoneRules {
     repeat: { on: false, everyMin: 10, count: 3 },
     quiet: { on: false, fromMin: 23 * 60, toMin: 7 * 60, utcOffsetMin: 0 },
     panes: {},
+    commanderAgents: {},
   };
 }
 
@@ -135,6 +157,16 @@ function usableKey(key: string): boolean {
   return true;
 }
 
+/** The on/off choices of an upload: usable keys only, and at most `limit` of them. */
+function choices(raw: JsonValue | undefined, limit: number): PhoneRules["panes"] {
+  const kept: PhoneRules["panes"] = {};
+  for (const [key, choice] of Object.entries(record(raw))) {
+    if (Object.keys(kept).length >= limit) break;
+    if (usableKey(key) && (choice === "on" || choice === "off")) kept[key] = choice;
+  }
+  return kept;
+}
+
 /**
  * Coerce an untrusted parsed value into {@link PhoneRules}: every missing, mistyped or out-of-range
  * field takes its default or the nearest allowed value. Pure and exported for the test.
@@ -145,11 +177,6 @@ export function coercePhoneRules(raw: JsonValue | undefined): PhoneRules {
   const repeat = record(o.repeat);
   const quiet = record(o.quiet);
   const legacySteadySec = whole(o.steadySec, RULE_LIMITS.steadySec, base.blocked.steadySec);
-  const panes: Record<string, PaneChoice> = {};
-  for (const [key, choice] of Object.entries(record(o.panes))) {
-    if (Object.keys(panes).length >= RULE_LIMITS.panes) break;
-    if (usableKey(key) && (choice === "on" || choice === "off")) panes[key] = choice;
-  }
   return {
     blocked: eventRule(o.blocked, base.blocked, legacySteadySec),
     done: eventRule(o.done, base.done, legacySteadySec),
@@ -164,14 +191,20 @@ export function coercePhoneRules(raw: JsonValue | undefined): PhoneRules {
       toMin: whole(quiet.toMin, RULE_LIMITS.minuteOfDay, base.quiet.toMin),
       utcOffsetMin: whole(quiet.utcOffsetMin, RULE_LIMITS.utcOffsetMin, base.quiet.utcOffsetMin),
     },
-    panes,
+    panes: choices(o.panes, RULE_LIMITS.panes),
+    commanderAgents: choices(o.commanderAgents, RULE_LIMITS.commanderAgents),
   };
 }
 
-/** The body of an upload: a JSON object, anything else is refused. Fields inside are coerced. */
-export function parseRulesRequest(raw: JsonValue): PhoneRules | null {
+/**
+ * The body of an upload: a JSON object, anything else is refused. Fields inside are coerced. `commanderAgents` is left out when the
+ * upload has no such object, so that {@link RulesStore.set} keeps the stored choice.
+ */
+export function parseRulesRequest(raw: JsonValue): RulesUpload | null {
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return null;
-  return coercePhoneRules(raw);
+  const { commanderAgents, ...rules } = coercePhoneRules(raw);
+  const given = raw.commanderAgents;
+  return typeof given === "object" && given !== null && !Array.isArray(given) ? { ...rules, commanderAgents } : rules;
 }
 
 /**
@@ -181,6 +214,15 @@ export function parseRulesRequest(raw: JsonValue): PhoneRules | null {
  */
 export function paneKey(paneId: string, session?: string): string {
   return session === undefined || session === "" ? paneId : `${session}:${paneId}`;
+}
+
+/**
+ * The key a commander goes by in {@link PhoneRules.commanderAgents}: the id of its own space (`workspaceId` of
+ * `GET /api/dogr/commanders`), behind the session as in {@link paneKey}, and on a crew member behind `<member id>/`.
+ */
+export function commanderKey(workspaceId: string, session?: string, host?: string): string {
+  const here = paneKey(workspaceId, session);
+  return host === undefined ? here : `${host}/${here}`;
 }
 
 /** Whether `at` (epoch ms) falls inside the quiet window, on the phone's own clock. */
@@ -224,6 +266,8 @@ export interface GateRender {
   paneId?: string;
   /** The session the pane lives in; absent for the primary. */
   session?: string;
+  /** Set on a finish or an error that a commander tells of; absent on every other alert. */
+  commander?: CommanderQuiet;
 }
 
 /** What the gate says about one render for one subscription. */
@@ -281,10 +325,11 @@ export class RulesStore {
     return [...this.rows.values()].map((rules) => structuredClone(rules));
   }
 
-  /** Store a phone's rules (replacing any earlier upload) and persist. */
-  async set(device: string, rules: PhoneRules): Promise<void> {
+  /** Store a phone's rules (replacing any earlier upload, but for a choice the upload does not know) and persist. */
+  async set(device: string, rules: RulesUpload): Promise<void> {
+    const commanderAgents = rules.commanderAgents ?? this.rows.get(device)?.commanderAgents ?? {};
     this.rows.delete(device);
-    this.rows.set(device, structuredClone(rules));
+    this.rows.set(device, structuredClone({ ...rules, commanderAgents }));
     while (this.rows.size > RULE_LIMITS.devices) {
       const oldest = this.rows.keys().next().value;
       if (oldest === undefined) break;
@@ -361,7 +406,21 @@ export class RulesGate implements RenderGate {
     return base;
   }
 
+  /** Whether a commander tells this phone of the alert instead: it speaks for the agent now, and the phone did not ask for its agents. */
+  private leftToCommander(device: string | undefined, render: GateRender): boolean {
+    if (render.commander === undefined) return false;
+    const rules = device === undefined ? undefined : this.deps.store.get(device);
+    return rules?.commanderAgents[render.commander.key] !== "on" && render.commander.speaks();
+  }
+
   judge(device: string | undefined, render: GateRender, at: number): GateVerdict {
+    const verdict = this.judgeRules(device, render, at);
+    // An alert that has to wait is judged after the wait: the commander may stop meanwhile, and then nobody else would tell.
+    return verdict.act === "send" && this.leftToCommander(device, render) ? { act: "drop", why: "its commander tells of it" } : verdict;
+  }
+
+  /** {@link judge} by the phone's own rules alone. */
+  private judgeRules(device: string | undefined, render: GateRender, at: number): GateVerdict {
     const kind = this.ruleKind(render.kind);
     if (kind === null) return { act: "send" };
     const base = this.baseDelayMs(kind);
@@ -386,6 +445,8 @@ export class RulesGate implements RenderGate {
   }
 
   async settle(device: string | undefined, render: GateRender): Promise<"send" | "drop"> {
+    // Before the screen is read for nothing; asked once more below, because watching it takes time.
+    if (this.leftToCommander(device, render)) return "drop";
     const rules = device === undefined ? undefined : this.deps.store.get(device);
     const kind = this.ruleKind(render.kind);
     if (rules !== undefined && kind !== null && render.paneId !== undefined && rules[kind].steadySec > 0) {
@@ -409,6 +470,7 @@ export class RulesGate implements RenderGate {
   private judgeAgain(device: string | undefined, render: GateRender, at: number): boolean {
     const kind = this.ruleKind(render.kind);
     if (kind === null) return true;
+    if (this.leftToCommander(device, render)) return false;
     const rules = device === undefined ? undefined : this.deps.store.get(device);
     if (rules === undefined) return this.deps.prefs()[kind];
     if (!rules[kind].on) return false;

@@ -17,6 +17,7 @@ import {
   renderKind,
   RulesGate,
   RulesStore,
+  commanderKey,
 } from "./notify-rules.ts";
 
 // The Dogr build's per-phone notification rules: what an upload may say, what the store keeps, and
@@ -149,8 +150,17 @@ describe("parseRulesRequest", () => {
     expect(parseRulesRequest(4)).toBeNull();
   });
 
-  test("an empty object is a valid upload of the defaults", () => {
-    expect(parseRulesRequest({})).toEqual(defaultPhoneRules());
+  test("an empty object is a valid upload of the defaults, which says nothing about commanders", () => {
+    const { commanderAgents: _unsaid, ...rest } = defaultPhoneRules();
+    expect(parseRulesRequest({})).toEqual(rest);
+  });
+
+  test("the choice per commander is read like the one per pane, and only an object is one", () => {
+    expect(parseRulesRequest({ commanderAgents: {} })?.commanderAgents).toEqual({});
+    expect(parseRulesRequest({ commanderAgents: { "sp-1": "on", "box/sp-1": "off", "sp-2": true, "bad\nkey": "on", ["x".repeat(121)]: "on" } })?.commanderAgents).toEqual({ "sp-1": "on", "box/sp-1": "off" });
+    const many = Object.fromEntries(Array.from({ length: RULE_LIMITS.commanderAgents + 5 }, (_, i) => [`sp-${i}`, "on"]));
+    expect(Object.keys(parseRulesRequest({ commanderAgents: many })?.commanderAgents ?? {})).toHaveLength(RULE_LIMITS.commanderAgents);
+    for (const commanderAgents of [null, [], "on", 1]) expect(parseRulesRequest({ commanderAgents })).not.toHaveProperty("commanderAgents");
   });
 });
 
@@ -159,6 +169,14 @@ describe("paneKey", () => {
     expect(paneKey("w1:p1")).toBe("w1:p1");
     expect(paneKey("w1:p1", "")).toBe("w1:p1");
     expect(paneKey("w1:p1", "work")).toBe("work:w1:p1");
+  });
+});
+
+describe("commanderKey", () => {
+  test("the home space, behind the session, behind the crew member", () => {
+    expect(commanderKey("sp-1")).toBe("sp-1");
+    expect(commanderKey("sp-1", "work")).toBe("work:sp-1");
+    expect(commanderKey("sp-1", undefined, "box")).toBe("box/sp-1");
   });
 });
 
@@ -272,6 +290,29 @@ describe("RulesStore", () => {
     await store.set("pixel", rules({ steadySec: 9 }));
     expect(store.all()).toHaveLength(1);
     expect(store.get("pixel")?.blocked.steadySec).toBe(9);
+  });
+
+  test("an app that does not know the choice per commander neither loses nor resets it", async () => {
+    const stateDir = await tempDir();
+    // Rules saved before the choice existed.
+    const { commanderAgents: _unsaid, ...older } = rules({ steadySec: 4 });
+    await writeFile(join(stateDir, "notify-rules.json"), JSON.stringify({ version: 1, devices: { pixel: older } }));
+    const store = new RulesStore({ stateDir });
+    await store.load();
+    expect(store.get("pixel")).toEqual(rules({ steadySec: 4 }));
+    await store.set("pixel", rules({ commanderAgents: { "sp-1": "on" } }));
+    const upload = parseRulesRequest(JSON.parse(JSON.stringify({ ...older, blocked: { on: false } })));
+    if (upload === null) throw new Error("refused");
+    await store.set("pixel", upload);
+    // Another phone has its own.
+    await store.set("tablet", upload);
+    const again = new RulesStore({ stateDir });
+    await again.load();
+    expect([again.get("pixel")?.blocked.on, again.get("pixel")?.commanderAgents]).toEqual([false, { "sp-1": "on" }]);
+    expect(again.get("tablet")?.commanderAgents).toEqual({});
+    // An app that knows it can take the choice back.
+    await again.set("pixel", rules());
+    expect(again.get("pixel")?.commanderAgents).toEqual({});
   });
 
   test("forgetting says whether there was anything, and the file follows", async () => {
@@ -407,6 +448,33 @@ describe("RulesGate", () => {
     expect(gate.judge("pixel", blocked("w1:p3"), now())).toEqual({ act: "send" });
     // A summary of several panes names none, so a pane switch cannot silence it.
     expect(gate.judge("pixel", blocked(), now())).toEqual({ act: "send" });
+  });
+
+  test("what a commander tells of reaches only the phone that asked for its agents", async () => {
+    const { store, gate, now, reads } = await rig({ prefs: { blocked: true, done: true }, bridgeDelayMs: 0 });
+    const at0 = { waitSec: 0, steadySec: 0 };
+    await store.set("quiet", rules({ blocked: at0, done: at0 }));
+    await store.set("off", rules({ blocked: at0, done: at0, commanderAgents: { "sp-1": "off", "sp-2": "on" } }));
+    await store.set("loud", rules({ blocked: at0, done: at0, commanderAgents: { "sp-1": "on" } }));
+    let speaks = true;
+    const commander = { key: "sp-1", speaks: () => speaks };
+    for (const render of [{ ...done("t2"), commander }, { ...blocked("t2"), commander }]) {
+      expect(["quiet", "off", "loud", "no-upload", undefined].map((device) => gate.judge(device, render, now()).act)).toEqual(["drop", "drop", "send", "drop", "drop"]);
+      expect(gate.again("quiet", render, now())).toBe(false);
+    }
+    // Every other alert, and this one once nobody speaks for the agent.
+    expect(gate.judge("quiet", done("t2"), now()).act).toBe("send");
+    speaks = false;
+    expect(gate.judge("quiet", { ...done("t2"), commander }, now()).act).toBe("send");
+
+    // A phone that waits is judged after its wait, before its screen is read for nothing.
+    await store.set("slow", rules());
+    speaks = true;
+    expect(gate.judge("slow", { ...done("t2"), commander }, now()).act).toBe("wait");
+    expect(await gate.settle("slow", { ...done("t2"), commander })).toBe("drop");
+    expect(reads).toEqual([]);
+    speaks = false;
+    expect(await gate.settle("slow", { ...done("t2"), commander })).toBe("send");
   });
 
   test("quiet hours drop the alert", async () => {

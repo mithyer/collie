@@ -48,6 +48,7 @@ const COMMANDER_ANCHORS: readonly (readonly [string, string])[] = [
 	["bridge/push.ts", "  nameParts?: PushNameParts;\n}"],
 	["bridge/push.ts", "    const { topic, ...raw } = message;"],
 	["bridge/push.ts", "        ? { kind: renderKind(msg.titleCode), paneId: msg.paneId, session: msg.session }"],
+	["bridge/crew/notify.ts", "  NotificationCoordinator,\n  paneClears,"],
 	["bridge/crew/notify.ts", 'import type { PushMessage } from "../push.ts";'],
 	["bridge/crew/notify.ts", "  readonly asks?: AskPush;\n}"],
 	["bridge/crew/notify.ts", "  readonly coordinator: NotificationCoordinator<H>;"],

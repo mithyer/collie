@@ -307,7 +307,7 @@ import { renderKind, type GateRender, type RenderGate } from "./notify-rules.ts"
     kept,
     "        ? { kind: renderKind(msg.titleCode), paneId: msg.paneId, session: msg.session }",
     `        ? // Dogr commander: each phone chooses whether it wants an alert that a commander tells of.
-          { kind: renderKind(msg.titleCode), paneId: msg.paneId, session: msg.session, ...(commander === undefined ? {} : { commander }) }`,
+          { kind: renderKind(msg.titleCode), paneId: msg.paneId, session: msg.session, commander }`,
     file,
   );
 }
@@ -353,7 +353,7 @@ ${removed}`,
     asks,
     `        // Dogr commander: a member says who directs whom there; one that cannot has its agents push as ever.
         commanders: (memberId) => {
-          const found = crewLead?.resolve(memberId);
+          const found = crewLead?.resolve({ kind: "member", id: memberId });
           return crewLeadClient === null || found?.kind !== "peer" ? Promise.resolve(null) : memberDirected(crewLeadClient.proxy(found.link, "dogr/commanders"));
         },
 ${asks}`,
@@ -368,8 +368,10 @@ ${asks}`,
  */
 export function stampCommanderCrewNotify(source: string): string {
   const file = "bridge/crew/notify.ts";
+  // Its place below is taken by the coordinator with the rule.
+  const freed = replaceOnce(source, "  NotificationCoordinator,\n  paneClears,", "  // Dogr commander: the coordinator comes from bridge/dogr-commander-quiet.ts.\n  paneClears,", file);
   const imported = replaceOnce(
-    source,
+    freed,
     'import type { PushMessage } from "../push.ts";',
     `// Dogr commander: the quiet rule for the agents a member's commander directs.
 import { CommanderNotifications, type DirectedBy } from "../dogr-commander-quiet.ts";

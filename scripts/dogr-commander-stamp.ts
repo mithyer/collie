@@ -313,6 +313,69 @@ import { renderKind, type GateRender, type RenderGate } from "./notify-rules.ts"
 }
 
 /**
+ * Keeps a clear from closing a notification that is newer than the clear. Clears wait {@link CLEAR_BURST_MS} for company, renders do
+ * not, so a render for the same slot in that time would be closed, or dropped while it is held. Such a slot is left out of the clear
+ * for the device that got the render; a clear that comes after the render counts again.
+ *
+ * The quiet rule makes this common, because its two coordinators share the slot of a pane, but nothing here is about commanders:
+ * upstream has the same race when an agent works for less than the wait. So it stands alone and can be offered there as it is.
+ * @param source Upstream bridge/push.ts.
+ * @returns The stamped source.
+ */
+// TEST:scripts/dogr-commander-stamp.test.ts[a question right after a finish stays, although the finish is taken back on the same slot]
+export function stampClearOrder(source: string): string {
+  const file = "bridge/push.ts";
+  const field = replaceOnce(
+    source,
+    "  private burstDone: Promise<void> = Promise.resolve();",
+    `  private burstDone: Promise<void> = Promise.resolve();
+  // Dogr commander: slot tag → the endpoints that got a newer render while the clear of that slot waits in the burst.
+  private rendered = new Map<string, Set<string>>();`,
+    file,
+  );
+  const noted = replaceOnce(
+    field,
+    "    if (sub.device !== undefined && this.looking(sub.device, now)) {",
+    `    // Dogr commander: a clear that waits is older than this render, so it must not close it, sent or held.
+    if (this.burst?.has(tag) === true) this.rendered.set(tag, (this.rendered.get(tag) ?? new Set<string>()).add(sub.endpoint));
+    if (sub.device !== undefined && this.looking(sub.device, now)) {`,
+    file,
+  );
+  const again = replaceOnce(
+    noted,
+    "    this.burst.delete(tag);",
+    `    this.burst.delete(tag);
+    // Dogr commander: this clear is newer than every render so far.
+    this.rendered.delete(tag);`,
+    file,
+  );
+  const taken = replaceOnce(
+    again,
+    "    const tags = [...burst.keys()];",
+    `    const tags = [...burst.keys()];
+    // Dogr commander: taken at once, because the next burst starts its own.
+    const { rendered } = this;
+    this.rendered = new Map();`,
+    file,
+  );
+  const anchor = "      // A client that cannot take an alert back would show the clear as a message of its own. The";
+  const start = "    for (const sub of this.subs.values()) {\n";
+  return replaceOnce(
+    taken,
+    `${start}${anchor}`,
+    `    // Dogr commander: each device's own list, without the slots that hold something newer there.
+    const all = tags;
+${start}      const tags = all.filter((tag) => rendered.get(tag)?.has(sub.endpoint) !== true);
+      if (tags.length === 0) {
+        verdicts.push(\`\${deviceName(sub)} skipped (a newer alert took the slot)\`);
+        continue;
+      }
+${anchor}`,
+    file,
+  );
+}
+
+/**
  * Gives each session the coordinator with the quiet rule (bridge/dogr-commander-quiet.ts), and a crew lead a way to ask a member. A
  * crew member pushes nothing itself, so it asks its core nothing for this.
  * @param source Upstream bridge/index.ts.
@@ -423,7 +486,7 @@ export const DOGR_COMMANDER_STAMPS: readonly (readonly [string, (source: string)
   ["bridge/mux/agents.ts", stampCommanderAgentName],
   ["bridge/mux/herdr-core/layout.ts", stampCommanderLayout],
   ["bridge/index.ts", (source) => stampCommanderSessions(stampCommanderWalky(source))],
-  ["bridge/push.ts", stampCommanderPush],
+  ["bridge/push.ts", (source) => stampCommanderPush(stampClearOrder(source))],
   ["bridge/crew/notify.ts", stampCommanderCrewNotify],
   ["bridge/walky/crew.ts", stampCommanderCrewWalky],
   ["bridge/surface/protocol.ts", stampCommanderSend],

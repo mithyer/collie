@@ -15,9 +15,10 @@ import { parseTerminal } from "../bridge/mux/herdr-core/client.ts";
 import { declareCapabilities } from "../bridge/mux/capabilities.ts";
 import { muxAck, muxOk, type MuxAck } from "../bridge/mux/types.ts";
 import { NotifyPrefsStore } from "../bridge/notify-prefs.ts";
-import { defaultPhoneRules, RulesGate, RulesStore } from "../bridge/notify-rules.ts";
+import type { PeerSnapshotBody } from "../bridge/crew/merge.ts";
+import { defaultPhoneRules, type PhoneRules, RulesGate, RulesStore } from "../bridge/notify-rules.ts";
 import { filePairingIo, PairingStore } from "../bridge/pairing.ts";
-import { Push } from "../bridge/push.ts";
+import { Push, type PushMessage } from "../bridge/push.ts";
 import { SessionRegistry, type SessionParts } from "../bridge/sessions.ts";
 import { Snooze } from "../bridge/snooze.ts";
 import type { AgentView, PaneWire } from "../bridge/types.ts";
@@ -387,6 +388,162 @@ describe("the quiet rule on a crew lead, after the stamp", () => {
     const stopped = await lead(() => Promise.resolve(PAIRS));
     await stopped.sweep(boss, of("t2", "working"));
     expect(await stopped.sweep(of("t2", "done"))).toEqual(everybody);
+  });
+});
+
+/** A clock the test moves, for the coordinators and the push layer alike; every timer that is due runs in order. */
+class ManualClock {
+  private at = Date.UTC(2026, 10, 14, 12);
+  private timers: { readonly at: number; readonly fn: () => void }[] = [];
+  now = (): number => this.at;
+  schedule = (fn: () => void, delayMs: number): (() => void) => {
+    this.timers.push({ at: this.at + delayMs, fn });
+    return fn;
+  };
+  cancel = (fn: () => void): void => {
+    this.timers = this.timers.filter((timer) => timer.fn !== fn);
+  };
+  async advance(ms: number): Promise<void> {
+    const target = this.at + ms;
+    for (;;) {
+      await Bun.sleep(0);
+      const due = this.timers.filter((timer) => timer.at <= target).toSorted((a, b) => a.at - b.at)[0];
+      if (due === undefined) break;
+      this.timers = this.timers.filter((timer) => timer !== due);
+      this.at = Math.max(this.at, due.at);
+      due.fn();
+    }
+    this.at = target;
+  }
+}
+
+describe("what two phones show of a commander's agents, after the stamp", () => {
+  interface Options {
+    /** The pane belongs to a crew member, whose alerts the lead raises. */
+    readonly crew?: boolean;
+    /** "One notification per agent". */
+    readonly individual?: boolean;
+    /** What both phones ask for beside the choice per commander. */
+    readonly rules?: Partial<PhoneRules>;
+    /** The phones are iPhones, which cannot take an alert back. */
+    readonly alertOnly?: boolean;
+  }
+  type Status = AgentView["status"];
+  const HERD = { blocked: { on: true, waitSec: 0, steadySec: 0 }, done: { on: true, waitSec: 0, steadySec: 0 } };
+
+  /** One pane; a member's carries its session's name, as in the wide view the lead asks for. */
+  const paneIn = (crew: boolean) => (paneId: string, status: Status, extra: Partial<PaneWire> = {}): AgentView =>
+    stub<PaneWire>({ paneId, workspaceId: "sp-1", workspaceLabel: "demo", tabId: "tb", agent: "pi", status, cwd: "/w", kind: "agent", ...(crew ? { session: "main" } : null), ...extra });
+
+  /** The stamped coordinators, push layer and rules, with a phone that chose nothing and one that wants the agents of `sp-1`. */
+  async function phones(options: Options = {}) {
+    const crew = options.crew === true;
+    const pane = paneIn(crew);
+    // SAFETY: the copies are the same modules with the stamps in them; what a stamp adds to a type is optional.
+    const { Push: StampedPush, CLEAR_BURST_MS } = (await import(join(copy, "bridge/push.ts"))) as typeof import("../bridge/push.ts");
+    // SAFETY: as above.
+    const { PeerNotifier } = (await import(join(copy, "bridge/crew/notify.ts"))) as typeof import("../bridge/crew/notify.ts");
+    // SAFETY: as above.
+    const { CommanderNotifications } = (await import(join(copy, "bridge/dogr-commander-quiet.ts"))) as typeof import("../bridge/dogr-commander-quiet.ts");
+    // SAFETY: as above.
+    const { makeNotifySink } = (await import(join(copy, "bridge/notifications.ts"))) as typeof import("../bridge/notifications.ts");
+    const clock = new ManualClock();
+    const cfg = { ...loadConfig(), stateDir: mkdtempSync(join(state, "phones-")) };
+    const store = new RulesStore(cfg);
+    const chosen = { ...defaultPhoneRules(), ...HERD, ...options.rules };
+    await store.set("quiet", chosen);
+    await store.set("loud", { ...chosen, commanderAgents: { [crew ? "box/sp-1" : "sp-1"]: "on" } });
+    const gate = new RulesGate({ store, prefs: () => ({ blocked: true, done: true }), bridgeDelayMs: 0, revision: () => Promise.resolve(undefined), sleep: () => Promise.resolve(), now: clock.now });
+    /** One phone: what reached it, in order, as `kind slot`; and what is on its screen, by slot. */
+    const phone = () => ({ got: new Array<string>(), screen: new Map<string, string>() });
+    const quiet = phone();
+    const loud = phone();
+    const push = new StampedPush(cfg, (to, payload) => {
+      const body: PushMessage & { readonly tags?: readonly string[] } = JSON.parse(payload);
+      const tag = body.tag ?? "";
+      const said = body.type === "clear" ? "clear" : `${body.titleCode ?? ""}${body.renotify === true ? "" : " (silent)"}`;
+      const { got, screen } = to.endpoint === "quiet" ? quiet : loud;
+      got.push(`${said} ${tag}`);
+      if (body.type === "clear") for (const gone of body.tags ?? [tag]) screen.delete(gone);
+      else screen.set(tag, body.titleCode ?? "");
+      return Promise.resolve();
+    }, { clock, clearBurstMs: CLEAR_BURST_MS, gate });
+    push["_enabled"] = true;
+    for (const device of ["quiet", "loud"]) {
+      push["subs"].set(device, { endpoint: device, keys: { p256dh: "p", auth: "a" }, device, ...(options.alertOnly === true ? { alertOnly: true } : null) });
+    }
+    const mute = { isMuted: () => false };
+    const isNotifiable = (status: string) => status === "blocked" || status === "done";
+    const individual = () => options.individual === true;
+    const read = () => Promise.resolve([{ paneId: "t1", workspaceId: "sp-1", agents: ["t2", "t3"].map((paneId) => ({ paneId })) }]);
+    let look: (agents: readonly AgentView[]) => void;
+    if (crew) {
+      const notifier = new PeerNotifier(Object.assign({ clock, push, mute, delayMs: 0, isNotifiable, individual }, { commanders: read }));
+      const sessions = [stub<PeerSnapshotBody["sessions"][number]>({ name: "main", isPrimary: true }), stub<PeerSnapshotBody["sessions"][number]>({ name: "other", isPrimary: false })];
+      look = (agents) => notifier.observe("box", stub<PeerSnapshotBody>({ agents: [...agents], shellPanes: [], sessions }));
+    } else {
+      const herd = new CommanderNotifications({ read, push, mute, herdTag: "collie:herd", ident: {}, now: clock.now }, clock, makeNotifySink(push, mute, "collie:herd"), 0, isNotifiable, individual);
+      const before = new Map<string, Status>();
+      // As the state engine does it: the changes first, the poll after them, and nothing for a pane seen for the first time.
+      look = (agents) => {
+        for (const one of agents) {
+          const from = before.get(one.paneId);
+          before.set(one.paneId, one.status);
+          if (from !== undefined && from !== one.status) herd.onTransition(one, from, one.status);
+        }
+        herd.poll(agents);
+      };
+    }
+    /** One poll with the commander and these panes, and `ms` after it. */
+    const poll = async (ms: number, ...agents: AgentView[]) => {
+      look([pane("t1", "working", { agent: "dgrm" }), ...agents]);
+      await clock.advance(ms);
+    };
+    const herdSlot = crew ? "collie:herd@box" : "collie:herd";
+    /** What reached the phones since the last look. */
+    const news = () => ({ quiet: quiet.got.splice(0), loud: loud.got.splice(0) });
+    const shown = () => ({ quiet: [...quiet.screen], loud: [...loud.screen] });
+    // The commander and one agent of before the bridge started, then the agent the tests are about.
+    await poll(1500, pane("t3", "working"));
+    await poll(1500, pane("t3", "working"), pane("t2", "working"));
+    await clock.advance(5_000);
+    await poll(1500, pane("t3", "working"), pane("t2", "working"));
+    return { pane, poll, clock, push, store, news, shown, slot: (paneId: string) => `${herdSlot}:${paneId}`, herdSlot };
+  }
+
+  test("a question right after a finish stays, although the finish is taken back on the same slot", async () => {
+    for (const crew of [false, true]) {
+      const { pane, poll, shown, slot } = await phones({ crew, individual: true });
+      await poll(100, pane("t2", "done"));
+      await poll(5_000, pane("t2", "blocked"));
+      const question: [string, string][] = [[slot("t2"), "agent.blocked"]];
+      expect(shown()).toEqual({ quiet: question, loud: question });
+      // A clear that comes later counts.
+      await poll(5_000, pane("t2", "working"));
+      expect(shown()).toEqual({ quiet: [], loud: [] });
+    }
+  });
+
+  test("a finish right after a question stays where it is wanted, and the question goes everywhere", async () => {
+    const { pane, poll, shown, slot } = await phones({ individual: true });
+    await poll(100, pane("t2", "blocked"));
+    await poll(5_000, pane("t2", "done"));
+    expect(shown()).toEqual({ quiet: [], loud: [[slot("t2"), "agent.done"]] });
+  });
+
+  test("a question held from a phone that looks at the app is not lost to the clear before it", async () => {
+    for (const alertOnly of [false, true]) {
+      const { pane, poll, clock, push, news, slot } = await phones({ individual: true, alertOnly });
+      await poll(100, pane("t2", "done"));
+      news();
+      for (const device of ["quiet", "loud"]) push.notePoll(device);
+      await poll(1_000, pane("t2", "blocked"));
+      expect(news()).toEqual({ quiet: [], loud: [] });
+      // The phones are put away without another look.
+      await clock.advance(20_000);
+      const late = [`agent.blocked ${slot("t2")}`];
+      expect(news()).toEqual({ quiet: late, loud: late });
+    }
   });
 });
 

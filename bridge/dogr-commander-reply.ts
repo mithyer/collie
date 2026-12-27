@@ -7,7 +7,7 @@ import { randomUUID } from "node:crypto";
 import { link, lstat, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { AskPlace } from "./dogr-commander.ts";
-import { isPrivate, readAsk, type AskDocument, type AskHow, type ClosedAsk, type OpenAsk } from "./dogr-commander-ask.ts";
+import { isAskFolder, isPrivate, readAsk, type AskDocument, type AskHow, type ClosedAsk, type OpenAsk } from "./dogr-commander-ask.ts";
 import type { JsonObject, JsonValue } from "./json.ts";
 
 /** The one form of a request `dgrm` understands. */
@@ -65,10 +65,15 @@ export interface ReplyTiming {
   readonly wait: number;
   /** For taking the request back, and for a last word when `dgrm` was faster. */
   readonly back: number;
+  /**
+   * How long after the start of this process a request may be the repeat of one that an earlier process wrote. In that time `notTaken`
+   * would be a guess, so `unknown` is said instead.
+   */
+  readonly fresh: number;
 }
 
 /** With the time to find the commander (bridge/dogr-commander-reply-route.ts) below the 5 seconds of a forwarded write. */
-export const REPLY_TIMING: ReplyTiming = { wait: 2_000, back: 750 };
+export const REPLY_TIMING: ReplyTiming = { wait: 2_000, back: 750, fresh: LATEST_MS };
 
 /** How often the file is looked at while waiting, in milliseconds. */
 const LOOK_MS = 100;
@@ -125,10 +130,12 @@ function refusedClosed(closed: ClosedAsk | undefined): ReplyOutcome {
 
 /** What `dgrm` says became of a request; `undefined` as long as it says nothing. */
 function resultOf(document: AskDocument, { request, ask }: AskReply): ReplyOutcome | undefined {
+  // The question it ended is remembered on its own. When that is another one, the id was used before, and `dgrm` passes over it.
+  const ended = document.closed.find((one) => one.request === request);
+  if (ended !== undefined) return ended.id === ask ? { outcome: "taken" } : { outcome: "refused", why: "unfit" };
   const result = document.replies.find((one) => one.request === request);
-  // The question it ended is remembered on its own.
-  if (result?.outcome === "taken" || document.closed.some((one) => one.request === request)) return { outcome: "taken" };
   if (result === undefined) return undefined;
+  if (result.outcome === "taken") return { outcome: "taken" };
   return result.why === "closed" ? refusedClosed(document.closed.find((one) => one.id === ask)) : { outcome: "refused", why: result.why };
 }
 
@@ -158,16 +165,29 @@ async function remove(path: string): Promise<void> {
   await unlink(path).catch(() => undefined);
 }
 
+/** Whether the folder of the claim and the one with the requests are still the commander's own, and no links. Asked right before each change. */
+// TEST:bridge/dogr-commander-reply.test.ts[a folder that is swapped for a link is neither written to nor deleted from]
+async function isOwn(folder: string): Promise<boolean> {
+  if (!(await isAskFolder(folder))) return false;
+  try {
+    const about = await lstat(join(folder, REPLIES));
+    return about.isDirectory() && isPrivate(about, process.getuid?.());
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Puts a request where `dgrm` looks, whole or not at all, and never in place of one with the same id.
+ * @param home The folder of the claim.
  * @returns False when it is certain that no request lies there.
  */
-async function put(folder: string, request: string, text: string): Promise<boolean> {
+async function put(home: string, request: string, text: string): Promise<boolean> {
+  if (!(await isOwn(home))) return false;
+  const folder = join(home, REPLIES);
   // No name that ends as a request does: `dgrm` deletes those at once when they are none.
   const draft = join(folder, `${randomUUID()}.new`);
   try {
-    const about = await lstat(folder);
-    if (!about.isDirectory() || !isPrivate(about, process.getuid?.())) return false;
     await writeFile(draft, text, { flag: "wx", mode: 0o600 });
     await link(draft, join(folder, `${request}.json`));
     return true;
@@ -181,10 +201,14 @@ async function put(folder: string, request: string, text: string): Promise<boole
 
 /**
  * Takes a request back, in the way `dgrm` takes one in: whoever makes the mark has it.
- * @returns `back` when it is certain that `dgrm` never gets it; `gone` when it may have it; `busy` when the mark is there, or cannot be made.
+ * @param home The folder of the claim.
+ * @returns `back` when it is certain that `dgrm` never gets it; `gone` when it may have it; `busy` when the mark is there or cannot be
+ *   made, or when the folder is not the commander's own any more.
  */
 // TEST:bridge/dogr-commander-reply.test.ts[taken by dgrm just while it is taken back]
-async function takeBack(folder: string, request: string): Promise<"back" | "gone" | "busy"> {
+async function takeBack(home: string, request: string): Promise<"back" | "gone" | "busy"> {
+  if (!(await isOwn(home))) return "busy";
+  const folder = join(home, REPLIES);
   const mark = join(folder, `${request}${MARK}`);
   try {
     await writeFile(mark, "", { flag: "wx", mode: 0o600 });
@@ -201,13 +225,16 @@ async function takeBack(folder: string, request: string): Promise<"back" | "gone
   }
 }
 
-/** Looks for the word of `dgrm` until a time, by a clock that nobody can set, and tries something else in between. */
-async function lookUntil(place: AskPlace, reply: AskReply, end: number, between: () => Promise<boolean>): Promise<ReplyOutcome | undefined> {
+/**
+ * Looks for the word of `dgrm` until a time, by a clock that nobody can set, and tries something else in between.
+ * @param between Hears whether the same start of `dgrm` still writes the file; true ends the wait, because the request is back.
+ */
+async function lookUntil(place: AskPlace, reply: AskReply, end: number, between: (there: boolean) => Promise<boolean>): Promise<ReplyOutcome | undefined> {
   for (;;) {
     const document = await readAsk(place);
     const result = document === null ? undefined : resultOf(document, reply);
     if (result !== undefined) return result;
-    if (await between()) return { outcome: "notTaken" };
+    if (await between(document !== null)) return { outcome: "notTaken" };
     const left = end - performance.now();
     if (left <= 0) return undefined;
     await Bun.sleep(Math.min(LOOK_MS, left));
@@ -222,35 +249,58 @@ async function send(place: AskPlace, reply: AskReply, timing: ReplyTiming): Prom
   if (known !== undefined) return known;
   const text = JSON.stringify({ schema: REPLY_SCHEMA, at: Date.now(), token: place.token, ask: reply.ask, ...reply.wish });
   if (Buffer.byteLength(text) > REPLY_LARGEST) return { outcome: "refused", why: "large" };
-  const folder = join(place.folder, REPLIES);
-  if (!(await put(folder, reply.request, text))) return { outcome: "notTaken" };
+  if (!(await put(place.folder, reply.request, text))) return { outcome: "notTaken" };
   const answered = await lookUntil(place, reply, performance.now() + timing.wait, () => Promise.resolve(false));
   if (answered !== undefined) return answered;
   let state = "busy";
-  const last = await lookUntil(place, reply, performance.now() + timing.back, async () => {
+  const last = await lookUntil(place, reply, performance.now() + timing.back, async (there) => {
     // Once the request is gone, only a last word of `dgrm` can come. While the mark is there, `dgrm` may still give the request back.
-    if (state === "busy") state = await takeBack(folder, reply.request);
+    // Another start of `dgrm` emptied the folder, so what lies there now is not this request.
+    if (there && state === "busy") state = await takeBack(place.folder, reply.request);
     return state === "back";
   });
   return last ?? { outcome: "unknown" };
 }
 
-/** The requests that are on their way, by their files, so that the same one never runs twice at the same time. */
+/** The requests that are on their way, by folder, token and id, so that the same one never runs twice at the same time. */
 const running = new Map<string, Promise<ReplyOutcome | null>>();
+
+/** How many requests are remembered in {@link unsure}. Each one took seconds, so far fewer fit into {@link LATEST_MS}. */
+const UNSURE_MOST = 256;
+/**
+ * The requests `unknown` was said for, the oldest first, by the same keys. `dgrm` may have them, so a repeat must not write once more:
+ * taking back the second file would say nothing about the first.
+ */
+const unsure = new Set<string>();
+
+/** Sends a request, or only looks for the word about it when it may be with `dgrm` already. */
+async function sendOnce(key: string, place: AskPlace, reply: AskReply, timing: ReplyTiming): Promise<ReplyOutcome | null> {
+  if (unsure.has(key)) return (await lookUntil(place, reply, performance.now() + timing.wait, () => Promise.resolve(false))) ?? { outcome: "unknown" };
+  const said = await send(place, reply, timing);
+  const guessed = said?.outcome === "notTaken" && performance.now() < timing.fresh;
+  if (said?.outcome !== "unknown" && !guessed) return said;
+  unsure.add(key);
+  for (const oldest of unsure) {
+    if (unsure.size <= UNSURE_MOST) break;
+    unsure.delete(oldest);
+  }
+  return { outcome: "unknown" };
+}
 
 /**
  * Sends a request to a commander and waits for what becomes of it. It never throws.
  * @param place Where the claim says the commander reads.
- * @param reply The request. When one with the same id is on its way, this call waits for that one.
+ * @param reply The request. When one with the same id is on its way, this call waits for that one. When `unknown` was said for it before,
+ *   nothing is written, and the answer is `dgrm`'s word or `unknown` again.
  * @param timing How long to wait; only tests give another.
  * @returns What became of it; `null` when the commander takes no answers, because its question cannot be read.
  */
 // TEST:bridge/dogr-commander-reply.test.ts
 export async function sendReply(place: AskPlace, reply: AskReply, timing: ReplyTiming = REPLY_TIMING): Promise<ReplyOutcome | null> {
-  const key = join(place.folder, reply.request);
+  const key = JSON.stringify([place.folder, place.token, reply.request]);
   const other = running.get(key);
   if (other !== undefined) return other;
-  const mine = send(place, reply, timing).finally(() => running.delete(key));
+  const mine = sendOnce(key, place, reply, timing).finally(() => running.delete(key));
   running.set(key, mine);
   return mine;
 }

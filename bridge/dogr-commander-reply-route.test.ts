@@ -18,7 +18,7 @@ mkdirSync(join(folder, "replies"), { recursive: true, mode: 0o700 });
 
 const { form, permission } = ASKS.files;
 const request = "00000000-0000-4000-9000-000000000001";
-const TIMING = { find: 200, wait: 60, back: 60 };
+const TIMING = { find: 200, wait: 60, back: 60, fresh: 0 };
 
 /** A core with one commander, whose claim has these fields too. */
 function core(claim: JsonObject = { folder }): DogrWorkspaceRPC {
@@ -28,7 +28,7 @@ function core(claim: JsonObject = { folder }): DogrWorkspaceRPC {
 }
 
 /** Sends a body while the commander has this file; gives the answer and the lines of the audit. */
-async function post(body: string, file: JsonObject = form, rpc: Partial<DogrWorkspaceRPC> = core(), pane: string | null = "t1") {
+async function post(body: string | ReadableStream<Uint8Array>, file: JsonObject = form, rpc: Partial<DogrWorkspaceRPC> = core(), pane: string | null = "t1") {
   writeFileSync(join(folder, "ask.json"), JSON.stringify(file), { mode: 0o600 });
   const lines: string[] = [];
   const audit = new AuditLog((line) => void lines.push(line), { content: "none" });
@@ -60,11 +60,24 @@ test("the audit names the pane, the device, the kind and the outcome, and nothin
 
 test("without a commander that takes answers nothing is written and nothing is noted", async () => {
   const good = JSON.stringify({ request, ask: form.open.id, answers });
-  const slow: DogrWorkspaceRPC = { dogrWorkspaceCall: async () => { await Bun.sleep(TIMING.find + 100); return {}; } };
+  // It answers rightly, only too late.
+  const fine = core();
+  const slow: DogrWorkspaceRPC = {
+    dogrWorkspaceCall: async (method, params) => {
+      await Bun.sleep(TIMING.find);
+      return fine.dogrWorkspaceCall(method, params);
+    },
+  };
+  const broken = new ReadableStream<Uint8Array>({
+    start: (controller) => controller.enqueue(new TextEncoder().encode(good.slice(0, 20))),
+    pull: (controller) => controller.error(new Error("the phone left")),
+  });
   const cases = [
     [await post("{"), [400, { code: "invalid" }]],
     [await post(JSON.stringify({ request, ask: form.open.id })), [400, { code: "invalid" }]],
     [await post("x".repeat(REPLY_LARGEST + 1)), [413, { code: "large" }]],
+    // A body that breaks off is not a large one.
+    [await post(broken), [400, { code: "invalid" }]],
     [await post(good, form, core(), null), [400, { code: "invalid" }]],
     [await post(good, form, core(), "t2"), [404, { code: "no_commander" }]],
     // An older dgrm, and a file of another start.

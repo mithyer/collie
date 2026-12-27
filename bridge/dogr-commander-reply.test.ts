@@ -1,7 +1,7 @@
 // Temporary folders and a stand-in for dgrm only. `replies.json` is what dgrm's own code made of the requests of this build, see its
 // field `made`.
 import { afterAll, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { LATEST_MS, parseReplyBody, REPLY_LARGEST, REPLY_TIMING, sendReply, type ReplyTiming } from "./dogr-commander-reply.ts";
@@ -20,7 +20,7 @@ afterAll(() => {
 });
 
 /** Short waits; the stand-in looks far more often than dgrm. */
-const SHORT: ReplyTiming = { wait: 250, back: 150 };
+const SHORT: ReplyTiming = { wait: 250, back: 150, fresh: 0 };
 
 let made = 0;
 /** The folder of a made-up commander with this file, as dgrm makes it. */
@@ -175,7 +175,7 @@ test("taken by dgrm just while it is taken back: only its word counts, and witho
     const one = commander(card);
     const path = join(one.replies, `${id(6)}.json`);
     const mark = join(one.replies, `${id(6)}.taken`);
-    const sent = sendReply(one.place, { request: id(6), ask: card.open.id, wish: { button: 0 } }, { wait: 100, back: 400 });
+    const sent = sendReply(one.place, { request: id(6), ask: card.open.id, wish: { button: 0 } }, { wait: 100, back: 400, fresh: 0 });
     while (!existsSync(path)) await Bun.sleep(1);
     writeFileSync(mark, "", { flag: "wx" });
     setTimeout(() => after(one, path, mark), 200);
@@ -207,15 +207,141 @@ test("a commander that starts again or leaves in between leaves it open what bec
   expect(await sent).toEqual({ outcome: "unknown" });
 });
 
+test("a request that may have been taken is never written again, and never called not taken", async () => {
+  const { place, look, found, replies, write } = commander(card);
+  // dgrm takes the first one and hangs before it says anything; after that it takes nothing.
+  look(() => {
+    for (const timer of looking.splice(-1)) clearInterval(timer);
+    return undefined;
+  });
+  const reply = { request: id(10), ask: card.open.id, wish: { button: 0 } } as const;
+  expect(await sendReply(place, reply, SHORT)).toEqual({ outcome: "unknown" });
+  const again = sendReply(place, reply, SHORT);
+  await Bun.sleep(60);
+  expect(readdirSync(replies)).toEqual([]);
+  expect(await again).toEqual({ outcome: "unknown" });
+  expect(found).toHaveLength(1);
+  // It goes on after all: the same id hears it.
+  setTimeout(() => write(taken(card, id(10))), 60);
+  expect(await sendReply(place, reply, SHORT)).toEqual({ outcome: "taken" });
+  // Another request is not touched by that.
+  expect(await sendReply(place, { ...reply, request: id(11) }, SHORT)).toEqual({ outcome: "notTaken" });
+});
+
+test("right after a start of this process nobody knows whether it is a repeat", async () => {
+  // An earlier process may have written the same request, and dgrm may have it.
+  const early = { ...SHORT, fresh: Number.POSITIVE_INFINITY };
+  const reply = { request: id(12), ask: card.open.id, wish: { button: 0 } } as const;
+  const { place, replies } = commander(card);
+  expect(await sendReply(place, reply, early)).toEqual({ outcome: "unknown" });
+  expect(readdirSync(replies)).toEqual([]);
+  const gone = commander(card);
+  rmSync(gone.replies, { recursive: true });
+  expect(await sendReply(gone.place, reply, early)).toEqual({ outcome: "unknown" });
+  const works = commander(card);
+  works.look((request) => taken(card, request));
+  expect(await sendReply(works.place, reply, early)).toEqual({ outcome: "taken" });
+  expect(REPLY_TIMING.fresh).toBe(LATEST_MS);
+});
+
+test("a folder that is swapped for a link is neither written to nor deleted from", async () => {
+  for (const which of ["folder", "replies"] as const) {
+    /** Puts a link to a folder outside in its place; that one holds a file with the name of the request. */
+    const swap = (one: ReturnType<typeof commander>): string => {
+      const at = which === "folder" ? one.place.folder : one.replies;
+      const outside = `${at}-outside`;
+      renameSync(at, outside);
+      symlinkSync(outside, at);
+      return which === "folder" ? join(outside, "replies") : outside;
+    };
+    // Between the look at the question and the writing: the wish is read there.
+    const early = commander(card);
+    let outside = "";
+    const wish = {
+      get button() {
+        if (outside === "") outside = swap(early);
+        return 0;
+      },
+    };
+    const seen: string[] = [];
+    const watch = setInterval(() => void (outside === "" || seen.push(...readdirSync(outside))), 1);
+    expect([which, await sendReply(early.place, { request: id(13), ask: card.open.id, wish }, SHORT)]).toEqual([which, { outcome: "notTaken" }]);
+    clearInterval(watch);
+    expect([outside === "", seen]).toEqual([false, []]);
+    // Between the writing and the taking back.
+    const late = commander(card);
+    const sent = sendReply(late.place, { request: id(14), ask: card.open.id, wish: { button: 0 } }, SHORT);
+    while (!existsSync(join(late.replies, `${id(14)}.json`))) await Bun.sleep(1);
+    const kept = swap(late);
+    expect([which, await sent]).toEqual([which, { outcome: "unknown" }]);
+    expect(readdirSync(kept)).toEqual([`${id(14)}.json`]);
+  }
+});
+
+test("a repeat after a new start of dgrm does not get the word of the old one", async () => {
+  const one = commander(card);
+  const reply = { request: id(15), ask: card.open.id, wish: { button: 0 } } as const;
+  const old = sendReply(one.place, reply, SHORT);
+  while (!existsSync(join(one.replies, `${id(15)}.json`))) await Bun.sleep(1);
+  // The new one empties the folder, as dgrm does, and knows nothing of the question.
+  for (const name of readdirSync(one.replies)) rmSync(join(one.replies, name));
+  one.write({ ...nothing, token: "another" });
+  expect(await sendReply({ ...one.place, token: "another" }, reply, SHORT)).toEqual({ outcome: "refused", why: "unknown" });
+  expect(await old).toEqual({ outcome: "unknown" });
+});
+
+test("a file of the same name for a new start of dgrm is not taken back by the old request", async () => {
+  const one = commander(card);
+  const reply = { request: id(16), ask: card.open.id, wish: { button: 0 } } as const;
+  const old = sendReply(one.place, reply, SHORT);
+  const path = join(one.replies, `${id(16)}.json`);
+  while (!existsSync(path)) await Bun.sleep(1);
+  one.write({ ...card, token: "another" });
+  writeFileSync(path, "{}", { mode: 0o600 });
+  expect(await old).toEqual({ outcome: "unknown" });
+  expect(existsSync(path)).toBe(true);
+});
+
+test("two calls with one id get the same word when dgrm hangs", async () => {
+  const { place, replies } = commander(card);
+  const reply = { request: id(17), ask: card.open.id, wish: { button: 0 } } as const;
+  const first = sendReply(place, reply, SHORT);
+  await Bun.sleep(100);
+  expect(await Promise.all([first, sendReply(place, reply, SHORT)])).toEqual([{ outcome: "notTaken" }, { outcome: "notTaken" }]);
+  expect(readdirSync(replies)).toEqual([]);
+});
+
+test("the end of a question counts only for that question", async () => {
+  // The id was used for the card; now it comes with another question.
+  const other = { ...form, closed: [{ id: card.open.id, how: "phone", button: 0, request: id(18) }], replies: [{ request: id(18), outcome: "taken" }] };
+  const { place, look, found } = commander(other);
+  look((request) => taken(other, request));
+  expect(await sendReply(place, { request: id(18), ask: form.open.id, wish: { answers: [] } }, SHORT)).toEqual({ outcome: "refused", why: "unfit" });
+  expect(found).toEqual([]);
+  // For its own question it was taken, also when the question ended by something else later.
+  expect(await sendReply(place, { request: id(18), ask: card.open.id, wish: { button: 0 } }, SHORT)).toEqual({ outcome: "taken" });
+  const touched = commander({ ...nothing, closed: [{ id: card.open.id, how: "computer", button: 1 }], replies: [{ request: id(18), outcome: "taken" }] });
+  expect(await sendReply(touched.place, { request: id(18), ask: card.open.id, wish: { touch: true } }, SHORT)).toEqual({ outcome: "taken" });
+});
+
 test("a folder that takes no answers gets none", async () => {
   const wish = { button: 0 } as const;
   const gone = commander(card);
   rmSync(gone.replies, { recursive: true });
   expect(await sendReply(gone.place, { request: id(8), ask: card.open.id, wish }, SHORT)).toEqual({ outcome: "notTaken" });
+  // Open to others, or a link: dgrm would read there, so a request that was written would be found.
   const open = commander(card);
-  chmodSync(open.replies, 0o755);
-  expect(await sendReply(open.place, { request: id(8), ask: card.open.id, wish }, SHORT)).toEqual({ outcome: "notTaken" });
-  expect(readdirSync(open.replies)).toEqual([]);
+  open.look((request) => taken(card, request));
+  for (const mode of [0o755, 0o710, 0o702]) {
+    chmodSync(open.replies, mode);
+    expect([mode, await sendReply(open.place, { request: id(8), ask: card.open.id, wish }, SHORT)]).toEqual([mode, { outcome: "notTaken" }]);
+  }
+  const linked = commander(card);
+  renameSync(linked.replies, `${linked.replies}-real`);
+  symlinkSync(`${linked.replies}-real`, linked.replies);
+  linked.look((request) => taken(card, request));
+  expect(await sendReply(linked.place, { request: id(8), ask: card.open.id, wish }, SHORT)).toEqual({ outcome: "notTaken" });
+  expect([open.found, linked.found]).toEqual([[], []]);
   // The question itself cannot be read: no such feature.
   expect(await sendReply({ ...open.place, token: "another" }, { request: id(8), ask: card.open.id, wish }, SHORT)).toBeNull();
 });

@@ -30,19 +30,19 @@ function answer(body: ReplyOutcome | { readonly code: string }, status = 200): R
   return Response.json(body, { status, headers: { "cache-control": "no-store" } });
 }
 
-/** Reads a body up to the size of a request; `null` when it is larger or breaks off. */
-async function readWhole(req: Request): Promise<string | null> {
+/** Reads a body up to the size of a request, or refuses one that is larger or breaks off. */
+async function readWhole(req: Request): Promise<string | Response> {
   const parts: Uint8Array[] = [];
   let size = 0;
   try {
     for await (const part of req.body ?? []) {
       size += part.byteLength;
-      if (size > REPLY_LARGEST) return null;
+      if (size > REPLY_LARGEST) return answer({ code: "large" }, 413);
       parts.push(part);
     }
     return Buffer.concat(parts).toString("utf8");
   } catch {
-    return null;
+    return answer({ code: "invalid" }, 400);
   }
 }
 
@@ -64,7 +64,7 @@ function kindOf(wish: Wish): "card" | "form" | "touch" {
 /** Reads the request and finds the commander, or says why not. */
 async function find(adapter: WorkspaceHost, req: Request, paneId: string | null) {
   const text = await readWhole(req);
-  if (text === null) return answer({ code: "large" }, 413);
+  if (text instanceof Response) return text;
   const reply = parseReplyBody(parsed(text));
   if (reply === null) return answer({ code: "invalid" }, 400);
   const commander = await commanderAt(adapter, paneId);

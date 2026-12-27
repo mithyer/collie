@@ -405,7 +405,8 @@ export function stampCommanderForward(source: string): string {
     "/** The pane id a route addresses, for the lead's own audit line. `undefined` for tab/workspace. */",
     `// Dogr commander: an answer names its pane in the query, not in the route.
 function answeredPane(route: string, method: string, url: URL): string | undefined {
-  return route === "dogr/commander/ask" && method === "POST" ? (url.searchParams.get("pane") ?? undefined) : undefined;
+  const pane = route === "dogr/commander/ask" && method === "POST" ? url.searchParams.get("pane") : null;
+  return pane === null || pane === "" ? undefined : pane;
 }
 
 /** The pane id a route addresses, for the lead's own audit line. \`undefined\` for tab/workspace. */`,
@@ -418,11 +419,65 @@ function answeredPane(route: string, method: string, url: URL): string | undefin
         const paneId = forwardPaneId(route) ?? answeredPane(route, req.method, url) ?? (ASK_ROUTE.test(route) ? await askPaneOf(req) : undefined);`,
     file,
   );
-  return replaceOnce(
+  const noted = replaceOnce(
     refused,
     "  const paneId = forwardPaneId(route) ?? askPane;",
     `  // Dogr commander: the pane of an answer.
   const paneId = forwardPaneId(route) ?? answeredPane(route, req.method, url) ?? askPane;`,
+    file,
+  );
+  const kinds = replaceOnce(
+    noted,
+    'export type TextAnswer = "pane" | "history" | "chat" | "changes" | "files" | "sent" | "pins" | "clipboard";',
+    `// Dogr commander: the last two are the list of commanders and what one of them asks.
+export type TextAnswer = "pane" | "history" | "chat" | "changes" | "files" | "sent" | "pins" | "clipboard" | "commanders" | "commanderAsk";`,
+    file,
+  );
+  const clipboard = '  if (/^pane\\/[^/]+\\/clipboard$/.test(route)) return "clipboard";';
+  const texts = replaceOnce(
+    kinds,
+    clipboard,
+    `${clipboard}
+  // Dogr commander: the labels of the panes it directs, and the words of its question.
+  if (route === "dogr/commanders") return "commanders";
+  if (route === "dogr/commander/ask") return "commanderAsk";`,
+    file,
+  );
+  return replaceOnce(
+    texts,
+    "  const answer = deps.mask === undefined ? null : textAnswerOf(route);",
+    `  // Dogr commander: what became of an answer is no text, and goes on as it came.
+  const outcomeOnly = route === "dogr/commander/ask" && req.method !== "GET";
+  const answer = deps.mask === undefined || outcomeOnly ? null : textAnswerOf(route);`,
+    file,
+  );
+}
+
+/**
+ * Lets a lead that masks mask what a member says about its commanders, whatever the member did.
+ * @param source Upstream bridge/crew/mask.ts.
+ * @returns The stamped source.
+ */
+// TEST:scripts/dogr-commander-stamp.test.ts[a lead that masks sends no secret of a member's commander on]
+export function stampCommanderMask(source: string): string {
+  const file = "bridge/crew/mask.ts";
+  const imported = replaceOnce(
+    source,
+    'import { copyBody } from "../pane-clipboard.ts";',
+    `// Dogr commander: the mask of its two answers.
+import { maskCommanderAnswer } from "../dogr-commander-mask.ts";
+import { copyBody } from "../pane-clipboard.ts";`,
+    file,
+  );
+  return replaceOnce(
+    imported,
+    '    case "clipboard": {',
+    `    // Dogr commander: every text but the ids.
+    case "commanders":
+      return maskCommanderAnswer(body, "commanders");
+    case "commanderAsk":
+      return maskCommanderAnswer(body, "closed");
+    case "clipboard": {`,
     file,
   );
 }
@@ -670,4 +725,5 @@ export const DOGR_COMMANDER_STAMPS: readonly (readonly [string, (source: string)
   ["bridge/surface/protocol.ts", stampCommanderSend],
   ["bridge/server.ts", stampCommanderRoute],
   ["bridge/crew/forward.ts", stampCommanderForward],
+  ["bridge/crew/mask.ts", stampCommanderMask],
 ];

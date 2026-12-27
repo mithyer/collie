@@ -894,7 +894,7 @@ describe("the route, after the stamp", () => {
       snapshot: () => Promise.resolve({ ok: true, value: { sessions: [], agents: [], shellPanes: [] }, status: 200, member: null, receivedAt: Date.now(), date: null }),
       proxy: (_link, route, _params, init) => {
         forwarded.push(`${init.method ?? "GET"} ${route}`);
-        return Promise.resolve({ ok: true, value: Response.json({ commanders: ["the member's own"] }), status: 200, member: "laptop", receivedAt: Date.now(), date: null });
+        return Promise.resolve({ ok: true, value: Response.json(route === "dogr/commanders" ? { commanders: ["the member's own"] } : { closed: [] }), status: 200, member: "laptop", receivedAt: Date.now(), date: null });
       },
       self: { id: "desk", name: "desk" },
       maxUploadBytes: 1024,
@@ -1049,6 +1049,50 @@ describe("the route, after the stamp", () => {
     const deps = stub<Deps>({ link: stub<Deps["link"]>({ memberId: "laptop" }), state: stub<Deps["state"]>({ memberId: "laptop", health: "unreachable", lastSeenAt: null }), audit: (entry) => void entries.push(entry) });
     const response = await forwardToPeer(new Request(url, { method: "POST", body: REPLY }), url, deps);
     expect([response.status, entries]).toEqual([503, [{ action: "commander.answer", host: "laptop", outcome: "refused", reason: "member_unreachable", by: "lead", paneId: "t1" }]]);
+  });
+
+  test("an empty pane is left out of the lead's note", async () => {
+    const url = `${base.replace("/commanders", "/commander/ask")}?pane=&host=laptop`;
+    audited.length = 0;
+    const kept = forwarded.length;
+    await fetch(url, { method: "POST", headers: { authorization: `Bearer ${token}` }, body: REPLY });
+    forwarded.splice(kept);
+    expect(audited).toHaveLength(1);
+    expect(JSON.parse(audited[0] ?? "")).not.toHaveProperty("paneId", "");
+  });
+
+  test("a lead that masks sends no secret of a member's commander on", async () => {
+    // SAFETY: as above.
+    const { forwardToPeer } = (await import(join(copy, "bridge/crew/forward.ts"))) as typeof import("../bridge/crew/forward.ts");
+    // SAFETY: as above.
+    const { maskForwardedAnswer } = (await import(join(copy, "bridge/crew/mask.ts"))) as typeof import("../bridge/crew/mask.ts");
+    type Deps = Parameters<typeof forwardToPeer>[2];
+    // Built at run time, so that nothing that looks like a key is in this file.
+    const key = `sk-test-placeholder-${"0".repeat(40)}`;
+    /** What a client gets through the lead when the member answers with this. */
+    const through = async (route: string, method: string, body: JsonValue, mask: Deps["mask"]) => {
+      const url = new URL(`http://made.up/api/dogr/${route}?pane=t1&host=laptop`);
+      const deps = stub<Deps>({
+        link: { memberId: "laptop", address: "laptop.example:8787" },
+        state: stub<Deps["state"]>({ memberId: "laptop", health: "reachable", lastSeenAt: 1 }),
+        maxUploadBytes: 1024,
+        transport: () => Promise.resolve({ ok: true, value: Response.json(body), status: 200, member: "laptop", receivedAt: 1, date: null }),
+        mask,
+      });
+      const response = await forwardToPeer(new Request(url, method === "POST" ? { method, body: REPLY } : { method }), url, deps);
+      return [response.status, await response.text()] as const;
+    };
+    const list = { commanders: [{ paneId: "t1", workspaceId: "w1", reportsState: true, features: ["agents"], agents: [{ paneId: "t2", role: `coder ${key}`, taskId: key }] }] };
+    const question = { paneId: "t1", closed: [], ask: { id: "a1", kind: "card", title: `Use ${key}?`, message: key, buttons: [{ label: key, phone: true }] } };
+    for (const [route, body] of [["commanders", list], ["commander/ask", question]] as const) {
+      const [status, text] = await through(route, "GET", body, maskForwardedAnswer);
+      expect([status, text.includes(key), text.includes("t1")]).toEqual([200, false, true]);
+      expect((await through(route, "GET", { other: key }, maskForwardedAnswer))[0]).toBe(502);
+      // A lead that does not mask changes nothing.
+      expect(await through(route, "GET", body, undefined)).toEqual([200, JSON.stringify(body)]);
+    }
+    // What became of an answer is not read.
+    expect(await through("commander/ask", "POST", { outcome: "taken" }, maskForwardedAnswer)).toEqual([200, '{"outcome":"taken"}']);
   });
 
   test("the member takes the route for a GET alone, as a read", async () => {

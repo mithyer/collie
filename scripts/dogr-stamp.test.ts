@@ -52,6 +52,11 @@ const COMMANDER_ANCHORS: readonly (readonly [string, string])[] = [
 	["bridge/crew/forward.ts", "/** The pane id a route addresses, for the lead's own audit line. `undefined` for tab/workspace. */"],
 	["bridge/crew/forward.ts", "        const paneId = forwardPaneId(route) ?? (ASK_ROUTE.test(route) ? await askPaneOf(req) : undefined);"],
 	["bridge/crew/forward.ts", "  const paneId = forwardPaneId(route) ?? askPane;"],
+	["bridge/crew/forward.ts", 'export type TextAnswer = "pane" | "history" | "chat" | "changes" | "files" | "sent" | "pins" | "clipboard";'],
+	["bridge/crew/forward.ts", '  if (/^pane\\/[^/]+\\/clipboard$/.test(route)) return "clipboard";'],
+	["bridge/crew/forward.ts", "  const answer = deps.mask === undefined ? null : textAnswerOf(route);"],
+	["bridge/crew/mask.ts", 'import { copyBody } from "../pane-clipboard.ts";'],
+	["bridge/crew/mask.ts", '    case "clipboard": {'],
 	...SESSION_ANCHORS.map((anchor) => ["bridge/index.ts", anchor] as const),
 	["bridge/push.ts", 'import { renderKind, type GateRender, type RenderGate } from "./notify-rules.ts";'],
 	["bridge/push.ts", "  nameParts?: PushNameParts;\n}"],
@@ -291,7 +296,7 @@ function scratch(version: string): string {
 	writeFileSync(join(core, "adapter.ts"), 'import { randomUUID } from "node:crypto";\n  async snapshot(): Promise<MuxSnapshot> {\n');
 	writeFileSync(join(root, "bridge/mux/types.ts"), "// THE MUX PORT — everything Collie needs from a multiplexer, in Collie's words.\n  return methods;\n");
 	// The other files of the commander stamp are the real ones: its anchors there are several lines long.
-	for (const file of ["bridge/mux/agents.ts", "bridge/mux/herdr-core/layout.ts", "bridge/crew/forward.ts", "bridge/surface/protocol.ts", "bridge/walky/crew.ts", "bridge/push.ts", "bridge/crew/notify.ts"]) {
+	for (const file of ["bridge/mux/agents.ts", "bridge/mux/herdr-core/layout.ts", "bridge/crew/forward.ts", "bridge/crew/mask.ts", "bridge/surface/protocol.ts", "bridge/walky/crew.ts", "bridge/push.ts", "bridge/crew/notify.ts"]) {
 		cpSync(join(import.meta.dir, "..", file), join(root, file));
 	}
 	// dogr-backend release stamping also transforms these 11 upstream files via DOGR_BACKEND_STAMPS.

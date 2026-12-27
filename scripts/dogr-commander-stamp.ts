@@ -264,6 +264,7 @@ export function stampCommanderRoute(source: string): string {
     `// Dogr commander: the routes' answers.
 import { commanderTextRefusal } from "./dogr-commander-box.ts";
 import { dogrCommanderChat } from "./dogr-commander-chat.ts";
+import { saysPerson } from "./dogr-commander-reader.ts";
 import { dogrCommanderReplyRoute } from "./dogr-commander-reply-route.ts";
 import { dogrCommanderAskRoute, dogrCommandersRoute } from "./dogr-commander-route.ts";
 ${importAnchor}`,
@@ -444,8 +445,26 @@ export type TextAnswer = "pane" | "history" | "chat" | "changes" | "files" | "se
   if (route === "dogr/commander/ask") return "commanderAsk";`,
     file,
   );
-  return replaceOnce(
+  const rowImport = 'import { LEAD_ROW_HEADER, LEAD_ROW_MARK } from "./launcher-rows.ts";';
+  const imported = replaceOnce(
     texts,
+    rowImport,
+    `${rowImport}
+// Dogr commander: says to the member that a person asked for a conversation.
+import { markPerson } from "../dogr-commander-reader.ts";`,
+    file,
+  );
+  const row = "  if (deps.leadRow === true) headers.set(LEAD_ROW_HEADER, LEAD_ROW_MARK);";
+  const marked = replaceOnce(
+    imported,
+    row,
+    `${row}
+  // Dogr commander: a read names nobody, and only a person may read a commander's conversation.
+  markPerson(route, headers);`,
+    file,
+  );
+  return replaceOnce(
+    marked,
     "  const answer = deps.mask === undefined ? null : textAnswerOf(route);",
     `  // Dogr commander: what became of an answer is no text, and goes on as it came.
   const outcomeOnly = route === "dogr/commander/ask" && req.method !== "GET";
@@ -728,8 +747,8 @@ function stampCommanderChat(source: string, file: string): string {
   return replaceOnce(
     source,
     anchor,
-    `      // Dogr commander: its conversation is read for this request alone, never through the common journals.
-      if (action === "chat" && req.method === "GET" && cfg.transcript) {
+    `      // Dogr commander: its conversation is read for this request alone, never through the common journals, and for a lead only when a person asked it.
+      if (action === "chat" && req.method === "GET" && cfg.transcript && (caller.via !== "crew" || saysPerson(req.headers))) {
         const { agents: nowAgents, shellPanes: nowShells } = rt.engine.current();
         const talk = await dogrCommanderChat(herdr, [...nowAgents, ...nowShells].find((one) => one.paneId === paneId), paneId);
         if (talk instanceof Response) return secure(talk);

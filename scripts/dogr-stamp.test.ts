@@ -57,6 +57,8 @@ const COMMANDER_ANCHORS: readonly (readonly [string, string])[] = [
 	["bridge/crew/forward.ts", 'export type TextAnswer = "pane" | "history" | "chat" | "changes" | "files" | "sent" | "pins" | "clipboard";'],
 	["bridge/crew/forward.ts", '  if (/^pane\\/[^/]+\\/clipboard$/.test(route)) return "clipboard";'],
 	["bridge/crew/forward.ts", "  const answer = deps.mask === undefined ? null : textAnswerOf(route);"],
+	["bridge/crew/forward.ts", 'import { LEAD_ROW_HEADER, LEAD_ROW_MARK } from "./launcher-rows.ts";'],
+	["bridge/crew/forward.ts", "  if (deps.leadRow === true) headers.set(LEAD_ROW_HEADER, LEAD_ROW_MARK);"],
 	["bridge/crew/mask.ts", 'import { copyBody } from "../pane-clipboard.ts";'],
 	["bridge/crew/mask.ts", '    case "clipboard": {'],
 	...SESSION_ANCHORS.map((anchor) => ["bridge/index.ts", anchor] as const),

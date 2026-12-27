@@ -250,16 +250,18 @@ async function lookUntil(place: AskPlace, reply: AskReply, end: number, between:
  */
 // TEST:bridge/dogr-commander-reply.test.ts[a repeat is never written, a repeat needs no memory, a repeat hears]
 async function lookAgain(place: AskPlace, reply: AskReply, timing: ReplyTiming): Promise<ReplyOutcome | null> {
-  if ((await readAsk(place)) === null) return null;
+  let document = await readAsk(place);
+  if (document === null) return null;
   const end = performance.now() + timing.wait + timing.back;
   for (;;) {
-    const document = await readAsk(place);
-    const over = document?.closed.find((one) => one.id === reply.ask);
+    // A touch closes no question, so the end of the question says nothing about it.
+    const over = "touch" in reply.wish ? undefined : document?.closed.find((one) => one.id === reply.ask);
     const word = document === null ? undefined : (resultOf(document, reply) ?? (over && refusedClosed(over)));
     if (word !== undefined) return word;
     const left = end - performance.now();
     if (left <= 0) return { outcome: "unknown" };
     await Bun.sleep(Math.min(LOOK_MS, left));
+    document = await readAsk(place);
   }
 }
 

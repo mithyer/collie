@@ -261,6 +261,10 @@ test("a repeat hears that the question ended in another way", async () => {
     setTimeout(() => write(over), 60);
     expect(JSON.stringify(await sendReply(place, repeat, SHORT))).toBe(JSON.stringify(expected));
   }
+  // A touch closes no question. That dgrm no longer knows its result says nothing, so the end of the question does not either.
+  const { button: _button, ...touch } = { ...repeat, wish: { touch: true } as const, button: 0 };
+  const later = { ...nothing, closed: [{ id: card.open.id, how: "computer", button: 1 }], replies: Array.from({ length: 32 }, (_none, at) => ({ request: id(2000 + at), outcome: "taken" })) };
+  expect(await sendReply(commander(later).place, touch, SHORT)).toEqual({ outcome: "unknown" });
   // When it ended by this very request, that was taken.
   const mine = commander({ ...nothing, closed: [{ id: card.open.id, how: "phone", button: 0, request: id(19) }] });
   expect(await sendReply(mine.place, repeat, SHORT)).toEqual({ outcome: "taken" });

@@ -263,6 +263,7 @@ export function stampCommanderRoute(source: string): string {
     importAnchor,
     `// Dogr commander: the routes' answers.
 import { commanderTextRefusal } from "./dogr-commander-box.ts";
+import { dogrCommanderChat } from "./dogr-commander-chat.ts";
 import { dogrCommanderReplyRoute } from "./dogr-commander-reply-route.ts";
 import { dogrCommanderAskRoute, dogrCommandersRoute } from "./dogr-commander-route.ts";
 ${importAnchor}`,
@@ -270,7 +271,7 @@ ${importAnchor}`,
   );
   const routeAnchor = "    // ── Structural creates: new tab / new space (each opens a fresh shell pane) ──";
   return replaceOnce(
-    stampCommanderRules(stampCommanderReply(imported, file), file),
+    stampCommanderChat(stampCommanderRules(stampCommanderReply(imported, file), file), file),
     routeAnchor,
     `    // Dogr commander: which spaces have one and which panes it directs; read only, also across a crew link.
     if (pathname === "/api/dogr/commanders" && req.method === "GET") {
@@ -710,6 +711,31 @@ import type { PushMessage } from "../push.ts";`,
           herdTag: crewHerdTagFor(host, true, ""),
           ident: { host },
         },`,
+    file,
+  );
+}
+
+/**
+ * Lets the phone's Chat request read a commander's conversation. Only this one call gets the reader: neither the common registry nor
+ * `paneChat` itself knows it, because notifications and other programs read through those.
+ * @param source bridge/server.ts.
+ * @param file The file, for the message.
+ * @returns The stamped source.
+ */
+function stampCommanderChat(source: string, file: string): string {
+  const anchor = `      if (action === "chat" && req.method === "GET")
+        return paneChat(cfg, journals, live, rt.engine, herdr, paneId, url, req, rt.send === undefined ? undefined : (pane) => rt.send!.queuedOf(rt.name, pane));`;
+  return replaceOnce(
+    source,
+    anchor,
+    `      // Dogr commander: its conversation is read for this request alone, never through the common journals.
+      if (action === "chat" && req.method === "GET" && cfg.transcript) {
+        const { agents: nowAgents, shellPanes: nowShells } = rt.engine.current();
+        const talk = await dogrCommanderChat(herdr, [...nowAgents, ...nowShells].find((one) => one.paneId === paneId), paneId);
+        if (talk instanceof Response) return secure(talk);
+        if (talk !== null) return paneChat(cfg, talk.journals, talk.live, rt.engine, herdr, paneId, url, req, rt.send === undefined ? undefined : (at) => rt.send!.queuedOf(rt.name, at));
+      }
+${anchor}`,
     file,
   );
 }

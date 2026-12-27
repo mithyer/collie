@@ -31,6 +31,8 @@ const REPLY_ANCHORS = [
 	"  /** The state engine's hint for the binding read of this pane (paneReadHint). Absent: none. */",
 	"        return afterPaneInput(rt.engine, await replyPane(herdr, cfg, paneId, req, audit_, device, session, { ...replySendOf(rt), readHint: paneReadHint(rt.engine, paneId) }));",
 	"  const outcome = await sendReplySteps(herdr, paneId, txt, submit, cfg.submitKeys);",
+	`      if (action === "chat" && req.method === "GET")
+        return paneChat(cfg, journals, live, rt.engine, herdr, paneId, url, req, rt.send === undefined ? undefined : (pane) => rt.send!.queuedOf(rt.name, pane));`,
 	"          return json({ rules, subscribeHosts: true }, encoding);",
 ] as const;
 

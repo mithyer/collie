@@ -1,18 +1,25 @@
 // The commander's release hooks, tested on a stamped copy of the real bridge in a scratch folder: the checkout is never changed. The
 // server listens on a spare loopback port with scripted sessions and a scripted crew member; no core and no agent is involved.
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { cpSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ActivityLedger } from "../bridge/activity.ts";
+import { depsOf, keyOf, MACHINE, world } from "../bridge/api/fixtures/reads-world.ts";
+import { idOf } from "../bridge/api/ids.ts";
 import { AuditLog } from "../bridge/audit.ts";
+import { ClientTokenStore, EMPTY_CLIENT_TOKENS, fileClientTokensIo, mintClientToken, writeClientTokensFile } from "../bridge/client-tokens.ts";
 import { loadConfig } from "../bridge/config.ts";
 import { member } from "../bridge/crew/fixtures.ts";
 import { WRITE_BUDGET_MS } from "../bridge/crew/peer-client.ts";
 import { CrewRegistry } from "../bridge/crew/registry.ts";
+import { CLAIMS_SCHEMA } from "../bridge/dogr-commander.ts";
+import { CONVERSATION_SCHEMA } from "../bridge/dogr-commander-chat.ts";
+import { parseCommanderTranscript } from "../bridge/dogr-commander-journal.ts";
 import { COMMANDER_WORDS, commanderSendStatus } from "../bridge/dogr-commander-box.ts";
 import type { DirectedBy } from "../bridge/dogr-commander-quiet.ts";
 import SCREENS from "../bridge/fixtures/dogr-commander/screens.json";
+import { piJournal } from "../bridge/journal/pi.ts";
 import type { JsonObject, JsonValue } from "../bridge/json.ts";
 import { parseTerminal } from "../bridge/mux/herdr-core/client.ts";
 import { declareCapabilities } from "../bridge/mux/capabilities.ts";
@@ -22,6 +29,7 @@ import type { PeerSnapshotBody } from "../bridge/crew/merge.ts";
 import { defaultPhoneRules, type PhoneRules, RulesGate, RulesStore, type RulesUpload } from "../bridge/notify-rules.ts";
 import { filePairingIo, PairingStore } from "../bridge/pairing.ts";
 import { Push, type PushMessage } from "../bridge/push.ts";
+import { startServer as startUpstream } from "../bridge/server.ts";
 import { SessionRegistry, type SessionParts } from "../bridge/sessions.ts";
 import { Snooze } from "../bridge/snooze.ts";
 import type { AgentView, PaneWire } from "../bridge/types.ts";
@@ -1113,4 +1121,228 @@ describe("the route, after the stamp", () => {
     // The other Dogr routes stay on the machine that answers the phone.
     for (const route of ["dogr/workspaces", "dogr/worktrees", "dogr/commanders/x", "dogr/commander", "dogr/commander/ask/x"]) expect(apiPathFor(route, "GET")).toBeNull();
   });
+});
+
+describe("a commander's conversation, after the stamp", () => {
+  const PANE = "w1:p1";
+  /** Where the commander writes; its folder has the form dgrm gives it. */
+  let place = "";
+  let session = "";
+  let phone = "";
+  let program = "";
+  /** The stamped server, and the one of this checkout without any stamp. */
+  let base = "";
+  let plain = "";
+  let stop: () => void = () => undefined;
+  /** What the core says of the claims; a restart takes them away. */
+  let claimed = true;
+  const panes: AgentView[] = [];
+  /** The common journals, with pi reading the very folder of the commander. */
+  const journals = () => ({ pi: piJournal([join(place, "conversations")]) });
+  const view = (paneId: string, agent: string, more: Partial<AgentView> = {}): AgentView => ({
+    paneId, workspaceId: "sp-1", workspaceLabel: "shop", workspaceNumber: 1, tabId: "tb-1", tabLabel: "1", agent, status: "blocked", cwd: "/work/shop", focused: false, ...more,
+  });
+  /** Names the conversation, as dgrm does. */
+  const remember = (path: string): void => {
+    writeFileSync(join(place, "conversation.json"), JSON.stringify({ schema: CONVERSATION_SCHEMA, session: path }), { mode: 0o600 });
+  };
+  /** Writes a conversation of one line beside the first one. */
+  const oneLine = (name: string, fields: JsonObject): string => {
+    const path = join(place, "conversations", name);
+    writeFileSync(path, `${JSON.stringify({ id: "m1", parentId: null, timestamp: "2026-12-27T10:00:00.000Z", ...fields })}\n`);
+    return path;
+  };
+
+  beforeAll(async () => {
+    // SAFETY: both copies are the same modules with the stamps in them, which change no exported type.
+    const { startServer } = (await import(join(copy, "bridge/server.ts"))) as typeof import("../bridge/server.ts");
+    const home = realpathSync(mkdtempSync(join(state, "talk-")));
+    place = join(home, "dogr-pi-commander", "0123456789abcdef");
+    mkdirSync(join(place, "conversations"), { recursive: true, mode: 0o700 });
+    session = join(place, "conversations", "one.jsonl");
+    cpSync(join(ROOT, "bridge/fixtures/dogr-commander/conversation.jsonl"), session);
+    remember(session);
+    // Both name the same file as their session. Only the first runs dgrm; the second is an ordinary pi.
+    panes.push(view(PANE, "dgrm", { agentSession: { kind: "path", value: session } }), view("w1:p2", "pi", { agentSession: { kind: "path", value: session } }));
+    const terminal = {
+      address: PANE, name: "shop", state: "live", cwd: "/work/shop", title: "", labels: { "herdr.space": "sp-1", "herdr.tab": "tb-1", where: "shop / 1" },
+      status: { app: "dgrm", state: "blocked" }, foreground: { name: "node", cwd: "/work/shop", argv: ["node", "/opt/bin/dgrm"] },
+    };
+    const herdr = {
+      capabilities: declareCapabilities({ supports: ["typeText", "sendKeys"], topologyLatency: { kind: "push" } }),
+      listSessions: () => Promise.resolve(muxOk([])),
+      dogrWorkspaceCall: (method: string): Promise<JsonValue> => {
+        const spaces = claimed ? { "sp-1": { terminal: PANE, folder: place, token: "made-up" } } : {};
+        return Promise.resolve(method === "doc.get" ? { version: 1, value: { schema: CLAIMS_SCHEMA, spaces } } : { terminals: [terminal] });
+      },
+    };
+    const parts = (): SessionParts => ({
+      herdr: stub<SessionParts["herdr"]>(herdr),
+      engine: stub<SessionParts["engine"]>({ current: () => ({ agents: panes, shellPanes: [], workspaces: [], tabs: [], bridge: "connected" }), noteAttention: () => undefined, stop: () => undefined }),
+      poker: stub<SessionParts["poker"]>({ stop: () => undefined }),
+      notifications: stub<SessionParts["notifications"]>({ clearAll: () => undefined, applyPrefs: () => undefined }),
+    });
+    const cfg = { ...loadConfig({ HOME: home, COLLIE_STATE_DIR: home }), host: "127.0.0.1", port: 0, redact: true };
+    const pairing = new PairingStore(filePairingIo(home));
+    phone = (await pairing.enrolApproved("phone")).token;
+    const minted = mintClientToken(EMPTY_CLIENT_TOKENS, { name: "reader", level: "read", now: Date.now(), lifetimeMs: 86_400_000 });
+    if (!minted.ok) throw new Error(minted.reason);
+    writeClientTokensFile(home, minted.file);
+    program = minted.token;
+    const registry = new SessionRegistry({ configRoot: home, primarySocketPath: join(home, "herdr.sock"), factory: parts, multiSession: false });
+    const muxSession = registry.all()[0]?.name ?? "";
+    const known = world();
+    known.panes = panes.map((pane) => ({ muxSession, pane }));
+    known.instances = new Map(panes.map(({ paneId }) => [keyOf(muxSession, paneId), "k3f9"]));
+    const options: Parameters<typeof startServer>[0] = {
+      cfg,
+      registry,
+      push: new Push(cfg),
+      snooze: new Snooze(cfg),
+      notifyPrefs: new NotifyPrefsStore(cfg),
+      updateMonitor: stub<UpdateMonitor>({}),
+      version: "1.0.0",
+      audit: new AuditLog(() => undefined),
+      activity: new ActivityLedger(cfg),
+      crew: { mode: "solo", peerServesBrowser: false, conflict: null, trickReads: false },
+      pairing,
+      clients: new ClientTokenStore(fileClientTokensIo(home)),
+      apiWorld: depsOf(known),
+      journals: journals(),
+    };
+    const server = startServer(options);
+    const unstamped = startUpstream({ ...options, journals: journals() });
+    base = `http://127.0.0.1:${String(server.port)}`;
+    plain = `http://127.0.0.1:${String(unstamped.port)}`;
+    stop = () => {
+      void server.stop(true);
+      void unstamped.stop(true);
+    };
+  });
+
+  afterAll(() => stop());
+
+  /** One Chat request. */
+  const chat = (query = "", { to = base, pane = PANE, as = phone, tag = "none" } = {}): Promise<Response> =>
+    fetch(`${to}/api/pane/${encodeURIComponent(pane)}/chat${query}`, { headers: { authorization: `Bearer ${as}`, "if-none-match": tag } });
+  /** What `read_session` says to a program. */
+  const readSession = async (pane: string): Promise<string> => {
+    const body = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "read_session", arguments: { session: idOf(MACHINE, pane, "k3f9") } } });
+    const headers = { authorization: `Bearer ${program}`, "content-type": "application/json", accept: "application/json, text/event-stream" };
+    return (await fetch(`${base}/api/mcp`, { method: "POST", headers, body })).text();
+  };
+
+  test("the phone gets it, once and then only when it changed", async () => {
+    const response = await chat("?limit=100");
+    const text = await response.text();
+    expect([response.status, JSON.parse(text)]).toMatchObject([200, { paneId: PANE, available: true }]);
+    for (const kind of ["dispatch", "news", "ask", "answer", "step", "failed", "stopped"]) expect(text).toContain(`"dogr":{"kind":"${kind}"`);
+    const again = await chat("?limit=100", { tag: response.headers.get("etag") ?? "none" });
+    expect([again.status, await again.text()]).toEqual([304, ""]);
+  });
+
+  test("older turns come page by page, without a gap", async () => {
+    // The made-up conversation thirty times in a row, every round with ids of its own.
+    const rows = readFileSync(session, "utf8").trim().split("\n");
+    let parentId: JsonValue = null;
+    const lines = Array.from({ length: 30 }, (_none, round) =>
+      rows.map((line) => {
+        const row: JsonObject = JSON.parse(line.replaceAll("call_", `call_${String(round)}_`));
+        if (row.type === "session") return round === 0 ? line : "";
+        const id = `${String(round)}-${String(row.id)}`;
+        const next = JSON.stringify({ ...row, id, parentId });
+        parentId = id;
+        return next;
+      }),
+    ).flat().filter((line) => line !== "");
+    const long = join(place, "conversations", "long.jsonl");
+    writeFileSync(long, `${lines.join("\n")}\n`);
+    remember(long);
+    const whole = parseCommanderTranscript(lines.join("\n")).filter(({ abandoned }) => abandoned !== true);
+    type Turn = { readonly uuid: string; readonly seq: number; readonly parts: JsonValue };
+    let page = await (await chat("?limit=20")).json();
+    const got: Turn[] = [...page.upserts];
+    let older = 0;
+    // A first page can begin above the oldest turn the window holds, as a client sees by `oldest`.
+    let more = page.hasOlder === true || (got[0]?.seq ?? 0) > page.oldest;
+    while (more && older < 100) {
+      page = await (await chat(`?limit=20&before=${String(got[0]?.seq)}:${encodeURIComponent(got[0]?.uuid ?? "")}`)).json();
+      expect(page.page).toBe("older");
+      got.unshift(...page.upserts);
+      older++;
+      more = page.hasOlder;
+    }
+    remember(session);
+    expect(older).toBeGreaterThan(3);
+    expect(got.map(({ uuid }) => uuid)).toEqual(whole.map(({ uuid }) => uuid));
+    // The cards of an older page are whole as well.
+    expect(JSON.stringify(got.map(({ parts }) => parts))).toBe(JSON.stringify(whole.map(({ parts }) => parts)));
+  });
+
+  test("its text is masked, here and once more by a lead", async () => {
+    // Built at run time, so that nothing that looks like a key is in this file.
+    const key = `sk-test-placeholder-${"0".repeat(40)}`;
+    remember(oneLine("masked.jsonl", { type: "custom_message", customType: "agent-news", display: true, content: "x", details: { task: "c1", role: "coder", title: key, state: "report", outcome: "done" } }));
+    const text = await (await chat()).text();
+    remember(session);
+    expect([text.includes(key), text.includes('"dogr":{"kind":"news"')]).toEqual([false, true]);
+    // A member that masks nothing: the lead's own mask reaches into the card, and the card stays whole.
+    // SAFETY: as above.
+    const { maskForwardedAnswer } = (await import(join(copy, "bridge/crew/mask.ts"))) as typeof import("../bridge/crew/mask.ts");
+    const raw = JSON.stringify({ ...JSON.parse(text), upserts: [{ uuid: "n1", ts: null, role: "note", parts: [{ kind: "text", text: key, dogr: { kind: "news", task: "c1", sense: "good", title: key } }] }] });
+    const sent = maskForwardedAnswer("chat", raw) ?? "";
+    expect([sent.includes(key), sent.includes('"sense":"good"')]).toEqual([false, true]);
+  });
+
+  test("other programs do not get at it: not read_session, not a client token", async () => {
+    // An ordinary pi with the same file shows that the way itself works.
+    expect(await readSession("w1:p2")).toContain("The search is there.");
+    const answer = await readSession(PANE);
+    expect(answer).toContain("Collie has no chat to read for this session");
+    expect(answer).not.toContain("search");
+    expect(await (await chat("", { as: program })).json()).toEqual({ paneId: PANE, available: false, reason: "no-session" });
+  });
+
+  test("a push does not get at it", async () => {
+    // SAFETY: as above.
+    const { WaitingWords } = (await import(join(copy, "bridge/waiting-words.ts"))) as typeof import("../bridge/waiting-words.ts");
+    // SAFETY: as above.
+    const { buildJournalRegistry } = (await import(join(copy, "bridge/journal/registry.ts"))) as typeof import("../bridge/journal/registry.ts");
+    const cfg = loadConfig({ HOME: state, COLLIE_STATE_DIR: state, COLLIE_PI_ROOT: join(place, "conversations") });
+    const words = new WaitingWords(buildJournalRegistry(cfg.journalRoots, cfg.modelCatalogs));
+    // A call that is still open is what a waiting pane is announced with; an ordinary pi has these words.
+    const value = oneLine("open.jsonl", { type: "message", message: { role: "assistant", content: [{ type: "toolCall", id: "c1", name: "git_push", arguments: { why: "made-up reason" } }] } });
+    await words.refresh([view(PANE, "dgrm", { agentSession: { kind: "path", value } }), view("w1:p2", "pi", { agentSession: { kind: "path", value } })]);
+    expect(words.get(PANE)).toBeUndefined();
+    expect(words.get("w1:p2")?.title).toContain("git_push");
+  });
+
+  test("another agent gets exactly what it got before", async () => {
+    for (const query of ["", "?limit=5", "?limit=100"]) {
+      const [ours, theirs] = [await chat(query, { pane: "w1:p2" }), await chat(query, { pane: "w1:p2", to: plain })];
+      expect([ours.status, theirs.status]).toEqual([200, 200]);
+      // Each server numbers its windows from its own clock and names sessions by its own salt; every other byte is the same.
+      const [text, other] = [await ours.text(), await theirs.text()].map((one) => one.replace(/"gen":\d+,"session":"[^"]+"/u, ""));
+      expect(text).toBe(other);
+      expect(text).not.toContain('"dogr"');
+    }
+  });
+
+  test("/new, a file not written yet, a session elsewhere and a restart", async () => {
+    // pi names the file at once and writes it with the first answer.
+    remember(join(place, "conversations", "2026-12-27T11-00-00-000Z_01a2b83b-71c5-7606-81ae-cb77dc726a05.jsonl"));
+    expect(await (await chat()).json()).toMatchObject({ available: true, upserts: [] });
+    remember(oneLine("second.jsonl", { type: "message", message: { role: "user", content: "Something else" } }));
+    expect(await (await chat()).json()).toMatchObject({ upserts: [{ role: "user", parts: [{ text: "Something else" }] }] });
+    remember("/work/elsewhere.jsonl");
+    expect(await (await chat()).json()).toEqual({ paneId: PANE, available: false, reason: "no-session" });
+    remember(session);
+    expect(await (await chat()).json()).toMatchObject({ available: true });
+    // The claim is remembered for five seconds, then the restart shows.
+    claimed = false;
+    await Bun.sleep(5100);
+    const gone = await chat();
+    claimed = true;
+    expect([gone.status, await gone.json()]).toEqual([502, { code: "unavailable" }]);
+  }, 10_000);
 });

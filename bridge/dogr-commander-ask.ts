@@ -267,6 +267,27 @@ export async function isAskFolder(folder: string, user = process.getuid?.()): Pr
 }
 
 /**
+ * Reads a file up to a limit, whatever its size was said to be: it can grow while it is read.
+ * @param file The open file.
+ * @param most The most bytes it may have.
+ * @returns Its bytes; `null` when there are more. No more than one byte past the limit is ever read.
+ */
+// TEST:bridge/dogr-commander-ask.test.ts[no more than the limit and one byte is read, however much a file grows]
+export async function readAtMost(
+  file: { read(into: Uint8Array, at: number, length: number): Promise<{ readonly bytesRead: number }> },
+  most: number,
+): Promise<Uint8Array | null> {
+  const bytes = new Uint8Array(most + 1);
+  let size = 0;
+  while (size < bytes.length) {
+    const { bytesRead } = await file.read(bytes, size, bytes.length - size);
+    if (bytesRead === 0) return bytes.subarray(0, size);
+    size += bytesRead;
+  }
+  return null;
+}
+
+/**
  * Reads the open question of a commander.
  * @param place Where its claim says it is.
  * @param user The number of the user; only tests give another.
@@ -281,7 +302,9 @@ export async function readAsk(place: AskPlace, user = process.getuid?.()): Promi
     try {
       const about = await file.stat();
       if (!about.isFile() || !isPrivate(about, user) || about.size > ASK_LARGEST) return null;
-      return parseAsk(await file.readFile("utf8"), place.token);
+      const bytes = await readAtMost(file, ASK_LARGEST);
+      // Broken letters throw, and the file counts as absent.
+      return bytes === null ? null : parseAsk(new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes), place.token);
     } finally {
       await file.close();
     }

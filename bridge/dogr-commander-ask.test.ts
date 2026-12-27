@@ -1,9 +1,9 @@
 // Made-up questions in temporary folders only. `asks.json` is what dgrm's own code wrote, see its field `made`.
 import { afterAll, expect, test } from "bun:test";
-import { chmodSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { ASK_LARGEST, askWire, isAskFolder, isPrivate, parseAsk, readAsk } from "./dogr-commander-ask.ts";
+import { ASK_LARGEST, askWire, isAskFolder, isPrivate, parseAsk, readAsk, readAtMost } from "./dogr-commander-ask.ts";
 import ASKS from "./fixtures/dogr-commander/asks.json";
 import type { JsonObject } from "./json.ts";
 
@@ -95,6 +95,37 @@ test("a file that is not dgrm's own is not read", async () => {
   expect(await readAsk(place(folderWithText(`${whole} `)))).toBeNull();
   // Left behind by an earlier start.
   expect(await readAsk({ folder: folderWithText(text), token: "another" })).toBeNull();
+});
+
+test("no more than the limit and one byte is read, however much a file grows", async () => {
+  let given = 0;
+  /** A file that never ends and gives little at a time. */
+  const endless = {
+    read: (_into: Uint8Array, _at: number, length: number) => {
+      const bytesRead = Math.min(length, 40_000);
+      given += bytesRead;
+      return Promise.resolve({ bytesRead });
+    },
+  };
+  expect(await readAtMost(endless, ASK_LARGEST)).toBeNull();
+  expect(given).toBe(ASK_LARGEST + 1);
+  // A whole file that comes in pieces.
+  const pieces = ["ab", "c", ""];
+  const small = { read: (into: Uint8Array, at: number) => Promise.resolve({ bytesRead: new TextEncoder().encodeInto(pieces.shift() ?? "", into.subarray(at)).written }) };
+  expect(Buffer.from((await readAtMost(small, 3)) ?? []).toString()).toBe("abc");
+  // Far larger than any memory; the system keeps no block for it.
+  const huge = folderWith(ASKS.files.form);
+  truncateSync(join(huge, "ask.json"), 2 ** 40);
+  expect(await readAsk({ folder: huge, token })).toBeNull();
+});
+
+test("a file with broken letters is no file", async () => {
+  const folder = folderWith(ASKS.files.form);
+  const bytes = Buffer.from(JSON.stringify(ASKS.files.form));
+  const at = bytes.indexOf("Which search");
+  bytes[at] = 0xff;
+  writeFileSync(join(folder, "ask.json"), bytes);
+  expect(await readAsk({ folder, token })).toBeNull();
 });
 
 test("a file that is not exactly right is no file", () => {

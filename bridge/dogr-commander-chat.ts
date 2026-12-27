@@ -175,7 +175,11 @@ export async function dogrCommanderChat(
   const missing = () => (held.goodAt !== undefined && now - held.goodAt < GRACE_MS ? later() : null);
   if (pane.agent !== DOGR_COMMANDER_AGENT) {
     // A shell is what a restart leaves for a moment; another agent has taken the pane over.
-    if (pane.agent === MUX_SHELL_AGENT) return missing();
+    if (pane.agent === MUX_SHELL_AGENT) {
+      // Whoever comes next in this pane may be another commander, so the claim is asked for again.
+      delete held.found;
+      return missing();
+    }
     panes.delete(paneId);
     return null;
   }

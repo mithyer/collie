@@ -91,6 +91,9 @@ test("only a session of the commander's own folder is read", async () => {
   const open = commander();
   chmodSync(join(open.folder, "conversation.json"), 0o644);
   expect(await conversationOf(open.folder)).toBeNull();
+  const shared = commander();
+  chmodSync(shared.sessions, 0o755);
+  expect(await conversationOf(shared.folder)).toBeNull();
   const broken = commander();
   writeFileSync(join(broken.folder, "conversation.json"), "{", { mode: 0o600 });
   expect(await conversationOf(broken.folder)).toBeNull();
@@ -123,6 +126,16 @@ test("a commander without a folder, another pane and other programs go the ordin
   // None of them asked the core for anything.
   expect(at.calls).toBe(0);
   expect(kind(await dogrCommanderChat(other, PANE, "t1", 0))).toBe("read");
+});
+
+test("another commander in the same pane does not show the conversation of the one before", async () => {
+  const [one, two] = [commander(), commander()];
+  const { adapter, at } = core(one.folder);
+  expect(await pathOf(await dogrCommanderChat(adapter, PANE, "t1", 0))).toBe(one.session);
+  // The first ended, its pane was a shell for a moment, and another one began there.
+  expect(kind(await dogrCommanderChat(adapter, { agent: "shell" }, "t1", 1000))).toBe(502);
+  at.folder = two.folder;
+  expect(await pathOf(await dogrCommanderChat(adapter, PANE, "t1", 2000))).toBe(two.session);
 });
 
 test("a restart is a failure that passes, for a while", async () => {

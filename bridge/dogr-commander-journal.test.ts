@@ -89,16 +89,17 @@ test("news of agents are notes with a plain sentence", () => {
   ]);
 });
 
-test("what the program writes is never the user's, in a known form or not", () => {
-  const texts = [
-    "[agent news, not a message of the user] Something new.",
-    "[note of dgrm, not a message of the user] The user did not answer this form at all.",
-    "[note of dgrm: another version] Go on.",
-    "  [agent news without an end",
-  ];
-  for (const text of texts) {
-    expect(read(message("user", text)).map(({ role }) => role)).toEqual(["note"]);
-    expect(read(row({ type: "message", message: { role: "user", content: text } })).map(({ role }) => role)).toEqual(["note"]);
+test("what the program writes is never the user's", () => {
+  // The one form every version of dgrm has written.
+  for (const [mark, text] of [
+    ["[agent news, not a message of the user]", "Something new."],
+    ["[note of dgrm, not a message of the user]", "The user did not answer this form at all."],
+  ] as const) {
+    const note = [{ role: "note", part: { kind: "text", text } }];
+    expect(read(message("user", `${mark} ${text}`))).toMatchObject(note);
+    expect(read(row({ type: "message", message: { role: "user", content: `${mark} ${text}` } }))).toMatchObject(note);
+    // Nothing after it: the mark is all there is to show.
+    expect(read(message("user", mark))).toMatchObject([{ role: "note", part: { kind: "text", text: mark } }]);
   }
   // A role pi's reader does not know, news in an unknown form, and a message of another extension.
   for (const line of [
@@ -106,8 +107,36 @@ test("what the program writes is never the user's, in a known form or not", () =
     row({ type: "custom_message", customType: "agent-news", display: true, content: "Some words", details: { other: 1 } }),
     row({ type: "custom_message", customType: "some-plugin", display: true, content: "Some words" }),
   ]) expect(read(line)).toMatchObject([{ role: "note", part: { kind: "text", text: "Some words" } }]);
-  // The user's own words stay the user's, also when they speak of it.
-  expect(read(message("user", "What is [agent news, not a message of the user]?"))).toMatchObject([{ role: "user" }]);
+});
+
+test("the user's own words stay the user's and whole, also when they begin like a mark", () => {
+  for (const text of [
+    "[note of dgrm] why did this fire?",
+    "[note of dgrm]",
+    "[agent news] what does that mean?",
+    "[note of dgrm: another version] Go on.",
+    "[agent news without an end",
+    "What is [agent news, not a message of the user]?",
+  ]) {
+    const own = [{ role: "user", part: { kind: "text", text } }];
+    expect(read(message("user", text))).toMatchObject(own);
+    expect(read(row({ type: "message", message: { role: "user", content: text } }))).toMatchObject(own);
+  }
+});
+
+test("a hidden message of an unknown role is not shown at all", () => {
+  for (const role of ["custom", "made-up"]) {
+    expect(read(row({ type: "message", message: { role, display: false, content: "HIDDEN" } }))).toEqual([]);
+  }
+});
+
+test("an answer after a picture is a card on its text, where the mask reaches it", () => {
+  const key = `sk-test-placeholder-${"0".repeat(40)}`;
+  const entries = parseCommanderTranscript(
+    row({ type: "message", message: { role: "user", content: [{ type: "image", data: "AAAA", mimeType: "image/png" }, { type: "text", text: `My answer:\nWhich key?\n   → ${key}` }] } }),
+  );
+  expect(partsOf(entries).map(({ part, dogr }) => [part.kind, dogr?.kind])).toEqual([["image", undefined], ["text", "answer"]]);
+  expect(JSON.stringify(entries.map(redactEntry))).not.toContain(key);
 });
 
 test("answers of the user and those sent without them", () => {

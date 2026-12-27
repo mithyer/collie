@@ -86,10 +86,11 @@ export type DogrContent =
 export type DogrPart = TranscriptPart & { dogr?: DogrContent };
 type ToolPart = Extract<TranscriptPart, { kind: "tool" }>;
 
-/** What the program says in a message begins with one of these; the rest up to the bracket may change. */
-const FROM_PROGRAM = /^\s*\[(?:agent news|note of dgrm)/u;
-/** The whole mark, which says nothing to a person. */
-const MARK = /^\s*\[(?:agent news|note of dgrm)[^\]\n]*\]\s*/u;
+/**
+ * How the program begins what it says in a message, which means nothing to a person. Every version of dgrm has written exactly this. A looser
+ * form would take words of the user for the program's: they may well write `[note of dgrm] why did this fire?`.
+ */
+const MARK = /^\[(?:agent news|note of dgrm), not a message of the user\]\s*/u;
 /** The first line above answers that were sent without the user (`aloneText` in src/unattended.ts). */
 const ALONE = /^\[note of dgrm, not a message of the user\] The user did not answer this form within (\d+ (?:s|min))\./u;
 /** What stands for an answer to a question that was left open (`OPEN` in src/questions.ts). */
@@ -436,17 +437,18 @@ export function createCommanderReducer(): RowReducer {
     });
   }
 
-  /** Reads a row as pi's reader does and puts this content on its first part. */
+  /** Reads a row as pi's reader does and puts this content on its first part that is no picture: the mask reads only the address of one. */
   function drawAs(row: JsonObject, dogr: DogrContent | undefined): Reduction {
     const drawn = pi.push(JSON.stringify(row));
-    const part: DogrPart | undefined = drawn.added[0]?.parts[0];
+    const part: DogrPart | undefined = drawn.added[0]?.parts.find(({ kind }) => kind !== "image");
     if (part !== undefined && dogr !== undefined) part.dogr = dogr;
     return drawn;
   }
 
   /** A message of the extension. */
   function custom(row: JsonObject, from: JsonObject): Reduction {
-    if (from.display !== true) return drawAs(row, undefined);
+    // A note, so that pi's reader hides it whatever its role was.
+    if (from.display !== true) return drawAs({ ...noteRow(row, ""), display: false }, undefined);
     const text = textOf(from.content);
     if (from.customType === "agent-news") {
       const news = isObject(from.details) ? newsOf(from.details) : null;
@@ -455,7 +457,7 @@ export function createCommanderReducer(): RowReducer {
         return drawAs(noteRow(row, news.text), news.dogr);
       }
       // Without details it reminds the model of a decision. The window of dgrm does not show it either.
-      if (from.details === undefined && FROM_PROGRAM.test(text)) return drawAs({ ...noteRow(row, ""), display: false }, undefined);
+      if (from.details === undefined && MARK.test(text)) return drawAs({ ...noteRow(row, ""), display: false }, undefined);
     }
     return drawAs(noteRow(row, text.replace(MARK, "")), undefined);
   }
@@ -464,7 +466,8 @@ export function createCommanderReducer(): RowReducer {
   function said(row: JsonObject, message: JsonObject): Reduction {
     const text = textOf(message.content);
     const answer = parseAnswers(text);
-    if (answer === null) return FROM_PROGRAM.test(text) ? drawAs(noteRow(row, text.replace(MARK, "")), undefined) : drawAs(row, undefined);
+    // A mark with nothing behind it is shown as it is: no text with the role of the user is ever dropped.
+    if (answer === null) return MARK.test(text) ? drawAs(noteRow(row, text.replace(MARK, "") || text), undefined) : drawAs(row, undefined);
     const plain = `No answer came within ${answer.after ?? ""}, so what was recommended was sent:\n${answersText(answer.answers)}`;
     const drawn = answer.by === "user" ? drawAs(row, answer) : drawAs(noteRow(row, plain), answer);
     const changed = new Set(drawn.changed);

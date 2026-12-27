@@ -1,7 +1,7 @@
 // Temporary folders and a stand-in for dgrm only. `replies.json` is what dgrm's own code made of the requests of this build, see its
 // field `made`.
 import { afterAll, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { LATEST_MS, parseReplyBody, REPLY_LARGEST, REPLY_TIMING, sendReply, type ReplyTiming } from "./dogr-commander-reply.ts";
@@ -20,7 +20,7 @@ afterAll(() => {
 });
 
 /** Short waits; the stand-in looks far more often than dgrm. */
-const SHORT: ReplyTiming = { wait: 250, back: 150, fresh: 0 };
+const SHORT: ReplyTiming = { wait: 250, back: 150 };
 
 let made = 0;
 /** The folder of a made-up commander with this file, as dgrm makes it. */
@@ -175,7 +175,7 @@ test("taken by dgrm just while it is taken back: only its word counts, and witho
     const one = commander(card);
     const path = join(one.replies, `${id(6)}.json`);
     const mark = join(one.replies, `${id(6)}.taken`);
-    const sent = sendReply(one.place, { request: id(6), ask: card.open.id, wish: { button: 0 } }, { wait: 100, back: 400, fresh: 0 });
+    const sent = sendReply(one.place, { request: id(6), ask: card.open.id, wish: { button: 0 } }, { wait: 100, back: 400 });
     while (!existsSync(path)) await Bun.sleep(1);
     writeFileSync(mark, "", { flag: "wx" });
     setTimeout(() => after(one, path, mark), 200);
@@ -207,7 +207,7 @@ test("a commander that starts again or leaves in between leaves it open what bec
   expect(await sent).toEqual({ outcome: "unknown" });
 });
 
-test("a request that may have been taken is never written again, and never called not taken", async () => {
+test("a repeat is never written, and never called not taken", async () => {
   const { place, look, found, replies, write } = commander(card);
   // dgrm takes the first one and hangs before it says anything; after that it takes nothing.
   look(() => {
@@ -215,33 +215,83 @@ test("a request that may have been taken is never written again, and never calle
     return undefined;
   });
   const reply = { request: id(10), ask: card.open.id, wish: { button: 0 } } as const;
+  const repeat = { ...reply, again: true } as const;
   expect(await sendReply(place, reply, SHORT)).toEqual({ outcome: "unknown" });
-  const again = sendReply(place, reply, SHORT);
+  const again = sendReply(place, repeat, SHORT);
   await Bun.sleep(60);
   expect(readdirSync(replies)).toEqual([]);
   expect(await again).toEqual({ outcome: "unknown" });
   expect(found).toHaveLength(1);
   // It goes on after all: the same id hears it.
   setTimeout(() => write(taken(card, id(10))), 60);
-  expect(await sendReply(place, reply, SHORT)).toEqual({ outcome: "taken" });
-  // Another request is not touched by that.
+  expect(await sendReply(place, repeat, SHORT)).toEqual({ outcome: "taken" });
+  // A new id is a first try.
   expect(await sendReply(place, { ...reply, request: id(11) }, SHORT)).toEqual({ outcome: "notTaken" });
 });
 
-test("right after a start of this process nobody knows whether it is a repeat", async () => {
-  // An earlier process may have written the same request, and dgrm may have it.
-  const early = { ...SHORT, fresh: Number.POSITIVE_INFINITY };
-  const reply = { request: id(12), ask: card.open.id, wish: { button: 0 } } as const;
+test("a repeat needs no memory of its first try: not after a new start of this process, and not after many others", async () => {
+  // An earlier process wrote the first try, and dgrm took it and hangs.
   const { place, replies } = commander(card);
-  expect(await sendReply(place, reply, early)).toEqual({ outcome: "unknown" });
+  const repeat = { request: id(12), ask: card.open.id, wish: { button: 0 }, again: true } as const;
+  expect(await sendReply(place, repeat, SHORT)).toEqual({ outcome: "unknown" });
+  // Hundreds of others come in between.
+  const others = Array.from({ length: 300 }, (_none, at) => sendReply(place, { request: id(1000 + at), ask: card.open.id, wish: { button: 0 } }, SHORT));
+  await Promise.all(others);
+  expect(await sendReply(place, repeat, SHORT)).toEqual({ outcome: "unknown" });
   expect(readdirSync(replies)).toEqual([]);
-  const gone = commander(card);
-  rmSync(gone.replies, { recursive: true });
-  expect(await sendReply(gone.place, reply, early)).toEqual({ outcome: "unknown" });
-  const works = commander(card);
-  works.look((request) => taken(card, request));
-  expect(await sendReply(works.place, reply, early)).toEqual({ outcome: "taken" });
-  expect(REPLY_TIMING.fresh).toBe(LATEST_MS);
+  // Whatever the earlier process left there is not taken back either.
+  writeFileSync(join(replies, `${id(12)}.json`), "{}", { mode: 0o600 });
+  expect(await sendReply(place, repeat, SHORT)).toEqual({ outcome: "unknown" });
+  expect(readdirSync(replies)).toEqual([`${id(12)}.json`]);
+  // Nothing is said about a question that is gone without a trace: it may have been carried out.
+  expect(await sendReply(commander(nothing).place, repeat, SHORT)).toEqual({ outcome: "unknown" });
+});
+
+test("a repeat hears that the question ended in another way", async () => {
+  const repeat = { request: id(19), ask: card.open.id, wish: { button: 0 }, again: true } as const;
+  // At the computer, by the time, and from another phone.
+  for (const end of [{ how: "computer", button: 1 }, { how: "alone", button: 1 }, { how: "phone", button: 1, request: id(9) }]) {
+    const over = { ...nothing, closed: [{ id: card.open.id, ...end }] };
+    const expected = { outcome: "refused", why: "closed", how: end.how, button: 1 };
+    const from = performance.now();
+    expect(JSON.stringify(await sendReply(commander(over).place, repeat, SHORT))).toBe(JSON.stringify(expected));
+    expect(performance.now() - from).toBeLessThan(SHORT.wait);
+    // Also when it ends while the repeat waits.
+    const { place, write } = commander(card);
+    setTimeout(() => write(over), 60);
+    expect(JSON.stringify(await sendReply(place, repeat, SHORT))).toBe(JSON.stringify(expected));
+  }
+  // When it ended by this very request, that was taken.
+  const mine = commander({ ...nothing, closed: [{ id: card.open.id, how: "phone", button: 0, request: id(19) }] });
+  expect(await sendReply(mine.place, repeat, SHORT)).toEqual({ outcome: "taken" });
+});
+
+test("a repeat that overtakes its first try does not keep it from being written", async () => {
+  const { place, look, found } = commander(card);
+  const reply = { request: id(20), ask: card.open.id, wish: { button: 0 } } as const;
+  const repeat = sendReply(place, { ...reply, again: true }, SHORT);
+  await Bun.sleep(30);
+  look((request) => taken(card, request));
+  expect(await Promise.all([sendReply(place, reply, SHORT), repeat])).toEqual([{ outcome: "taken" }, { outcome: "taken" }]);
+  expect(found).toHaveLength(1);
+  // While the first try is taken back, the repeat does not repeat its word.
+  const slow = commander(card);
+  expect(await Promise.all([sendReply(slow.place, reply, SHORT), sendReply(slow.place, { ...reply, again: true }, SHORT)])).toEqual([{ outcome: "notTaken" }, { outcome: "unknown" }]);
+});
+
+test("after unknown a new id is safe: the first of the two is carried out, and the other hears how the question ended", async () => {
+  const { place, look, found } = commander(card);
+  // An earlier try still lies there when dgrm goes on.
+  writeFileSync(join(place.folder, "replies", `${id(21)}.json`), JSON.stringify({ button: 0 }), { mode: 0o600 });
+  let file: JsonObject = card;
+  setTimeout(() => look((request) => {
+    file = file === card ? { ...nothing, closed: [{ id: card.open.id, how: "phone", button: 0, request }], replies: [{ request, outcome: "taken" }] }
+      : { ...file, replies: [{ request: id(21), outcome: "taken" }, { request, outcome: "refused", why: "closed" }] };
+    return file;
+  }), 60);
+  expect(await sendReply(place, { request: id(22), ask: card.open.id, wish: { button: 1 } }, SHORT)).toEqual({ outcome: "refused", why: "closed", how: "phone", button: 0 });
+  expect(found).toHaveLength(2);
+  expect(await sendReply(place, { request: id(21), ask: card.open.id, wish: { button: 0 }, again: true }, SHORT)).toEqual({ outcome: "taken" });
 });
 
 test("a folder that is swapped for a link is neither written to nor deleted from", async () => {
@@ -341,7 +391,16 @@ test("a folder that takes no answers gets none", async () => {
   symlinkSync(`${linked.replies}-real`, linked.replies);
   linked.look((request) => taken(card, request));
   expect(await sendReply(linked.place, { request: id(8), ask: card.open.id, wish }, SHORT)).toEqual({ outcome: "notTaken" });
-  expect([open.found, linked.found]).toEqual([[], []]);
+  // A link that has private rights itself, as one made under this umask has on macOS: only its kind tells it apart.
+  const quiet = commander(card);
+  renameSync(quiet.replies, `${quiet.replies}-real`);
+  const umask = process.umask(0o077);
+  symlinkSync(`${quiet.replies}-real`, quiet.replies);
+  process.umask(umask);
+  if (process.platform === "darwin") expect(lstatSync(quiet.replies).mode & 0o777).toBe(0o700);
+  quiet.look((request) => taken(card, request));
+  expect(await sendReply(quiet.place, { request: id(8), ask: card.open.id, wish }, SHORT)).toEqual({ outcome: "notTaken" });
+  expect([open.found, linked.found, quiet.found]).toEqual([[], [], []]);
   // The question itself cannot be read: no such feature.
   expect(await sendReply({ ...open.place, token: "another" }, { request: id(8), ask: card.open.id, wish }, SHORT)).toBeNull();
 });
@@ -349,8 +408,9 @@ test("a folder that takes no answers gets none", async () => {
 test("a body that is not exactly right is no request", () => {
   const good = { request: id(1), ask: "a", button: 0 };
   expect(parseReplyBody(good)).toEqual({ request: id(1), ask: "a", wish: { button: 0 } });
+  expect(parseReplyBody({ ...good, again: true })).toEqual({ request: id(1), ask: "a", wish: { button: 0 }, again: true });
   const wrong: (JsonValue | undefined)[] = [
-    undefined, null, [], "text", {}, { ...good, more: 1 }, { ...good, touch: true }, { request: id(1), ask: "a" }, { ...good, ask: "" }, { ...good, ask: 1 },
+    undefined, null, [], "text", {}, { ...good, more: 1 }, { ...good, again: false }, { ...good, again: 1 }, { request: id(1), ask: "a", again: true }, { ...good, touch: true }, { request: id(1), ask: "a" }, { ...good, ask: "" }, { ...good, ask: 1 },
     { ...good, request: "../../ask" }, { ...good, request: "00000000-0000-4000-9000-00000000000A" }, { ...good, request: `${id(1)}\n` },
     { ...good, button: -1 }, { ...good, button: 0.5 }, { ...good, button: "0" }, { request: id(1), ask: "a", touch: false },
     ...[{}, [1], [{ question: "q" }], [{ question: 1, chosen: [] }], [{ question: "q", chosen: ["0"] }], [{ question: "q", chosen: [], own: 1 }], [{ question: "q", chosen: [], label: "x" }]]

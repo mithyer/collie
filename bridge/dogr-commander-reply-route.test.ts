@@ -18,7 +18,7 @@ mkdirSync(join(folder, "replies"), { recursive: true, mode: 0o700 });
 
 const { form, permission } = ASKS.files;
 const request = "00000000-0000-4000-9000-000000000001";
-const TIMING = { find: 200, wait: 60, back: 60, fresh: 0 };
+const TIMING = { find: 200, wait: 60, back: 60 };
 
 /** A core with one commander, whose claim has these fields too. */
 function core(claim: JsonObject = { folder }): DogrWorkspaceRPC {
@@ -47,6 +47,8 @@ test("the audit names the pane, the device, the kind and the outcome, and nothin
     [form, { ask: form.open.id, touch: true }, { outcome: "notTaken" }, { intent: "touch", outcome: "notTaken" }],
     [permission, { ask: permission.open.id, button: 2 }, { outcome: "refused", why: "computer" }, { intent: "card", outcome: "refused", reason: "computer" }],
     [permission, { ask: form.open.id, button: 0 }, { outcome: "notTaken" }, { intent: "card", outcome: "notTaken" }],
+    // Sent before: it is only looked for.
+    [form, { ask: form.open.id, answers, again: true }, { outcome: "unknown" }, { intent: "form", outcome: "unknown" }],
   ] as const;
   for (const [file, body, outcome, detail] of cases) {
     const { said, lines } = await post(JSON.stringify({ request, ...body }), file);

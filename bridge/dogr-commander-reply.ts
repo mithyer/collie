@@ -39,6 +39,12 @@ export interface AskReply {
   /** The id of the question it was made for. */
   readonly ask: string;
   readonly wish: Wish;
+  /**
+   * The client sent this request before and did not hear what became of it, so it is only looked for. Only the client can know that:
+   * the first try may have come to an earlier process, or never have arrived. One that hides it deceives nobody but itself: it may hear
+   * `notTaken` about a request that was carried out. No question is answered twice by that, because `dgrm` closes it with the first answer.
+   */
+  readonly again?: true;
 }
 
 /**
@@ -47,8 +53,9 @@ export interface AskReply {
  * - `taken`: `dgrm` carried it out.
  * - `refused`: nothing happened. `why` is `dgrm`'s own word (`Why` in its src/reply.ts); with `closed`, `how` says how the question
  *   ended, and `button` which one was pressed, as long as `dgrm` remembers it.
- * - `notTaken`: nothing happened and nothing will, because the request was not written, or was taken back.
- * - `unknown`: `dgrm` may have it. For {@link LATEST_MS} it can still be carried out.
+ * - `notTaken`: nothing happened and nothing will, because the request was not written, or was taken back. Never said to a repeat.
+ * - `unknown`: `dgrm` may have it. For {@link LATEST_MS} after the first try it can still be carried out. While the question is open, a
+ *   new request with a new id is safe: the first one that `dgrm` takes closes the question, and the other is refused with `closed`.
  */
 export type ReplyOutcome =
   | { readonly outcome: "taken" }
@@ -65,15 +72,10 @@ export interface ReplyTiming {
   readonly wait: number;
   /** For taking the request back, and for a last word when `dgrm` was faster. */
   readonly back: number;
-  /**
-   * How long after the start of this process a request may be the repeat of one that an earlier process wrote. In that time `notTaken`
-   * would be a guess, so `unknown` is said instead.
-   */
-  readonly fresh: number;
 }
 
 /** With the time to find the commander (bridge/dogr-commander-reply-route.ts) below the 5 seconds of a forwarded write. */
-export const REPLY_TIMING: ReplyTiming = { wait: 2_000, back: 750, fresh: LATEST_MS };
+export const REPLY_TIMING: ReplyTiming = { wait: 2_000, back: 750 };
 
 /** How often the file is looked at while waiting, in milliseconds. */
 const LOOK_MS = 100;
@@ -109,16 +111,17 @@ function wishOf({ button, answers, touch }: JsonObject): Wish | null {
 
 /**
  * Reads the body of a request.
- * @param body The parsed body: `{ request, ask }` and one of `button`, `answers` and `touch: true`.
+ * @param body The parsed body: `{ request, ask }` and one of `button`, `answers` and `touch: true`; for a repeat also `again: true`.
  * @returns The request; `null` when it is not exactly that.
  */
 // TEST:bridge/dogr-commander-reply.test.ts[a body that is not exactly right is no request]
 export function parseReplyBody(body: JsonValue | undefined): AskReply | null {
-  if (!has(body, ["request", "ask", "button", "answers", "touch"])) return null;
-  const { request, ask } = body;
+  if (!has(body, ["request", "ask", "button", "answers", "touch", "again"])) return null;
+  const { request, ask, again } = body;
   const wish = wishOf(body);
   if (wish === null || typeof request !== "string" || !REQUEST.test(request) || typeof ask !== "string" || ask === "") return null;
-  return { request, ask, wish };
+  if (again === undefined) return { request, ask, wish };
+  return again === true ? { request, ask, wish, again } : null;
 }
 
 /** The refusal of an answer to a question that is over. */
@@ -241,6 +244,25 @@ async function lookUntil(place: AskPlace, reply: AskReply, end: number, between:
   }
 }
 
+/**
+ * Looks for what became of a request that was sent before. Nothing is written and nothing is taken back, so nothing is certain unless
+ * `dgrm` says it, or the question ended without this request.
+ */
+// TEST:bridge/dogr-commander-reply.test.ts[a repeat is never written, a repeat needs no memory, a repeat hears]
+async function lookAgain(place: AskPlace, reply: AskReply, timing: ReplyTiming): Promise<ReplyOutcome | null> {
+  if ((await readAsk(place)) === null) return null;
+  const end = performance.now() + timing.wait + timing.back;
+  for (;;) {
+    const document = await readAsk(place);
+    const over = document?.closed.find((one) => one.id === reply.ask);
+    const word = document === null ? undefined : (resultOf(document, reply) ?? (over && refusedClosed(over)));
+    if (word !== undefined) return word;
+    const left = end - performance.now();
+    if (left <= 0) return { outcome: "unknown" };
+    await Bun.sleep(Math.min(LOOK_MS, left));
+  }
+}
+
 /** Sends one request; see {@link sendReply}. */
 async function send(place: AskPlace, reply: AskReply, timing: ReplyTiming): Promise<ReplyOutcome | null> {
   const before = await readAsk(place);
@@ -262,45 +284,24 @@ async function send(place: AskPlace, reply: AskReply, timing: ReplyTiming): Prom
   return last ?? { outcome: "unknown" };
 }
 
-/** The requests that are on their way, by folder, token and id, so that the same one never runs twice at the same time. */
+/** The first tries that are on their way, by folder, token and id, so that the same one never runs twice at the same time. */
 const running = new Map<string, Promise<ReplyOutcome | null>>();
-
-/** How many requests are remembered in {@link unsure}. Each one took seconds, so far fewer fit into {@link LATEST_MS}. */
-const UNSURE_MOST = 256;
-/**
- * The requests `unknown` was said for, the oldest first, by the same keys. `dgrm` may have them, so a repeat must not write once more:
- * taking back the second file would say nothing about the first.
- */
-const unsure = new Set<string>();
-
-/** Sends a request, or only looks for the word about it when it may be with `dgrm` already. */
-async function sendOnce(key: string, place: AskPlace, reply: AskReply, timing: ReplyTiming): Promise<ReplyOutcome | null> {
-  if (unsure.has(key)) return (await lookUntil(place, reply, performance.now() + timing.wait, () => Promise.resolve(false))) ?? { outcome: "unknown" };
-  const said = await send(place, reply, timing);
-  const guessed = said?.outcome === "notTaken" && performance.now() < timing.fresh;
-  if (said?.outcome !== "unknown" && !guessed) return said;
-  unsure.add(key);
-  for (const oldest of unsure) {
-    if (unsure.size <= UNSURE_MOST) break;
-    unsure.delete(oldest);
-  }
-  return { outcome: "unknown" };
-}
 
 /**
  * Sends a request to a commander and waits for what becomes of it. It never throws.
  * @param place Where the claim says the commander reads.
- * @param reply The request. When one with the same id is on its way, this call waits for that one. When `unknown` was said for it before,
- *   nothing is written, and the answer is `dgrm`'s word or `unknown` again.
+ * @param reply The request. When a first try with the same id is on its way, another one waits for that. A repeat (`again`) stands alone:
+ *   it only looks, so it can neither hold up a first try that comes later nor pass on its `notTaken`.
  * @param timing How long to wait; only tests give another.
  * @returns What became of it; `null` when the commander takes no answers, because its question cannot be read.
  */
 // TEST:bridge/dogr-commander-reply.test.ts
 export async function sendReply(place: AskPlace, reply: AskReply, timing: ReplyTiming = REPLY_TIMING): Promise<ReplyOutcome | null> {
+  if (reply.again) return lookAgain(place, reply, timing);
   const key = JSON.stringify([place.folder, place.token, reply.request]);
   const other = running.get(key);
   if (other !== undefined) return other;
-  const mine = sendOnce(key, place, reply, timing).finally(() => running.delete(key));
+  const mine = send(place, reply, timing).finally(() => running.delete(key));
   running.set(key, mine);
   return mine;
 }

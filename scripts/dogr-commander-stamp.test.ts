@@ -231,8 +231,9 @@ describe("text for a commander, after the stamp", () => {
   }
 
   test("a send or a command into an open question is refused agent_blocked, with nothing written", async () => {
-    for (const [mode, text] of [["send", "yes"], ["command", "/yes"]] as const) {
-      const { pane, send } = await rigOf(ASKS);
+    // The status is asked before the screen is judged: a form or a card would else be refused for another reason.
+    for (const [mode, text, screen] of [["send", "yes", SCREENS.resting], ["command", "/yes", SCREENS.resting], ["send", "yes", SCREENS.form], ["send", "yes", SCREENS.card]] as const) {
+      const { pane, send } = await rigOf(ASKS, screen);
       const answer = await send(text, { mode, fromPhone: true });
       expect(answer.receipt).toMatchObject({ outcome: "refused", reason: "agent_blocked", keys: [] });
       expect(answer.offers).toEqual(["keys"]);
@@ -341,6 +342,8 @@ describe("text for a commander, after the stamp", () => {
       ["good", {}, "sent", undefined, undefined],
       ["not whole", { partial: true }, "refused", "not_free", COMMANDER_WORDS.taken],
       ["failed", { fail: true }, "refused", "not_free", COMMANDER_WORDS.taken],
+      ["somebody types", { text: plain(SCREENS.draft) }, "refused", "draft_present", COMMANDER_WORDS.draft],
+      ["the box is gone", { text: "made up" }, "refused", "not_free", COMMANDER_WORDS.taken],
       ["no answer", { throws: true }, "refused", "bound", COMMANDER_WORDS.slow],
       ["a question opens", {}, "refused", "agent_blocked", undefined],
     ] as const;

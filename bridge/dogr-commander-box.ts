@@ -22,10 +22,10 @@ const EMPTY = /^ {3}\/ for commands *$|^ *$/u;
 
 /**
  * What only something shows that has the keys instead of the box: the cross of a window that floats, the foot of a card with buttons
- * (a narrow card cuts it off with "…"), the foot of the search in the conversation, and the head of the agents while the arrows choose
+ * (a narrow card cuts it off with "…"), the foot of a window too narrow for its cross, the foot of the search in the conversation, and the head of the agents while the arrows choose
  * among them. The cursor does not tell all of it: the box keeps it while the search is open.
  */
-const TAKES_KEYS = /✕ [─━][╮┓]|╰─ (?:↑↓ scroll · )?(?:Click, or|C[a-z, ]{0,8}…)|╰─ ↑?↓?[a-z· ]*…|└─* ↑[^┘]* ↓[^┘]*┘|The arrows choose/u;
+const TAKES_KEYS = /✕ [─━][╮┓]|╰─ (?:↑↓ scroll · )?(?:Click, or|C[a-z, ]{0,8}…)|╰─ Esc[^╯]*…|╰─ ↑?↓?[a-z· ]*…|└─* ↑[^┘]* ↓[^┘]*┘|The arrows choose/u;
 
 /** A line of the list of commands below the box. */
 const LISTED = /^\s*(?:→\s*)?(\/[a-z]+)\s/u;
@@ -46,9 +46,35 @@ interface Box {
   readonly under: readonly string[];
 }
 
+/** The marks that take a column of their own behind a letter, as the toolkit of dgrm counts them. */
+const SPACING = /^[\p{Mc}\u065F\u0F7F\u102B\u102C\u1031\u1033-\u1035\u1038\u103A-\u103E]$/u;
+
 /**
- * By how many columns two programs may differ about the width of a text. They agree on single letters, and differ on signs of several
- * code points, such as flags, and on the halves of flags: Collie counts a flag as one column, dgrm and terminals as two.
+ * The width of a text as dgrm counts it (`clusterWidth` in utils.js of its toolkit, pi-tui). dgrm fills every row of the box up to its side
+ * by this count, so the side stands exactly behind it. Collie counts a flag as one column and dgrm as two.
+ * @param text The text.
+ * @returns The columns.
+ */
+function widthInDgrm(text: string): number {
+  let width = 0;
+  for (const { segment } of SIGNS.segment(text)) {
+    if (/^(?:\p{Regional_Indicator}|\p{Extended_Pictographic}.*(?:\uFE0F|\u200D|\p{Emoji_Modifier}))/u.test(segment)) {
+      width += 2;
+      continue;
+    }
+    width += displayWidth(segment);
+    let behindMark = false;
+    for (const sign of [...segment].slice(1)) {
+      if (SPACING.test(sign) || sign === "\u0E33" || sign === "\u0EB3") width += 1;
+      else if (behindMark && /\p{L}/u.test(sign)) width += displayWidth(sign);
+      behindMark = /\p{Mn}/u.test(sign) || (behindMark && sign === "\u200D");
+    }
+  }
+  return width;
+}
+
+/**
+ * By how many columns the count may be off when the terminal left out marks inside of signs, such as the joiners of a family.
  * @param text The text.
  * @returns The columns; 0 for a text without such signs, whose sides must stand exactly where they belong.
  */
@@ -62,18 +88,26 @@ function doubtIn(text: string): number {
 }
 
 /**
- * Finds the right side of the box in a row. A blank or the end of the row has to follow it.
+ * Finds the right side of the box in a row. The text in the box may hold the same line, and whatever stood behind a wrong side would not be
+ * seen. So the side is the last sign of the row where nothing stands beside the box. Where something does, it stands exactly in its column
+ * and the line between the two parts of the window follows.
  * @param row The text of the row; the agents may stand behind the box.
  * @param width The columns of the box.
- * @returns Where the side stands in the text, or -1 when the row has no such sides.
+ * @param split Whether something stands beside the box.
+ * @returns Where the side stands in the text, or -1 when that is not certain.
  */
-function sideOf(row: string, width: number): number {
+// TEST:bridge/dogr-commander-box.test.ts[a line in the text is never taken for the side of the box]
+function sideOf(row: string, width: number, split: boolean): number {
   if (!row.startsWith("│")) return -1;
+  // In a window that was cut, two flags can move the cut of their row behind the line between the parts, which then ends the row.
+  const divider = split ? /^ [│┃](?: |$)/u : /^ [│┃] *$/u;
   for (let at = row.indexOf("│", 1); at !== -1; at = row.indexOf("│", at + 1)) {
-    const before = row.slice(0, at);
-    if (/^(?: |$)/u.test(row.slice(at + 1)) && Math.abs(displayWidth(before) - (width - 1)) <= doubtIn(before)) return at;
+    if (divider.test(row.slice(at + 1)) && widthInDgrm(row.slice(0, at)) === width - 1) return at;
   }
-  return -1;
+  const last = row.trimEnd().length - 1;
+  if (split || last < 1 || row[last] !== "│") return -1;
+  const before = row.slice(0, last);
+  return Math.abs(widthInDgrm(before) - (width - 1)) <= doubtIn(before) ? last : -1;
 }
 
 /**
@@ -127,11 +161,12 @@ function findBox(rows: readonly FrameRow[]): Box | null {
   const foot = BOTTOM.exec(texts[bottom]!)![0];
   const width = displayWidth(edge);
   if (displayWidth(foot) !== width) return null;
+  const split = texts[top]!.slice(edge.length).trim() !== "";
   const inside: string[] = [];
   const inverse: string[] = [];
   for (const row of rows.slice(top + 1, bottom)) {
     const text = rowText(row);
-    const side = sideOf(text, width);
+    const side = sideOf(text, width, split);
     if (side === -1) return null;
     inside.push(text.slice(1, side));
     inverse.push(...inverseIn(row, side));
@@ -254,7 +289,11 @@ export async function commanderTextRefusal(
   return commanderKeysTaken(grid.value.text) || commanderBox(readRows(grid.value.text)) === "taken" ? taken : null;
 }
 
-/** How long the quick read before Enter may take. A new question of the commander ignores keys for 500 ms; the rest is left for Enter itself. */
+/**
+ * How long the quick read before Enter may take. A new question of the commander ignores keys for 500 ms; the rest is left for Enter itself.
+ * A form that was put aside and is opened again at the computer takes keys at once. When that happens between this read and Enter, Enter can
+ * answer it. Nothing here can prevent that.
+ */
 export const COMMANDER_LOOK_MS = 350;
 
 /** Why a text was refused, or why Enter did not follow it. A person reads these. */

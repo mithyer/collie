@@ -3,11 +3,12 @@
 // How fixtures/dogr-commander/screens.json was made: a script opened `Screen` of dogr-pi-commander (src/ui/screen.ts, version 0.9.20) over a
 // terminal in memory, with made-up talk, agents, questions and settings, pressed the keys a person would press, and wrote down the cells
 // with their colours, as a styled read of the core gives them. No pi, no model and no session was involved. The names say what is shown;
-// "-wide" is 140 columns, "-narrow" 40, "-tiny" 20, the others 60 or 80, but "card-small" 24, and 140 where the agents or a selection
+// "-wide" is 140 columns, "-narrow" 40, "-tiny" 20, the others 60 or 80, but "card-small" 24, "settings-tiny" 16 and "resume-tiny" 15 in 60 rows, and 140 where the agents or a selection
 // are shown. "selected" has text marked with the mouse while the agents have the keys.
 import { describe, expect, test } from "bun:test";
 import { readRows } from "../web/src/lib/surface/split.ts";
-import { commanderBox, commanderBoxHolds, commanderHasText, commanderKeysTaken, commanderLines, commanderReady, commanderSendStatus, type CommanderBox } from "./dogr-commander-box.ts";
+import { commanderBox, commanderBoxHolds, commanderHasText, commanderKeysTaken, commanderLines, commanderReady, commanderSendStatus, COMMANDER_WORDS, commanderTextRefusal, type CommanderBox } from "./dogr-commander-box.ts";
+import { muxOk } from "./mux/types.ts";
 import SCREENS from "./fixtures/dogr-commander/screens.json";
 
 type Name = keyof typeof SCREENS;
@@ -29,6 +30,8 @@ describe("the commander's box", () => {
       ["command-capitals", "draft"], ["typed-flag", "draft"], ["typed-signs", "draft"], ["typed-backslash", "draft"], ["typed-wide", "draft"],
       ["commands", "draft"], ["command-short", "draft"], ["command-whole", "draft"], ["draft", "draft"], ["draft-hint", "draft"],
       ["typed-cjk", "draft"], ["typed-cjk-wide", "draft"], ["typed-long", "draft"],
+      ["typed-side", "draft"], ["typed-side-heart", "draft"], ["typed-side-narrow", "draft"], ["typed-side-wide", "draft"], ["typed-flags-wide", "draft"],
+      ["settings-tiny", "taken"], ["resume-tiny", "taken"],
     ];
     expect(expected.map(([name]): string => name).toSorted()).toEqual(Object.keys(SCREENS).toSorted());
     for (const [name, box] of expected) {
@@ -41,7 +44,7 @@ describe("the commander's box", () => {
   });
 
   test("what takes the keys is found in a whole screen", () => {
-    for (const name of ["card", "card-wide", "card-small", "form", "settings", "resume", "search", "search-found", "search-wide", "agents-focused", "typed-agents-focused", "agent-window", "selected"] as const) {
+    for (const name of ["card", "card-wide", "card-small", "form", "settings", "settings-tiny", "resume", "resume-tiny", "search", "search-found", "search-wide", "agents-focused", "typed-agents-focused", "agent-window", "selected"] as const) {
       expect([name, commanderKeysTaken(plain(SCREENS[name]))]).toEqual([name, true]);
     }
     for (const name of ["resting", "resting-wide", "working-wide", "aside", "draft", "resting-tiny"] as const) expect([name, commanderKeysTaken(plain(SCREENS[name]))]).toEqual([name, false]);
@@ -69,6 +72,44 @@ describe("the commander's box", () => {
     for (const row of ["│         │", "│           │", "│ ab      │", "│ 请      │", "│          │x"]) expect([row, box(row)]).toEqual([row, "taken"]);
     // The signs explain no more than their own columns.
     expect(box("│ 🇩🇪   │")).toBe("taken");
+  });
+
+  test("a line in the text is never taken for the side of the box", () => {
+    const family = "👨‍👩‍👧‍👦";
+    const [a47, a60, a61] = ["a".repeat(47), "a".repeat(60), "a".repeat(61)];
+    // The screen, what stands in the box, and what somebody else's words behind a line in it would hide.
+    const cases: readonly (readonly [Name, string, string])[] = [
+      ["typed-side", `Check ${family} ${a61}│ YES nextline`, `Check ${family} ${a61} nextline`],
+      ["typed-side-heart", `Check ❤️ 🇨🇳 ${a60}│ YES nextline`, `Check ❤️ 🇨🇳 ${a60} YES nextline`],
+      ["typed-side-narrow", `${family.repeat(4)} │ check ┃ ${"❤️".repeat(10)} │ done`, `${family.repeat(4)} ${"❤️".repeat(10)}`],
+      // A window that is split, and not cut because the signs move the line between its parts.
+      ["typed-side-wide", `Check ${family} ${a47}│ │ YES 🇩🇪 │ ┃ nextline`, `Check ${family} ${a47} 🇩🇪 │ ┃ nextline`],
+      ["typed-side-wide", `Check ${family} ${a47}│ │ YES 🇩🇪 │ ┃ nextline`, `Check ${family} ${a47}│ │ YES 🇩🇪`],
+      ["typed-flags-wide", "🇩🇪 🇨🇳 │ ready", "🇩🇪 🇨🇳"],
+    ];
+    for (const [name, typed, less] of cases) {
+      for (const text of [SCREENS[name], plain(SCREENS[name])]) {
+        expect([name, commanderBoxHolds(readRows(text), typed), commanderBoxHolds(readRows(text), less)]).toEqual([name, true, false]);
+      }
+    }
+  });
+
+  test("a row whose side is not certain is no box", () => {
+    /** What a box with these edges and this row holds, when it is the given text. */
+    const holds = (row: string, typed: string, behind: string): boolean => commanderBoxHolds(readRows(`╭──────────╮${behind}\n${row}\n╰──────────╯${behind}`), typed);
+    const split = " │ x";
+    expect(holds("│ 🇩🇪 yes   │ │ x", "🇩🇪 yes", split)).toBe(true);
+    expect(holds("│ 🇩🇪 yes   │ ┃ x", "🇩🇪 yes", split)).toBe(true);
+    // Something floats over the side, or over the line between the parts of the window.
+    expect(holds("│ 🇩🇪 y│ ╭───── │ x", "🇩🇪 y", split)).toBe(false);
+    expect(holds("│ 🇩🇪 yes   │ ╭ x", "🇩🇪 yes", split)).toBe(false);
+    // In a split window the side stands in its column, not near it.
+    expect(holds("│ 🇩🇪 yes  │ │ x", "🇩🇪 yes", split)).toBe(false);
+    // Two flags in front of an agent's frame: the cut went one line too far and left the line between the parts in this row only.
+    expect(holds("│ 🇩🇪🇨🇳 yes │ │", "🇩🇪🇨🇳 yes", "")).toBe(true);
+    expect(holds("│ 🇩🇪🇨🇳 yes │ x│", "🇩🇪🇨🇳 yes", "")).toBe(false);
+    // Without a split, the last sign of the row is the side, or there is none.
+    expect(holds("│ 🇩🇪 yes   │ x", "🇩🇪 yes", "")).toBe(false);
   });
 
   test("a screen without the box is not free", () => {
@@ -107,6 +148,19 @@ describe("the commander's box", () => {
     const none = (): undefined => undefined;
     expect(commanderReady(() => commanderSendStatus({ status: "blocked", blockedBy: "error" }, none))).toBe(true);
     expect(commanderReady(() => commanderSendStatus(undefined, none))).toBe(false);
+  });
+
+  test("a pane that goes away while its screen is read takes no text", async () => {
+    let read = false;
+    const mux = {
+      readGrid: () => {
+        read = true;
+        return Promise.resolve(muxOk({ paneId: "made-up", text: plain(SCREENS.resting), truncated: false, revision: 1 }));
+      },
+    };
+    const refused = await commanderTextRefusal(() => (read ? undefined : { agent: "dgrm", status: "idle" }), mux, "made-up");
+    expect(refused).toEqual({ reason: "not_free", detail: COMMANDER_WORDS.unknown });
+    expect(await commanderTextRefusal(() => ({ agent: "dgrm", status: "idle" }), mux, "made-up")).toBeNull();
   });
 
   test("what is typed for a text", () => {

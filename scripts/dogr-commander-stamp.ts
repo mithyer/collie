@@ -143,8 +143,10 @@ import { OLDER_MEMBER, type BorderAnswer } from "./border.ts";`,
  * every send is judged on the blind road.
  *
  * A state that nobody knows is refused as well. In every other one its own box decides in place of upstream's signs, which take the box
- * for that of an agent without a profile and refuse. The screen is read again before Enter: once with its cursor, which shows that the box took the text, and once
- * plain, which is quick. A new question of the commander ignores keys for 500 ms, so one that opens after the quick read is not answered.
+ * for that of an agent without a profile and refuse. The screen is read again before Enter: once with its cursor, which shows that the box
+ * took the text, and once plain, which is quick. A new question of the commander ignores keys for 500 ms, so one that opens after the quick
+ * read is not answered. A form that was put aside takes keys at once when somebody opens it again at the computer: between the quick read
+ * and Enter that cannot be seen, and Enter can answer it.
  * @param source Upstream bridge/surface/protocol.ts.
  * @returns The stamped source.
  */
@@ -219,7 +221,8 @@ ${anchor}`,
       const whole = await this.within(state, look, this.now() + BOUNDS.s0.ms).catch(() => null);
       this.gateBlocked(state, snap);
       if (whole === null) throw refusal("bound", COMMANDER_WORDS.slow);
-      if (!whole.ok || whole.value.partial === true || commanderKeysTaken(whole.value.text)) box = "taken";
+      // Somebody may have begun to type at the computer since the first read.
+      box = !whole.ok || whole.value.partial === true || commanderKeysTaken(whole.value.text) ? "taken" : commanderBox(readRows(whole.value.text));
     }
     if (!commanderReady(muxStatus === undefined ? undefined : () => muxStatus(state.target.paneId))) throw refusal("not_free", COMMANDER_WORDS.unknown);
     if (box !== "free") throw refusal(box === "draft" ? "draft_present" : "not_free", COMMANDER_WORDS[box]);

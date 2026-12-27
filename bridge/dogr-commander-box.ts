@@ -65,7 +65,7 @@ function widthInDgrm(text: string): number {
     width += displayWidth(segment);
     let behindMark = false;
     for (const sign of [...segment].slice(1)) {
-      if (SPACING.test(sign) || sign === "\u0E33" || sign === "\u0EB3") width += 1;
+      if (SPACING.test(sign)) width += 1;
       else if (behindMark && /\p{L}/u.test(sign)) width += displayWidth(sign);
       behindMark = /\p{Mn}/u.test(sign) || (behindMark && sign === "\u200D");
     }
@@ -74,23 +74,9 @@ function widthInDgrm(text: string): number {
 }
 
 /**
- * By how many columns the count may be off when the terminal left out marks inside of signs, such as the joiners of a family.
- * @param text The text.
- * @returns The columns; 0 for a text without such signs, whose sides must stand exactly where they belong.
- */
-function doubtIn(text: string): number {
-  let doubt = 0;
-  for (const { segment } of SIGNS.segment(text)) {
-    const points = [...segment].length;
-    if (points > 1 || /\p{Regional_Indicator}/u.test(segment)) doubt += points;
-  }
-  return doubt;
-}
-
-/**
  * Finds the right side of the box in a row. The text in the box may hold the same line, and whatever stood behind a wrong side would not be
- * seen. So the side is the last sign of the row where nothing stands beside the box. Where something does, it stands exactly in its column
- * and the line between the two parts of the window follows.
+ * seen. So the side has to stand exactly in its column, by dgrm's own count. Behind it nothing may follow, or, where something stands beside
+ * the box, the line between the two parts of the window.
  * @param row The text of the row; the agents may stand behind the box.
  * @param width The columns of the box.
  * @param split Whether something stands beside the box.
@@ -100,14 +86,11 @@ function doubtIn(text: string): number {
 function sideOf(row: string, width: number, split: boolean): number {
   if (!row.startsWith("│")) return -1;
   // In a window that was cut, two flags can move the cut of their row behind the line between the parts, which then ends the row.
-  const divider = split ? /^ [│┃](?: |$)/u : /^ [│┃] *$/u;
+  const behind = split ? /^ [│┃](?: |$)/u : /^(?: [│┃])? *$/u;
   for (let at = row.indexOf("│", 1); at !== -1; at = row.indexOf("│", at + 1)) {
-    if (divider.test(row.slice(at + 1)) && widthInDgrm(row.slice(0, at)) === width - 1) return at;
+    if (behind.test(row.slice(at + 1)) && widthInDgrm(row.slice(0, at)) === width - 1) return at;
   }
-  const last = row.trimEnd().length - 1;
-  if (split || last < 1 || row[last] !== "│") return -1;
-  const before = row.slice(0, last);
-  return Math.abs(widthInDgrm(before) - (width - 1)) <= doubtIn(before) ? last : -1;
+  return -1;
 }
 
 /**

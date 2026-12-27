@@ -64,10 +64,12 @@ describe("the commander's box", () => {
     for (const text of [box(`${on}   ${off}       `), box(`${on} ${off}   ${on} ${off}     `), box(" ".repeat(10), ` ${on}x${off}`), box(" ".repeat(10))]) expect(commanderBox(readRows(text))).toBe("taken");
   });
 
-  test("the side of the box is found behind signs whose width is in doubt, and nowhere else", () => {
+  test("the side of the box is found behind signs that Collie counts differently, and nowhere else", () => {
     const box = (row: string): CommanderBox => commanderBox(readRows(`╭──────────╮\n${row}\n╰──────────╯`));
     // A flag takes two columns; the row is as wide as its edges.
     expect(box("│ 🇩🇪       │")).toBe("draft");
+    // Two Hindi letters joined to one sign take two columns, with and without a joiner between them.
+    for (const sign of ["\u0915\u094D\u0937", "\u0915\u094D\u200D\u0937"]) expect(box(`│ ${sign}       │`)).toBe("draft");
     // A side that stands one column off belongs to something else, unless a sign explains it.
     for (const row of ["│         │", "│           │", "│ ab      │", "│ 请      │", "│          │x"]) expect([row, box(row)]).toEqual([row, "taken"]);
     // The signs explain no more than their own columns.
@@ -108,7 +110,9 @@ describe("the commander's box", () => {
     // Two flags in front of an agent's frame: the cut went one line too far and left the line between the parts in this row only.
     expect(holds("│ 🇩🇪🇨🇳 yes │ │", "🇩🇪🇨🇳 yes", "")).toBe(true);
     expect(holds("│ 🇩🇪🇨🇳 yes │ x│", "🇩🇪🇨🇳 yes", "")).toBe(false);
-    // Without a split, the last sign of the row is the side, or there is none.
+    // Without a split, nothing follows the side but that line, and with one the line has to be there.
+    expect(holds("│ 🇩🇪 yes   │ │ x", "🇩🇪 yes", "")).toBe(false);
+    expect(holds("│ 🇩🇪 yes   │", "🇩🇪 yes", split)).toBe(false);
     expect(holds("│ 🇩🇪 yes   │ x", "🇩🇪 yes", "")).toBe(false);
   });
 

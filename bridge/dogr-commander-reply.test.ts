@@ -403,6 +403,7 @@ test("a folder that takes no answers gets none", async () => {
   expect([open.found, linked.found, quiet.found]).toEqual([[], [], []]);
   // The question itself cannot be read: no such feature.
   expect(await sendReply({ ...open.place, token: "another" }, { request: id(8), ask: card.open.id, wish }, SHORT)).toBeNull();
+  expect(await sendReply({ ...open.place, token: "another" }, { request: id(8), ask: card.open.id, wish, again: true }, SHORT)).toBeNull();
 });
 
 test("a body that is not exactly right is no request", () => {

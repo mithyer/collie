@@ -251,7 +251,7 @@ ${methods}`,
 }
 
 /**
- * Adds the route behind Collie's read gate and session resolver. The resolver also answers for a crew member (`?host=`).
+ * Adds the routes behind Collie's gates and session resolver. The resolver also answers for a crew member (`?host=`).
  * @param source Upstream bridge/server.ts.
  * @returns The stamped source.
  */
@@ -261,9 +261,9 @@ export function stampCommanderRoute(source: string): string {
   const imported = replaceOnce(
     source,
     importAnchor,
-    `// Dogr commander: the route's answer.
+    `// Dogr commander: the routes' answers.
 import { commanderTextRefusal } from "./dogr-commander-box.ts";
-import { dogrCommandersRoute } from "./dogr-commander-route.ts";
+import { dogrCommanderAskRoute, dogrCommandersRoute } from "./dogr-commander-route.ts";
 ${importAnchor}`,
     file,
   );
@@ -278,6 +278,14 @@ ${importAnchor}`,
       const resolved = await caller.resolve();
       if (resolved instanceof Response) return resolved;
       return dogrCommandersRoute(resolved.herdr, cfg.redact);
+    }
+    // Dogr commander: the question that is open in one of them, by its pane.
+    if (pathname === "/api/dogr/commander/ask" && req.method === "GET") {
+      const unread = caller.gate("read");
+      if (unread) return unread;
+      const asking = await caller.resolve();
+      if (asking instanceof Response) return asking;
+      return dogrCommanderAskRoute(asking.herdr, url.searchParams.get("pane"), cfg.redact);
     }
 
 ${routeAnchor}`,
@@ -343,7 +351,8 @@ ${anchor}`,
 }
 
 /**
- * Lets the route cross a crew link, for a GET alone, and as a read (so it is also tried against a member that was quiet for a while).
+ * Lets the two reads cross a crew link, for a GET alone, and as reads (so they are also tried against a member that was quiet for a
+ * while).
  * @param source Upstream bridge/crew/forward.ts.
  * @returns The stamped source.
  */
@@ -353,8 +362,8 @@ export function stampCommanderForward(source: string): string {
     source,
     "  /^accounts$/,\n];",
     `  /^accounts$/,
-  // Dogr commander: the member's own commanders. A member without the route answers 404, which the app reads as "not supported".
-  /^dogr\\/commanders$/,
+  // Dogr commander: the member's own commanders, and what one of them asks. A member without the route answers 404, which the app reads as "not supported".
+  /^dogr\\/(?:commanders|commander\\/ask)$/,
 ];`,
     file,
   );
@@ -362,8 +371,8 @@ export function stampCommanderForward(source: string): string {
     listed,
     '  if (route === "accounts") return "read";',
     `  if (route === "accounts") return "read";
-  // Dogr commander: the list changes nothing on the member.
-  if (route === "dogr/commanders") return "read";`,
+  // Dogr commander: neither read changes anything on the member.
+  if (route === "dogr/commanders" || route === "dogr/commander/ask") return "read";`,
     file,
   );
 }

@@ -962,6 +962,21 @@ describe("the route, after the stamp", () => {
     expect(asked).toBe(before);
   });
 
+  test("a commander's question is read through the same gate and link", async () => {
+    const question = (query: string, as: string | null = token) =>
+      fetch(`${base.replace("/commanders", "/commander/ask")}${query}`, { headers: as === null ? {} : { authorization: `Bearer ${as}` } });
+    const before = asked;
+    expect((await question("?pane=t1", null)).status).toBe(403);
+    expect(asked).toBe(before);
+    // The scripted core has no commander.
+    const response = await question("?pane=t1");
+    expect([response.status, await response.json(), asked]).toEqual([404, { code: "no_commander" }, before + 1]);
+    expect((await question("")).status).toBe(400);
+    expect((await question("?pane=t1&host=laptop")).status).toBe(200);
+    expect(forwarded.splice(1)).toEqual(["GET dogr/commander/ask"]);
+    expect(asked).toBe(before + 1);
+  });
+
   test("the member takes the route for a GET alone, as a read", async () => {
     // SAFETY: as above.
     const { apiPathFor, budgetOf, crewRouteFor, forwardKind } = (await import(join(copy, "bridge/crew/forward.ts"))) as typeof import("../bridge/crew/forward.ts");
@@ -972,7 +987,8 @@ describe("the route, after the stamp", () => {
     }
     expect(forwardKind("dogr/commanders", "GET")).toBe("read");
     expect(budgetOf("read", "dogr/commanders")).toBeUndefined();
+    expect([apiPathFor("dogr/commander/ask", "GET"), forwardKind("dogr/commander/ask", "GET")]).toEqual(["/api/dogr/commander/ask", "read"]);
     // The other Dogr routes stay on the machine that answers the phone.
-    for (const route of ["dogr/workspaces", "dogr/worktrees", "dogr/commanders/x"]) expect(apiPathFor(route, "GET")).toBeNull();
+    for (const route of ["dogr/workspaces", "dogr/worktrees", "dogr/commanders/x", "dogr/commander", "dogr/commander/ask/x"]) expect(apiPathFor(route, "GET")).toBeNull();
   });
 });

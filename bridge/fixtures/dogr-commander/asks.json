@@ -1,0 +1,299 @@
+{
+ "made": "ask.json as dgrm's own AskFile (dogr-pi-commander src/phone.ts at 0b70e13, 0.9.27) wrote it for made-up questions, run once in a temporary folder.",
+ "token": "made-up-token",
+ "files": {
+  "nothing": {
+   "schema": "dogr-pi-commander.ask/1",
+   "token": "made-up-token",
+   "closed": []
+  },
+  "form": {
+   "schema": "dogr-pi-commander.ask/1",
+   "token": "made-up-token",
+   "open": {
+    "id": "67f4eb43-f8b0-46ae-8684-8315a0e85080",
+    "kind": "form",
+    "aside": false,
+    "answersAt": 1766800060000,
+    "questions": [
+     {
+      "id": "99bf0c4a-fb45-40d0-bd7a-5a94b5d1a8c6",
+      "topic": "Search",
+      "question": "Which search should the shop use?",
+      "background": "There are 40 products today.",
+      "several": false,
+      "options": [
+       {
+        "label": "Database search",
+        "what": "Searches with what is there.",
+        "pros": [
+         "Nothing to run"
+        ],
+        "cons": [
+         "Finds no typos"
+        ],
+        "recommended": "Enough for 40 products."
+       },
+       {
+        "label": "Search server",
+        "what": "Runs a second program.",
+        "pros": [
+         "Finds typos"
+        ],
+        "cons": [
+         "One more thing to update",
+         "Needs memory"
+        ]
+       }
+      ]
+     },
+     {
+      "id": "59c1ca24-dc42-406e-977a-67f6eb43304f",
+      "topic": "Pages",
+      "question": "Which pages come first?",
+      "several": true,
+      "options": [
+       {
+        "label": "Home",
+        "what": "The first page.",
+        "pros": [],
+        "cons": []
+       },
+       {
+        "label": "Cart",
+        "what": "What is bought.",
+        "pros": [],
+        "cons": []
+       }
+      ]
+     }
+    ]
+   },
+   "closed": []
+  },
+  "card": {
+   "schema": "dogr-pi-commander.ask/1",
+   "token": "made-up-token",
+   "open": {
+    "id": "b9043ecc-07db-4b0f-b130-34f718f1e5c3",
+    "kind": "card",
+    "answersAt": 1766800060000,
+    "answersWith": 0,
+    "title": "Push",
+    "message": "origin main\n\n2 commits",
+    "buttons": [
+     {
+      "label": "Yes",
+      "phone": true
+     },
+     {
+      "label": "No",
+      "phone": true
+     }
+    ]
+   },
+   "closed": []
+  },
+  "local": {
+   "schema": "dogr-pi-commander.ask/1",
+   "token": "made-up-token",
+   "open": {
+    "id": "c92fc2db-a759-4e4e-a6f4-3dfe0d902c87",
+    "kind": "local"
+   },
+   "closed": [
+    {
+     "id": "b9043ecc-07db-4b0f-b130-34f718f1e5c3",
+     "how": "computer",
+     "button": 0
+    }
+   ]
+  },
+  "permission": {
+   "schema": "dogr-pi-commander.ask/1",
+   "token": "made-up-token",
+   "open": {
+    "id": "d5a505b9-b9d4-4857-b118-7ffc05fa44e8",
+    "kind": "card",
+    "title": "A plugin's tool",
+    "message": "look_up {\"word\":\"made up\"}",
+    "buttons": [
+     {
+      "label": "Yes",
+      "phone": true
+     },
+     {
+      "label": "Allow this session",
+      "phone": false
+     },
+     {
+      "label": "Always allow",
+      "phone": false
+     },
+     {
+      "label": "No",
+      "phone": true
+     }
+    ]
+   },
+   "closed": [
+    {
+     "id": "b9043ecc-07db-4b0f-b130-34f718f1e5c3",
+     "how": "computer",
+     "button": 0
+    },
+    {
+     "id": "c92fc2db-a759-4e4e-a6f4-3dfe0d902c87",
+     "how": "gone"
+    }
+   ]
+  },
+  "plugin": {
+   "schema": "dogr-pi-commander.ask/1",
+   "token": "made-up-token",
+   "open": {
+    "id": "a0311b2e-1527-42f9-abcc-3971d8ab8a85",
+    "kind": "card",
+    "title": "A plugin asks",
+    "message": "Made up?",
+    "buttons": [
+     {
+      "label": "Yes",
+      "phone": false
+     },
+     {
+      "label": "No",
+      "phone": false
+     }
+    ]
+   },
+   "closed": [
+    {
+     "id": "b9043ecc-07db-4b0f-b130-34f718f1e5c3",
+     "how": "computer",
+     "button": 0
+    },
+    {
+     "id": "c92fc2db-a759-4e4e-a6f4-3dfe0d902c87",
+     "how": "gone"
+    },
+    {
+     "id": "d5a505b9-b9d4-4857-b118-7ffc05fa44e8",
+     "how": "gone"
+    }
+   ]
+  },
+  "aside": {
+   "schema": "dogr-pi-commander.ask/1",
+   "token": "made-up-token",
+   "open": {
+    "id": "67f4eb43-f8b0-46ae-8684-8315a0e85080",
+    "kind": "form",
+    "aside": true,
+    "questions": [
+     {
+      "id": "99bf0c4a-fb45-40d0-bd7a-5a94b5d1a8c6",
+      "topic": "Search",
+      "question": "Which search should the shop use?",
+      "background": "There are 40 products today.",
+      "several": false,
+      "options": [
+       {
+        "label": "Database search",
+        "what": "Searches with what is there.",
+        "pros": [
+         "Nothing to run"
+        ],
+        "cons": [
+         "Finds no typos"
+        ],
+        "recommended": "Enough for 40 products."
+       },
+       {
+        "label": "Search server",
+        "what": "Runs a second program.",
+        "pros": [
+         "Finds typos"
+        ],
+        "cons": [
+         "One more thing to update",
+         "Needs memory"
+        ]
+       }
+      ]
+     },
+     {
+      "id": "59c1ca24-dc42-406e-977a-67f6eb43304f",
+      "topic": "Pages",
+      "question": "Which pages come first?",
+      "several": true,
+      "options": [
+       {
+        "label": "Home",
+        "what": "The first page.",
+        "pros": [],
+        "cons": []
+       },
+       {
+        "label": "Cart",
+        "what": "What is bought.",
+        "pros": [],
+        "cons": []
+       }
+      ]
+     }
+    ]
+   },
+   "closed": [
+    {
+     "id": "b9043ecc-07db-4b0f-b130-34f718f1e5c3",
+     "how": "computer",
+     "button": 0
+    },
+    {
+     "id": "c92fc2db-a759-4e4e-a6f4-3dfe0d902c87",
+     "how": "gone"
+    },
+    {
+     "id": "d5a505b9-b9d4-4857-b118-7ffc05fa44e8",
+     "how": "gone"
+    },
+    {
+     "id": "a0311b2e-1527-42f9-abcc-3971d8ab8a85",
+     "how": "gone"
+    }
+   ]
+  },
+  "closed": {
+   "schema": "dogr-pi-commander.ask/1",
+   "token": "made-up-token",
+   "closed": [
+    {
+     "id": "b9043ecc-07db-4b0f-b130-34f718f1e5c3",
+     "how": "computer",
+     "button": 0
+    },
+    {
+     "id": "c92fc2db-a759-4e4e-a6f4-3dfe0d902c87",
+     "how": "gone"
+    },
+    {
+     "id": "d5a505b9-b9d4-4857-b118-7ffc05fa44e8",
+     "how": "gone"
+    },
+    {
+     "id": "a0311b2e-1527-42f9-abcc-3971d8ab8a85",
+     "how": "gone"
+    },
+    {
+     "id": "67f4eb43-f8b0-46ae-8684-8315a0e85080",
+     "how": "replaced"
+    },
+    {
+     "id": "139762e4-8935-4fab-bdac-3d9fb498d08c",
+     "how": "alone"
+    }
+   ]
+  }
+ }
+}

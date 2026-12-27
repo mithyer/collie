@@ -30,10 +30,10 @@ const document = (spaces: JsonObject): JsonObject => ({ version: 3, value: { sch
 /** One claim as `dgrm` writes it. */
 const claim = (address: string): JsonObject => ({ terminal: address, pid: 7, token: "made-up", since: 0 });
 /** The claim of `sp-1` by the terminal `t1`. */
-const CLAIMED = new Map([["sp-1", "t1"]]);
+const CLAIMED = new Map([["sp-1", { terminal: "t1" }]]);
 
 test("reads the claims and refuses a form it does not know", () => {
-  expect(parseCommanderClaims(document({ "sp-1": claim("t1"), "sp-2": claim("box/t2") }))).toEqual(new Map([["sp-1", "t1"], ["sp-2", "t2"]]));
+  expect(parseCommanderClaims(document({ "sp-1": claim("t1"), "sp-2": claim("box/t2") }))).toEqual(new Map([["sp-1", { terminal: "t1" }], ["sp-2", { terminal: "t2" }]]));
   // Nobody wrote it yet, or every commander has left.
   expect(parseCommanderClaims({ version: 0, value: null })).toEqual(new Map());
   expect(parseCommanderClaims(document({}))).toEqual(new Map());
@@ -44,6 +44,14 @@ test("reads the claims and refuses a form it does not know", () => {
   expect(parseCommanderClaims({ version: 1, value: { schema: CLAIMS_SCHEMA, spaces: [] } })).toBeNull();
   expect(parseCommanderClaims({ version: 1, value: "text" })).toBeNull();
   expect(parseCommanderClaims([])).toBeNull();
+});
+
+test("carries where the commander writes its question, when the claim says it", () => {
+  const place = { folder: "/made/up", token: "made-up" };
+  const read = parseCommanderClaims(document({ "sp-1": { ...claim("t1"), folder: "/made/up" }, "sp-2": { ...claim("t2"), folder: "" }, "sp-3": { terminal: "t3", folder: "/made/up" } }));
+  expect(read).toEqual(new Map([["sp-1", { terminal: "t1", place }], ["sp-2", { terminal: "t2" }], ["sp-3", { terminal: "t3" }]]));
+  const [commander] = commandersIn(read ?? new Map(), [terminal("t1", "sp-1", { foreground: DGRM, status: WORKING })]);
+  expect(commander?.place).toEqual(place);
 });
 
 test("pairs a commander with its agents, also in a worktree", () => {
@@ -76,7 +84,7 @@ test("several commanders each have their own agents", () => {
     agent("t3", "sp-2", "sp-2", "coder", "c1"),
     agent("t4", "sp-1", "sp-1", "coder", "c1"),
   ];
-  const found = commandersIn(new Map([["sp-2", "t2"], ["sp-1", "t1"]]), terminals);
+  const found = commandersIn(new Map([["sp-2", { terminal: "t2" }], ["sp-1", { terminal: "t1" }]]), terminals);
   expect(found.map((one) => [one.workspaceId, one.paneId, one.agents.map((pane) => pane.paneId)])).toEqual([
     ["sp-1", "t1", ["t4"]],
     ["sp-2", "t2", ["t3"]],

@@ -190,13 +190,43 @@ test("steps, reports, screens and failures", () => {
   // Longer than the ordinary limit of a result: it is there to be read.
   expect(text.length).toBeGreaterThan(3000);
   expect(parts.filter(({ dogr }) => dogr?.kind === "failed").map(({ dogr }) => dogr)).toEqual([
-    { kind: "failed", line: "Not committed: the user does not want this commit. Ask how to go on." },
+    { kind: "failed", line: "Not committed: the user does not want this commit. Ask how to go on.", undone: true },
     { kind: "failed", line: "fatal: no remote" },
   ]);
   expect(parts.find(({ part }) => part.kind === "tool" && part.name === "agent_read")?.part).toMatchObject({ result: { text: "$ npm test\n12 passed" } });
   // A tool nobody knows is a step with its name and its input, and a report in another form stays as it came.
   expect(parts.find(({ part }) => part.kind === "tool" && part.name === "some_plugin")).toMatchObject({ dogr: { kind: "step" }, part: { summary: "weather", result: { text: "sunny" } } });
   expect(read(...called("task_report", { task: "c1" }, "no JSON"))[0]).toMatchObject({ dogr: { kind: "step", task: "c1" }, part: { result: { text: "no JSON" } } });
+});
+
+test("a step has the facts of its sentence as fields", () => {
+  const factsOf = (name: string, args: Parameters<typeof called>[1]) => read(...called(name, args, "ok"))[0]?.dogr;
+  expect(factsOf("agent_answer", { task: "c1", allow: true })).toEqual({ kind: "step", task: "c1", did: "allowed" });
+  expect(factsOf("agent_answer", { task: "c1" })).toEqual({ kind: "step", task: "c1", did: "refused" });
+  expect(factsOf("agent_stop", { task: "c1", how: "interrupt" })).toEqual({ kind: "step", task: "c1", did: "interrupted" });
+  expect(factsOf("agent_stop", { task: "c1" })).toEqual({ kind: "step", task: "c1", did: "stopped" });
+  for (const name of ["worktree_add", "worktree_remove", "branch_add", "branch_switch"]) expect(factsOf(name, { branch: "a/b" })).toEqual({ kind: "step", branch: "a/b" });
+  expect(factsOf("git_push", { tag: "v1" })).toEqual({ kind: "step", tag: "v1" });
+  expect(factsOf("git_push", {})).toEqual({ kind: "step" });
+  expect(factsOf("tag_add", { name: "v1" })).toEqual({ kind: "step", tag: "v1" });
+  // The arguments of somebody else's tool can mean anything, and an odd one is left out.
+  expect(factsOf("some_plugin", { branch: "a/b", tag: "v1", allow: true })).toEqual({ kind: "step" });
+  expect(factsOf("branch_add", { branch: 7 })).toEqual({ kind: "step" });
+  // Cut and masked like every other text.
+  const long = factsOf("branch_add", { branch: "x".repeat(MAX_TEXT_CHARS) });
+  expect(long?.kind === "step" && long.branch?.endsWith("x…") && long.branch.length < MAX_TEXT_CHARS).toBe(true);
+  const key = `sk-test-placeholder-${"0".repeat(40)}`;
+  const entries = parseCommanderTranscript(called("branch_add", { branch: key }, "ok").join("\n"));
+  expect(JSON.stringify(entries)).toContain(key);
+  expect(JSON.stringify(entries.map(redactEntry))).not.toContain(key);
+});
+
+test("what was not done is told from an error", () => {
+  const failed = (text: string, isError: boolean) => read(...called("worktree_remove", { branch: "a/b" }, text, isError))[0]?.dogr;
+  // dgrm throws some of its refusals, so the flag of pi alone does not tell them apart.
+  for (const isError of [true, false]) expect(failed("Not removed: d1 is still open there.", isError)).toEqual({ kind: "failed", line: "Not removed: d1 is still open there.", undone: true });
+  expect(failed("Not allowed yet: read the call first.", false)).toMatchObject({ undone: true });
+  expect(failed("fatal: Not a repository", true)).toEqual({ kind: "failed", line: "fatal: Not a repository" });
 });
 
 test("a text that is cut says so", () => {

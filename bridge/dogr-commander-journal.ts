@@ -42,6 +42,9 @@ export interface DogrAnswer {
   readonly said: readonly string[];
 }
 
+/** What `agent_answer` and `agent_stop` did. */
+export type DogrDecision = "allowed" | "refused" | "interrupted" | "stopped";
+
 /**
  * What a part is, for a client that draws cards. Kinds and fields are only ever added: a client draws the part's plain text for a kind
  * it does not know. A text cut here ends in `…`; the two long ones say it with `truncated`.
@@ -75,10 +78,24 @@ export type DogrContent =
   | { readonly kind: "ask"; readonly questions: readonly DogrQuestion[]; readonly over?: "user" | "alone"; readonly failed?: string }
   /** The answers to them. `alone`: dgrm sent what was recommended, because nobody answered within `after`. */
   | { readonly kind: "answer"; readonly by: "user" | "alone"; readonly after?: string; readonly answers: readonly DogrAnswer[] }
-  /** Any other tool call. */
-  | { readonly kind: "step"; readonly task?: string; readonly why?: string; readonly outcome?: string }
-  /** A tool call that did not do what it was called for. */
-  | { readonly kind: "failed"; readonly line: string; readonly task?: string }
+  /**
+   * Any other tool call. `branch` and `tag` are what it is about, `did` is what was decided about an agent: the same facts as in the part's
+   * sentence, for a client that writes the sentence in another language.
+   */
+  | {
+      readonly kind: "step";
+      readonly task?: string;
+      readonly why?: string;
+      readonly outcome?: string;
+      readonly branch?: string;
+      readonly tag?: string;
+      readonly did?: DogrDecision;
+    }
+  /**
+   * A tool call that did not do what it was called for. `undone`: nothing broke, dgrm left it undone and says why, mostly because the user
+   * refused it; without the mark it is an error.
+   */
+  | { readonly kind: "failed"; readonly line: string; readonly task?: string; readonly undone?: true }
   /** The model stopped with this error, or was interrupted. */
   | { readonly kind: "stopped"; readonly how: "error" | "aborted" };
 
@@ -292,6 +309,24 @@ function stepText(name: string, args: JsonObject): string | undefined {
   }
 }
 
+/** What a step's sentence is about. */
+type StepFacts = Pick<Extract<DogrContent, { kind: "step" }>, "branch" | "tag" | "did">;
+
+/** The facts in the sentence of {@link stepText}, as fields; empty for a tool of somebody else, whose arguments can mean anything. */
+function stepFacts(name: string, args: JsonObject): StepFacts {
+  switch (name) {
+    case "agent_answer": return { did: args.allow === true ? "allowed" : "refused" };
+    case "agent_stop": return { did: args.how === "interrupt" ? "interrupted" : "stopped" };
+    case "worktree_add":
+    case "worktree_remove":
+    case "branch_add":
+    case "branch_switch": return present({ branch: line(args.branch) });
+    case "git_push": return present({ tag: line(args.tag) });
+    case "tag_add": return present({ tag: line(args.name) });
+    default: return {};
+  }
+}
+
 /** Parses a text that should be JSON. */
 function jsonOf(text: string): JsonValue | undefined {
   try {
@@ -390,16 +425,17 @@ export function createCommanderReducer(): RowReducer {
       part.summary = summary;
       part.call = { kind: "other", name, summary };
     }
-    part.dogr = present({ kind: "step" as const, task, why: short(args.why) ?? short(args.reason) });
+    part.dogr = present({ kind: "step" as const, task, why: short(args.why) ?? short(args.reason), ...stepFacts(name, args) });
   }
 
   /** Adds what the result of a call says. */
   function drawResult({ name, part }: Call, text: string, isError: boolean): void {
     const dogr = part.dogr;
-    const failed = isError || NOT_DONE.test(text) ? (line(firstLine(text)) ?? "The tool failed.") : undefined;
+    const undone = NOT_DONE.test(text);
+    const failed = isError || undone ? (line(firstLine(text)) ?? "The tool failed.") : undefined;
     if (failed !== undefined) {
       if (dogr?.kind === "dispatch" || dogr?.kind === "ask") part.dogr = { ...dogr, failed };
-      else part.dogr = present({ kind: "failed" as const, line: failed, task: dogr?.kind === "step" ? dogr.task : undefined });
+      else part.dogr = present({ kind: "failed" as const, line: failed, task: dogr?.kind === "step" ? dogr.task : undefined, undone: undone ? (true as const) : undefined });
       asked = asked.filter((one) => one.part !== part);
       return;
     }

@@ -1,0 +1,899 @@
+{
+ "made": "Requests as bridge/dogr-commander-reply.ts sent them, and what dgrm's own AskFile (dogr-pi-commander src/phone.ts and src/reply.ts at 0b70e13, 0.9.27) made of each: `dgrm` holds the file it found and the move it carried out, `file` its ask.json after that. Run once in a temporary folder, without a window or a model.",
+ "token": "made-up-token",
+ "steps": [
+  {
+   "name": "touch",
+   "request": "00000000-0000-4000-8000-000000000001",
+   "wish": {
+    "touch": true
+   },
+   "outcome": {
+    "outcome": "taken"
+   },
+   "dgrm": [
+    {
+     "written": {
+      "schema": "dogr-pi-commander.reply/1",
+      "at": 1798372333449,
+      "token": "made-up-token",
+      "ask": "4e307d21-5fa1-47ae-b903-9124ddbb26ff",
+      "touch": true
+     }
+    },
+    {
+     "move": {
+      "kind": "touch"
+     },
+     "request": "00000000-0000-4000-8000-000000000001"
+    }
+   ],
+   "file": {
+    "schema": "dogr-pi-commander.ask/1",
+    "token": "made-up-token",
+    "open": {
+     "id": "4e307d21-5fa1-47ae-b903-9124ddbb26ff",
+     "kind": "card",
+     "title": "Push",
+     "message": "Made up",
+     "buttons": [
+      {
+       "label": "Yes",
+       "phone": true
+      },
+      {
+       "label": "Always allow",
+       "phone": false
+      },
+      {
+       "label": "No",
+       "phone": true
+      }
+     ]
+    },
+    "closed": [],
+    "replies": [
+     {
+      "request": "00000000-0000-4000-8000-000000000001",
+      "outcome": "taken"
+     }
+    ]
+   }
+  },
+  {
+   "name": "always",
+   "request": "00000000-0000-4000-8000-000000000002",
+   "wish": {
+    "button": 1
+   },
+   "outcome": {
+    "outcome": "refused",
+    "why": "computer"
+   },
+   "dgrm": [],
+   "file": {
+    "schema": "dogr-pi-commander.ask/1",
+    "token": "made-up-token",
+    "open": {
+     "id": "4e307d21-5fa1-47ae-b903-9124ddbb26ff",
+     "kind": "card",
+     "title": "Push",
+     "message": "Made up",
+     "buttons": [
+      {
+       "label": "Yes",
+       "phone": true
+      },
+      {
+       "label": "Always allow",
+       "phone": false
+      },
+      {
+       "label": "No",
+       "phone": true
+      }
+     ]
+    },
+    "closed": [],
+    "replies": [
+     {
+      "request": "00000000-0000-4000-8000-000000000001",
+      "outcome": "taken"
+     }
+    ]
+   }
+  },
+  {
+   "name": "yes",
+   "request": "00000000-0000-4000-8000-000000000003",
+   "wish": {
+    "button": 0
+   },
+   "outcome": {
+    "outcome": "taken"
+   },
+   "dgrm": [
+    {
+     "written": {
+      "schema": "dogr-pi-commander.reply/1",
+      "at": 1798372333865,
+      "token": "made-up-token",
+      "ask": "4e307d21-5fa1-47ae-b903-9124ddbb26ff",
+      "button": 0
+     }
+    },
+    {
+     "move": {
+      "kind": "card",
+      "button": 0
+     },
+     "request": "00000000-0000-4000-8000-000000000003"
+    }
+   ],
+   "file": {
+    "schema": "dogr-pi-commander.ask/1",
+    "token": "made-up-token",
+    "open": {
+     "id": "4c79f8ac-ee92-48ce-b33a-59e5e04e8e93",
+     "kind": "card",
+     "title": "Plugin",
+     "message": "Made up",
+     "buttons": [
+      {
+       "label": "Yes",
+       "phone": false
+      },
+      {
+       "label": "No",
+       "phone": false
+      }
+     ]
+    },
+    "closed": [
+     {
+      "id": "4e307d21-5fa1-47ae-b903-9124ddbb26ff",
+      "how": "phone",
+      "request": "00000000-0000-4000-8000-000000000003",
+      "button": 0
+     }
+    ],
+    "replies": [
+     {
+      "request": "00000000-0000-4000-8000-000000000001",
+      "outcome": "taken"
+     },
+     {
+      "request": "00000000-0000-4000-8000-000000000003",
+      "outcome": "taken"
+     }
+    ]
+   }
+  },
+  {
+   "name": "yes again",
+   "request": "00000000-0000-4000-8000-000000000003",
+   "wish": {
+    "button": 0
+   },
+   "outcome": {
+    "outcome": "taken"
+   },
+   "dgrm": [],
+   "file": {
+    "schema": "dogr-pi-commander.ask/1",
+    "token": "made-up-token",
+    "open": {
+     "id": "4c79f8ac-ee92-48ce-b33a-59e5e04e8e93",
+     "kind": "card",
+     "title": "Plugin",
+     "message": "Made up",
+     "buttons": [
+      {
+       "label": "Yes",
+       "phone": false
+      },
+      {
+       "label": "No",
+       "phone": false
+      }
+     ]
+    },
+    "closed": [
+     {
+      "id": "4e307d21-5fa1-47ae-b903-9124ddbb26ff",
+      "how": "phone",
+      "request": "00000000-0000-4000-8000-000000000003",
+      "button": 0
+     }
+    ],
+    "replies": [
+     {
+      "request": "00000000-0000-4000-8000-000000000001",
+      "outcome": "taken"
+     },
+     {
+      "request": "00000000-0000-4000-8000-000000000003",
+      "outcome": "taken"
+     }
+    ]
+   }
+  },
+  {
+   "name": "another phone",
+   "request": "00000000-0000-4000-8000-000000000004",
+   "wish": {
+    "button": 2
+   },
+   "outcome": {
+    "outcome": "refused",
+    "why": "closed",
+    "how": "phone",
+    "button": 0
+   },
+   "dgrm": [],
+   "file": {
+    "schema": "dogr-pi-commander.ask/1",
+    "token": "made-up-token",
+    "open": {
+     "id": "4c79f8ac-ee92-48ce-b33a-59e5e04e8e93",
+     "kind": "card",
+     "title": "Plugin",
+     "message": "Made up",
+     "buttons": [
+      {
+       "label": "Yes",
+       "phone": false
+      },
+      {
+       "label": "No",
+       "phone": false
+      }
+     ]
+    },
+    "closed": [
+     {
+      "id": "4e307d21-5fa1-47ae-b903-9124ddbb26ff",
+      "how": "phone",
+      "request": "00000000-0000-4000-8000-000000000003",
+      "button": 0
+     }
+    ],
+    "replies": [
+     {
+      "request": "00000000-0000-4000-8000-000000000001",
+      "outcome": "taken"
+     },
+     {
+      "request": "00000000-0000-4000-8000-000000000003",
+      "outcome": "taken"
+     }
+    ]
+   }
+  },
+  {
+   "name": "plugin touch",
+   "request": "00000000-0000-4000-8000-000000000005",
+   "wish": {
+    "touch": true
+   },
+   "outcome": {
+    "outcome": "refused",
+    "why": "computer"
+   },
+   "dgrm": [
+    {
+     "written": {
+      "schema": "dogr-pi-commander.reply/1",
+      "at": 1798372334134,
+      "token": "made-up-token",
+      "ask": "4c79f8ac-ee92-48ce-b33a-59e5e04e8e93",
+      "touch": true
+     }
+    }
+   ],
+   "file": {
+    "schema": "dogr-pi-commander.ask/1",
+    "token": "made-up-token",
+    "open": {
+     "id": "4c79f8ac-ee92-48ce-b33a-59e5e04e8e93",
+     "kind": "card",
+     "title": "Plugin",
+     "message": "Made up",
+     "buttons": [
+      {
+       "label": "Yes",
+       "phone": false
+      },
+      {
+       "label": "No",
+       "phone": false
+      }
+     ]
+    },
+    "closed": [
+     {
+      "id": "4e307d21-5fa1-47ae-b903-9124ddbb26ff",
+      "how": "phone",
+      "request": "00000000-0000-4000-8000-000000000003",
+      "button": 0
+     }
+    ],
+    "replies": [
+     {
+      "request": "00000000-0000-4000-8000-000000000001",
+      "outcome": "taken"
+     },
+     {
+      "request": "00000000-0000-4000-8000-000000000003",
+      "outcome": "taken"
+     },
+     {
+      "request": "00000000-0000-4000-8000-000000000005",
+      "outcome": "refused",
+      "why": "computer"
+     }
+    ]
+   }
+  },
+  {
+   "name": "never written",
+   "request": "00000000-0000-4000-8000-000000000006",
+   "wish": {
+    "touch": true
+   },
+   "outcome": {
+    "outcome": "refused",
+    "why": "unknown"
+   },
+   "dgrm": [
+    {
+     "written": {
+      "schema": "dogr-pi-commander.reply/1",
+      "at": 1798372334290,
+      "token": "made-up-token",
+      "ask": "made-up",
+      "touch": true
+     }
+    }
+   ],
+   "file": {
+    "schema": "dogr-pi-commander.ask/1",
+    "token": "made-up-token",
+    "open": {
+     "id": "4c79f8ac-ee92-48ce-b33a-59e5e04e8e93",
+     "kind": "card",
+     "title": "Plugin",
+     "message": "Made up",
+     "buttons": [
+      {
+       "label": "Yes",
+       "phone": false
+      },
+      {
+       "label": "No",
+       "phone": false
+      }
+     ]
+    },
+    "closed": [
+     {
+      "id": "4e307d21-5fa1-47ae-b903-9124ddbb26ff",
+      "how": "phone",
+      "request": "00000000-0000-4000-8000-000000000003",
+      "button": 0
+     }
+    ],
+    "replies": [
+     {
+      "request": "00000000-0000-4000-8000-000000000001",
+      "outcome": "taken"
+     },
+     {
+      "request": "00000000-0000-4000-8000-000000000003",
+      "outcome": "taken"
+     },
+     {
+      "request": "00000000-0000-4000-8000-000000000005",
+      "outcome": "refused",
+      "why": "computer"
+     },
+     {
+      "request": "00000000-0000-4000-8000-000000000006",
+      "outcome": "refused",
+      "why": "unknown"
+     }
+    ]
+   }
+  },
+  {
+   "name": "answered at the computer",
+   "request": "00000000-0000-4000-8000-000000000007",
+   "wish": {
+    "button": 0
+   },
+   "outcome": {
+    "outcome": "refused",
+    "why": "closed",
+    "how": "computer",
+    "button": 1
+   },
+   "dgrm": [],
+   "file": {
+    "schema": "dogr-pi-commander.ask/1",
+    "token": "made-up-token",
+    "open": {
+     "id": "aa18aa15-71d4-4aba-8b31-8202149cb56e",
+     "kind": "form",
+     "aside": true,
+     "questions": [
+      {
+       "id": "fa8390e1-9cd1-44cd-ae9e-4d19aa7e3129",
+       "topic": "A",
+       "question": "Which?",
+       "several": false,
+       "options": [
+        {
+         "label": "a one",
+         "what": "One.",
+         "pros": [],
+         "cons": []
+        },
+        {
+         "label": "a two",
+         "what": "Two.",
+         "pros": [],
+         "cons": []
+        }
+       ]
+      },
+      {
+       "id": "e1ff40c3-a411-4dcb-bcec-aedf29906bcf",
+       "topic": "B",
+       "question": "Which ones?",
+       "several": true,
+       "options": [
+        {
+         "label": "b one",
+         "what": "One.",
+         "pros": [],
+         "cons": []
+        },
+        {
+         "label": "b two",
+         "what": "Two.",
+         "pros": [],
+         "cons": []
+        }
+       ]
+      }
+     ]
+    },
+    "closed": [
+     {
+      "id": "4e307d21-5fa1-47ae-b903-9124ddbb26ff",
+      "how": "phone",
+      "request": "00000000-0000-4000-8000-000000000003",
+      "button": 0
+     },
+     {
+      "id": "4c79f8ac-ee92-48ce-b33a-59e5e04e8e93",
+      "how": "computer",
+      "button": 1
+     }
+    ],
+    "replies": [
+     {
+      "request": "00000000-0000-4000-8000-000000000001",
+      "outcome": "taken"
+     },
+     {
+      "request": "00000000-0000-4000-8000-000000000003",
+      "outcome": "taken"
+     },
+     {
+      "request": "00000000-0000-4000-8000-000000000005",
+      "outcome": "refused",
+      "why": "computer"
+     },
+     {
+      "request": "00000000-0000-4000-8000-000000000006",
+      "outcome": "refused",
+      "why": "unknown"
+     }
+    ]
+   }
+  },
+  {
+   "name": "two for one",
+   "request": "00000000-0000-4000-8000-000000000008",
+   "wish": {
+    "answers": [
+     {
+      "question": "fa8390e1-9cd1-44cd-ae9e-4d19aa7e3129",
+      "chosen": [
+       0,
+       1
+      ]
+     },
+     {
+      "question": "e1ff40c3-a411-4dcb-bcec-aedf29906bcf",
+      "chosen": []
+     }
+    ]
+   },
+   "outcome": {
+    "outcome": "refused",
+    "why": "unfit"
+   },
+   "dgrm": [
+    {
+     "written": {
+      "schema": "dogr-pi-commander.reply/1",
+      "at": 1798372335006,
+      "token": "made-up-token",
+      "ask": "aa18aa15-71d4-4aba-8b31-8202149cb56e",
+      "answers": [
+       {
+        "question": "fa8390e1-9cd1-44cd-ae9e-4d19aa7e3129",
+        "chosen": [
+         0,
+         1
+        ]
+       },
+       {
+        "question": "e1ff40c3-a411-4dcb-bcec-aedf29906bcf",
+        "chosen": []
+       }
+      ]
+     }
+    }
+   ],
+   "file": {
+    "schema": "dogr-pi-commander.ask/1",
+    "token": "made-up-token",
+    "open": {
+     "id": "aa18aa15-71d4-4aba-8b31-8202149cb56e",
+     "kind": "form",
+     "aside": true,
+     "questions": [
+      {
+       "id": "fa8390e1-9cd1-44cd-ae9e-4d19aa7e3129",
+       "topic": "A",
+       "question": "Which?",
+       "several": false,
+       "options": [
+        {
+         "label": "a one",
+         "what": "One.",
+         "pros": [],
+         "cons": []
+        },
+        {
+         "label": "a two",
+         "what": "Two.",
+         "pros": [],
+         "cons": []
+        }
+       ]
+      },
+      {
+       "id": "e1ff40c3-a411-4dcb-bcec-aedf29906bcf",
+       "topic": "B",
+       "question": "Which ones?",
+       "several": true,
+       "options": [
+        {
+         "label": "b one",
+         "what": "One.",
+         "pros": [],
+         "cons": []
+        },
+        {
+         "label": "b two",
+         "what": "Two.",
+         "pros": [],
+         "cons": []
+        }
+       ]
+      }
+     ]
+    },
+    "closed": [
+     {
+      "id": "4e307d21-5fa1-47ae-b903-9124ddbb26ff",
+      "how": "phone",
+      "request": "00000000-0000-4000-8000-000000000003",
+      "button": 0
+     },
+     {
+      "id": "4c79f8ac-ee92-48ce-b33a-59e5e04e8e93",
+      "how": "computer",
+      "button": 1
+     }
+    ],
+    "replies": [
+     {
+      "request": "00000000-0000-4000-8000-000000000001",
+      "outcome": "taken"
+     },
+     {
+      "request": "00000000-0000-4000-8000-000000000003",
+      "outcome": "taken"
+     },
+     {
+      "request": "00000000-0000-4000-8000-000000000005",
+      "outcome": "refused",
+      "why": "computer"
+     },
+     {
+      "request": "00000000-0000-4000-8000-000000000006",
+      "outcome": "refused",
+      "why": "unknown"
+     },
+     {
+      "request": "00000000-0000-4000-8000-000000000008",
+      "outcome": "refused",
+      "why": "unfit"
+     }
+    ]
+   }
+  },
+  {
+   "name": "one missing",
+   "request": "00000000-0000-4000-8000-000000000009",
+   "wish": {
+    "answers": [
+     {
+      "question": "fa8390e1-9cd1-44cd-ae9e-4d19aa7e3129",
+      "chosen": [
+       0
+      ]
+     }
+    ]
+   },
+   "outcome": {
+    "outcome": "refused",
+    "why": "unfit"
+   },
+   "dgrm": [
+    {
+     "written": {
+      "schema": "dogr-pi-commander.reply/1",
+      "at": 1798372335269,
+      "token": "made-up-token",
+      "ask": "aa18aa15-71d4-4aba-8b31-8202149cb56e",
+      "answers": [
+       {
+        "question": "fa8390e1-9cd1-44cd-ae9e-4d19aa7e3129",
+        "chosen": [
+         0
+        ]
+       }
+      ]
+     }
+    }
+   ],
+   "file": {
+    "schema": "dogr-pi-commander.ask/1",
+    "token": "made-up-token",
+    "open": {
+     "id": "aa18aa15-71d4-4aba-8b31-8202149cb56e",
+     "kind": "form",
+     "aside": true,
+     "questions": [
+      {
+       "id": "fa8390e1-9cd1-44cd-ae9e-4d19aa7e3129",
+       "topic": "A",
+       "question": "Which?",
+       "several": false,
+       "options": [
+        {
+         "label": "a one",
+         "what": "One.",
+         "pros": [],
+         "cons": []
+        },
+        {
+         "label": "a two",
+         "what": "Two.",
+         "pros": [],
+         "cons": []
+        }
+       ]
+      },
+      {
+       "id": "e1ff40c3-a411-4dcb-bcec-aedf29906bcf",
+       "topic": "B",
+       "question": "Which ones?",
+       "several": true,
+       "options": [
+        {
+         "label": "b one",
+         "what": "One.",
+         "pros": [],
+         "cons": []
+        },
+        {
+         "label": "b two",
+         "what": "Two.",
+         "pros": [],
+         "cons": []
+        }
+       ]
+      }
+     ]
+    },
+    "closed": [
+     {
+      "id": "4e307d21-5fa1-47ae-b903-9124ddbb26ff",
+      "how": "phone",
+      "request": "00000000-0000-4000-8000-000000000003",
+      "button": 0
+     },
+     {
+      "id": "4c79f8ac-ee92-48ce-b33a-59e5e04e8e93",
+      "how": "computer",
+      "button": 1
+     }
+    ],
+    "replies": [
+     {
+      "request": "00000000-0000-4000-8000-000000000001",
+      "outcome": "taken"
+     },
+     {
+      "request": "00000000-0000-4000-8000-000000000003",
+      "outcome": "taken"
+     },
+     {
+      "request": "00000000-0000-4000-8000-000000000005",
+      "outcome": "refused",
+      "why": "computer"
+     },
+     {
+      "request": "00000000-0000-4000-8000-000000000006",
+      "outcome": "refused",
+      "why": "unknown"
+     },
+     {
+      "request": "00000000-0000-4000-8000-000000000008",
+      "outcome": "refused",
+      "why": "unfit"
+     },
+     {
+      "request": "00000000-0000-4000-8000-000000000009",
+      "outcome": "refused",
+      "why": "unfit"
+     }
+    ]
+   }
+  },
+  {
+   "name": "form",
+   "request": "00000000-0000-4000-8000-000000000010",
+   "wish": {
+    "answers": [
+     {
+      "question": "e1ff40c3-a411-4dcb-bcec-aedf29906bcf",
+      "chosen": [
+       0,
+       1
+      ],
+      "own": "and\nmore"
+     },
+     {
+      "question": "fa8390e1-9cd1-44cd-ae9e-4d19aa7e3129",
+      "chosen": [
+       1
+      ]
+     }
+    ]
+   },
+   "outcome": {
+    "outcome": "taken"
+   },
+   "dgrm": [
+    {
+     "written": {
+      "schema": "dogr-pi-commander.reply/1",
+      "at": 1798372335532,
+      "token": "made-up-token",
+      "ask": "aa18aa15-71d4-4aba-8b31-8202149cb56e",
+      "answers": [
+       {
+        "question": "e1ff40c3-a411-4dcb-bcec-aedf29906bcf",
+        "chosen": [
+         0,
+         1
+        ],
+        "own": "and\nmore"
+       },
+       {
+        "question": "fa8390e1-9cd1-44cd-ae9e-4d19aa7e3129",
+        "chosen": [
+         1
+        ]
+       }
+      ]
+     }
+    },
+    {
+     "move": {
+      "kind": "form",
+      "answers": [
+       {
+        "chosen": [
+         "a two"
+        ]
+       },
+       {
+        "chosen": [
+         "b one",
+         "b two"
+        ],
+        "own": "and more"
+       }
+      ]
+     },
+     "request": "00000000-0000-4000-8000-000000000010"
+    }
+   ],
+   "file": {
+    "schema": "dogr-pi-commander.ask/1",
+    "token": "made-up-token",
+    "closed": [
+     {
+      "id": "4e307d21-5fa1-47ae-b903-9124ddbb26ff",
+      "how": "phone",
+      "request": "00000000-0000-4000-8000-000000000003",
+      "button": 0
+     },
+     {
+      "id": "4c79f8ac-ee92-48ce-b33a-59e5e04e8e93",
+      "how": "computer",
+      "button": 1
+     },
+     {
+      "id": "aa18aa15-71d4-4aba-8b31-8202149cb56e",
+      "how": "phone",
+      "request": "00000000-0000-4000-8000-000000000010"
+     }
+    ],
+    "replies": [
+     {
+      "request": "00000000-0000-4000-8000-000000000001",
+      "outcome": "taken"
+     },
+     {
+      "request": "00000000-0000-4000-8000-000000000003",
+      "outcome": "taken"
+     },
+     {
+      "request": "00000000-0000-4000-8000-000000000005",
+      "outcome": "refused",
+      "why": "computer"
+     },
+     {
+      "request": "00000000-0000-4000-8000-000000000006",
+      "outcome": "refused",
+      "why": "unknown"
+     },
+     {
+      "request": "00000000-0000-4000-8000-000000000008",
+      "outcome": "refused",
+      "why": "unfit"
+     },
+     {
+      "request": "00000000-0000-4000-8000-000000000009",
+      "outcome": "refused",
+      "why": "unfit"
+     },
+     {
+      "request": "00000000-0000-4000-8000-000000000010",
+      "outcome": "taken"
+     }
+    ]
+   }
+  }
+ ]
+}

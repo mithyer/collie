@@ -263,6 +263,7 @@ export function stampCommanderRoute(source: string): string {
     importAnchor,
     `// Dogr commander: the routes' answers.
 import { commanderTextRefusal } from "./dogr-commander-box.ts";
+import { dogrCommanderReplyRoute } from "./dogr-commander-reply-route.ts";
 import { dogrCommanderAskRoute, dogrCommandersRoute } from "./dogr-commander-route.ts";
 ${importAnchor}`,
     file,
@@ -286,6 +287,14 @@ ${importAnchor}`,
       const asking = await caller.resolve();
       if (asking instanceof Response) return asking;
       return dogrCommanderAskRoute(asking.herdr, url.searchParams.get("pane"), cfg.redact);
+    }
+    // Dogr commander: an answer to it, which needs a device that may write.
+    if (pathname === "/api/dogr/commander/ask" && req.method === "POST") {
+      const unwritten = caller.gate("write");
+      if (unwritten) return unwritten;
+      const answering = await caller.resolve();
+      if (answering instanceof Response) return answering;
+      return dogrCommanderReplyRoute(answering.herdr, req, url.searchParams.get("pane"), { audit: caller.audit, device: caller.device(), session: answering.name });
     }
 
 ${routeAnchor}`,
@@ -351,8 +360,8 @@ ${anchor}`,
 }
 
 /**
- * Lets the two reads cross a crew link, for a GET alone, and as reads (so they are also tried against a member that was quiet for a
- * while).
+ * Lets the two reads and the answer cross a crew link. The reads cross for a GET alone, and as reads, so they are also tried against a
+ * member that was quiet for a while. The answer is a write, with a line of its own in the lead's audit.
  * @param source Upstream bridge/crew/forward.ts.
  * @returns The stamped source.
  */
@@ -367,12 +376,53 @@ export function stampCommanderForward(source: string): string {
 ];`,
     file,
   );
-  return replaceOnce(
+  const crossing = replaceOnce(
     listed,
+    "  if (FORWARDABLE.some((re) => re.test(route))) return true;",
+    `  if (FORWARDABLE.some((re) => re.test(route))) return true;
+  // Dogr commander: an answer to what one of the member's commanders asks. No other method crosses on that route.
+  if (method === "POST" && route === "dogr/commander/ask") return true;`,
+    file,
+  );
+  const judged = replaceOnce(
+    crossing,
     '  if (route === "accounts") return "read";',
     `  if (route === "accounts") return "read";
-  // Dogr commander: neither read changes anything on the member.
-  if (route === "dogr/commanders" || route === "dogr/commander/ask") return "read";`,
+  // Dogr commander: neither read changes anything on the member; an answer does.
+  if (route === "dogr/commanders" || (route === "dogr/commander/ask" && method === "GET")) return "read";`,
+    file,
+  );
+  const audited = replaceOnce(
+    judged,
+    '  if (route === "accounts") return null;',
+    `  if (route === "accounts") return null;
+  // Dogr commander: the member writes the same name for an answer (bridge/dogr-commander-reply-route.ts); a look at the question is a read.
+  if (route === "dogr/commander/ask") return method === "GET" ? null : "commander.answer";`,
+    file,
+  );
+  const named = replaceOnce(
+    audited,
+    "/** The pane id a route addresses, for the lead's own audit line. `undefined` for tab/workspace. */",
+    `// Dogr commander: an answer names its pane in the query, not in the route.
+function answeredPane(route: string, method: string, url: URL): string | undefined {
+  return route === "dogr/commander/ask" && method === "POST" ? (url.searchParams.get("pane") ?? undefined) : undefined;
+}
+
+/** The pane id a route addresses, for the lead's own audit line. \`undefined\` for tab/workspace. */`,
+    file,
+  );
+  const refused = replaceOnce(
+    named,
+    "        const paneId = forwardPaneId(route) ?? (ASK_ROUTE.test(route) ? await askPaneOf(req) : undefined);",
+    `        // Dogr commander: the pane of an answer that is refused before the dial.
+        const paneId = forwardPaneId(route) ?? answeredPane(route, req.method, url) ?? (ASK_ROUTE.test(route) ? await askPaneOf(req) : undefined);`,
+    file,
+  );
+  return replaceOnce(
+    refused,
+    "  const paneId = forwardPaneId(route) ?? askPane;",
+    `  // Dogr commander: the pane of an answer.
+  const paneId = forwardPaneId(route) ?? answeredPane(route, req.method, url) ?? askPane;`,
     file,
   );
 }

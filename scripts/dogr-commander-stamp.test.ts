@@ -8,6 +8,7 @@ import { ActivityLedger } from "../bridge/activity.ts";
 import { AuditLog } from "../bridge/audit.ts";
 import { loadConfig } from "../bridge/config.ts";
 import { member } from "../bridge/crew/fixtures.ts";
+import { WRITE_BUDGET_MS } from "../bridge/crew/peer-client.ts";
 import { CrewRegistry } from "../bridge/crew/registry.ts";
 import { COMMANDER_WORDS, commanderSendStatus } from "../bridge/dogr-commander-box.ts";
 import type { DirectedBy } from "../bridge/dogr-commander-quiet.ts";
@@ -861,6 +862,12 @@ describe("the route, after the stamp", () => {
   const forwarded: string[] = [];
   /** How often the session's core was asked. */
   let asked = 0;
+  /** The lines of the audit. */
+  const audited: string[] = [];
+  /** The address of the same server where only the device `phone` may write. */
+  let strict = "";
+  /** What that server does with a request of its lead. */
+  let fromLead: (req: Request, url: URL) => Promise<Response> = () => Promise.reject(new Error("no crew surface"));
 
   beforeAll(async () => {
     // SAFETY: both copies are the same modules with the stamps in them, which change no exported type.
@@ -895,7 +902,7 @@ describe("the route, after the stamp", () => {
     await crewLead.sweep();
     const pairing = new PairingStore(filePairingIo(state));
     token = (await pairing.enrolApproved("phone")).token;
-    const server = startServer({
+    const options: Parameters<typeof startServer>[0] = {
       cfg,
       registry: new SessionRegistry({ configRoot: state, primarySocketPath: join(state, "herdr.sock"), factory: parts, multiSession: false }),
       push: new Push(cfg),
@@ -903,7 +910,7 @@ describe("the route, after the stamp", () => {
       notifyPrefs: new NotifyPrefsStore(cfg),
       updateMonitor: stub<UpdateMonitor>({}),
       version: "1.0.0",
-      audit: new AuditLog(() => undefined),
+      audit: new AuditLog((line) => void audited.push(line)),
       activity: new ActivityLedger(cfg),
       crew: { mode: "lead", peerServesBrowser: false, conflict: null, trickReads: false },
       notifyRules: new RulesStore(cfg),
@@ -911,9 +918,22 @@ describe("the route, after the stamp", () => {
       crewRouter: () => () => Promise.resolve(null),
       crewLead,
       pairing,
+    };
+    const server = startServer(options);
+    const guarded = startServer({
+      ...options,
+      cfg: { ...cfg, deviceHeader: "x-device", deviceAllowlist: ["phone"] },
+      crewRouter: ({ dispatch }) => {
+        if (dispatch !== undefined) fromLead = (req, url) => dispatch(req, url, "desk");
+        return () => Promise.resolve(null);
+      },
     });
+    strict = `http://127.0.0.1:${String(guarded.port)}/api/dogr/commander/ask?pane=t1`;
     base = `http://127.0.0.1:${String(server.port)}/api/dogr/commanders`;
-    stop = () => void server.stop(true);
+    stop = () => {
+      void server.stop(true);
+      void guarded.stop(true);
+    };
   });
 
   afterAll(() => stop());
@@ -977,6 +997,60 @@ describe("the route, after the stamp", () => {
     expect(asked).toBe(before + 1);
   });
 
+  /** A body that is right; the scripted core has no commander, so nothing is written anywhere. */
+  const REPLY = JSON.stringify({ request: "00000000-0000-4000-9000-000000000001", ask: "made-up", button: 0 });
+
+  test("an answer needs the gate of a write, on this computer and for a member's lead", async () => {
+    const url = `${base.replace("/commanders", "/commander/ask")}?pane=t1`;
+    const post = (to: string, headers: Record<string, string>) => fetch(to, { method: "POST", headers, body: REPLY });
+    const paired = { authorization: `Bearer ${token}` };
+    const before = asked;
+    expect((await post(url, {})).status).toBe(403);
+    // A device that may only read gets the question, and no answer through.
+    expect((await post(strict, { ...paired, "x-device": "tablet" })).status).toBe(403);
+    expect(asked).toBe(before);
+    expect((await fetch(strict, { headers: { ...paired, "x-device": "tablet" } })).status).toBe(404);
+    for (const [to, headers] of [[url, paired], [strict, { ...paired, "x-device": "phone" }]] as const) {
+      const response = await post(to, headers);
+      expect([response.status, await response.json()]).toEqual([404, { code: "no_commander" }]);
+    }
+    expect(asked).toBe(before + 3);
+    // The same on a member, which has its own list of devices.
+    const asLead = (method: string, device: string) =>
+      fromLead(new Request(strict, { method, headers: { "x-crew-device": device }, body: method === "POST" ? REPLY : null }), new URL(strict));
+    expect([(await asLead("POST", "tablet")).status, asked]).toEqual([403, before + 3]);
+    expect([(await asLead("GET", "tablet")).status, (await asLead("POST", "phone")).status, asked]).toEqual([404, 404, before + 5]);
+  });
+
+  test("an answer crosses the crew link as a write, and the lead notes it with its pane", async () => {
+    const url = `${base.replace("/commanders", "/commander/ask")}?pane=t1&host=laptop`;
+    const headers = { authorization: `Bearer ${token}` };
+    const before = asked;
+    audited.length = 0;
+    const kept = forwarded.length;
+    expect((await fetch(url, { method: "POST", headers, body: REPLY })).status).toBe(200);
+    expect(forwarded.slice(kept)).toEqual(["POST dogr/commander/ask"]);
+    expect(audited).toHaveLength(1);
+    expect(JSON.parse(audited[0] ?? "")).toMatchObject({ action: "commander.answer", host: "laptop", paneId: "t1", device: "phone", detail: { forwarded: "http 200" } });
+    expect(audited[0]).not.toContain("made-up");
+    // A look at the question is not noted, and nothing else crosses.
+    expect((await fetch(url, { headers })).status).toBe(200);
+    for (const method of ["PUT", "DELETE", "PATCH"]) expect((await fetch(url, { method, headers })).status).toBeGreaterThanOrEqual(400);
+    expect(forwarded.splice(kept)).toEqual(["POST dogr/commander/ask", "GET dogr/commander/ask"]);
+    expect([audited.length, asked]).toEqual([1, before]);
+  });
+
+  test("an answer to a member that is out of reach is refused before the dial, with its pane in the lead's note", async () => {
+    // SAFETY: as above.
+    const { forwardToPeer } = (await import(join(copy, "bridge/crew/forward.ts"))) as typeof import("../bridge/crew/forward.ts");
+    type Deps = Parameters<typeof forwardToPeer>[2];
+    const entries: Parameters<NonNullable<Deps["audit"]>>[0][] = [];
+    const url = new URL("http://made.up/api/dogr/commander/ask?pane=t1&host=laptop");
+    const deps = stub<Deps>({ link: stub<Deps["link"]>({ memberId: "laptop" }), state: stub<Deps["state"]>({ memberId: "laptop", health: "unreachable", lastSeenAt: null }), audit: (entry) => void entries.push(entry) });
+    const response = await forwardToPeer(new Request(url, { method: "POST", body: REPLY }), url, deps);
+    expect([response.status, entries]).toEqual([503, [{ action: "commander.answer", host: "laptop", outcome: "refused", reason: "member_unreachable", by: "lead", paneId: "t1" }]]);
+  });
+
   test("the member takes the route for a GET alone, as a read", async () => {
     // SAFETY: as above.
     const { apiPathFor, budgetOf, crewRouteFor, forwardKind } = (await import(join(copy, "bridge/crew/forward.ts"))) as typeof import("../bridge/crew/forward.ts");
@@ -988,6 +1062,10 @@ describe("the route, after the stamp", () => {
     expect(forwardKind("dogr/commanders", "GET")).toBe("read");
     expect(budgetOf("read", "dogr/commanders")).toBeUndefined();
     expect([apiPathFor("dogr/commander/ask", "GET"), forwardKind("dogr/commander/ask", "GET")]).toEqual(["/api/dogr/commander/ask", "read"]);
+    // An answer has the time of a write; no other method crosses.
+    expect([apiPathFor("dogr/commander/ask", "POST"), forwardKind("dogr/commander/ask", "POST")]).toEqual(["/api/dogr/commander/ask", "write"]);
+    expect(budgetOf("write", "dogr/commander/ask")).toBe(WRITE_BUDGET_MS);
+    for (const method of ["PUT", "DELETE", "HEAD", undefined]) expect(apiPathFor("dogr/commander/ask", method)).toBeNull();
     // The other Dogr routes stay on the machine that answers the phone.
     for (const route of ["dogr/workspaces", "dogr/worktrees", "dogr/commanders/x", "dogr/commander", "dogr/commander/ask/x"]) expect(apiPathFor(route, "GET")).toBeNull();
   });

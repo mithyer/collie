@@ -45,6 +45,13 @@ const SESSION_ANCHORS = [
 
 /** Upstream lines the commander stamp needs around the texts for a commander and its agents' notifications, by file. */
 const COMMANDER_ANCHORS: readonly (readonly [string, string])[] = [
+	["bridge/crew/forward.ts", "  /^accounts$/,\n];"],
+	["bridge/crew/forward.ts", "  if (FORWARDABLE.some((re) => re.test(route))) return true;"],
+	["bridge/crew/forward.ts", '  if (route === "accounts") return "read";'],
+	["bridge/crew/forward.ts", '  if (route === "accounts") return null;'],
+	["bridge/crew/forward.ts", "/** The pane id a route addresses, for the lead's own audit line. `undefined` for tab/workspace. */"],
+	["bridge/crew/forward.ts", "        const paneId = forwardPaneId(route) ?? (ASK_ROUTE.test(route) ? await askPaneOf(req) : undefined);"],
+	["bridge/crew/forward.ts", "  const paneId = forwardPaneId(route) ?? askPane;"],
 	...SESSION_ANCHORS.map((anchor) => ["bridge/index.ts", anchor] as const),
 	["bridge/push.ts", 'import { renderKind, type GateRender, type RenderGate } from "./notify-rules.ts";'],
 	["bridge/push.ts", "  nameParts?: PushNameParts;\n}"],

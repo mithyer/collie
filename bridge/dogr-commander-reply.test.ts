@@ -1,0 +1,239 @@
+// Temporary folders and a stand-in for dgrm only. `replies.json` is what dgrm's own code made of the requests of this build, see its
+// field `made`.
+import { afterAll, expect, test } from "bun:test";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { LATEST_MS, parseReplyBody, REPLY_LARGEST, REPLY_TIMING, sendReply, type ReplyTiming } from "./dogr-commander-reply.ts";
+import { FIND_MS } from "./dogr-commander-reply-route.ts";
+import ASKS from "./fixtures/dogr-commander/asks.json";
+import REPLIES from "./fixtures/dogr-commander/replies.json";
+import { WRITE_BUDGET_MS } from "./crew/peer-client.ts";
+import type { JsonObject, JsonValue } from "./json.ts";
+
+const { token } = ASKS;
+const root = realpathSync(mkdtempSync(join(tmpdir(), "dogr-reply-")));
+const looking: Timer[] = [];
+afterAll(() => {
+  for (const timer of looking) clearInterval(timer);
+  rmSync(root, { recursive: true, force: true });
+});
+
+/** Short waits; the stand-in looks far more often than dgrm. */
+const SHORT: ReplyTiming = { wait: 250, back: 150 };
+
+let made = 0;
+/** The folder of a made-up commander with this file, as dgrm makes it. */
+function commander(file: JsonObject) {
+  const folder = join(root, String(made++), "dogr-pi-commander", "0123456789abcdef");
+  const replies = join(folder, "replies");
+  mkdirSync(replies, { recursive: true, mode: 0o700 });
+  /** Replaces `ask.json` in one step. */
+  const write = (next: JsonObject): void => {
+    writeFileSync(join(folder, "ask.json.new"), JSON.stringify(next), { mode: 0o600 });
+    renameSync(join(folder, "ask.json.new"), join(folder, "ask.json"));
+  };
+  write(file);
+  /** Requests as they were found, and what the stand-in answers with: the next file, or nothing. */
+  const found: JsonObject[] = [];
+  /** Looks for requests and takes them in as dgrm does: the mark first, then the request goes, then the mark. */
+  const look = (answer: (request: string, content: JsonObject) => JsonObject | undefined): void => {
+    looking.push(setInterval(() => {
+      for (const name of readdirSync(replies).filter((one) => one.endsWith(".json"))) {
+        const request = name.slice(0, -".json".length);
+        const mark = join(replies, `${request}.taken`);
+        try {
+          writeFileSync(mark, "", { flag: "wx" });
+        } catch {
+          continue;
+        }
+        const content: JsonObject = JSON.parse(readFileSync(join(replies, name), "utf8"));
+        unlinkSync(join(replies, name));
+        unlinkSync(mark);
+        found.push(content);
+        const next = answer(request, content);
+        if (next !== undefined) write(next);
+      }
+    }, 5));
+  };
+  return { place: { folder, token }, replies, write, look, found };
+}
+
+const id = (n: number): string => `00000000-0000-4000-9000-${String(n).padStart(12, "0")}`;
+const { card, form, local, plugin, permission, nothing, closed } = ASKS.files;
+/** The file after a request was taken. */
+const taken = (file: JsonObject, request: string): JsonObject => ({ ...file, replies: [{ request, outcome: "taken" }] });
+const refused = (file: JsonObject, request: string, why: string): JsonObject => ({ ...file, replies: [{ request, outcome: "refused", why }] });
+
+test("dgrm takes in what is written here, and what it says is understood", async () => {
+  let before: JsonObject = { ...REPLIES.steps[0]?.file, replies: undefined };
+  for (const { name, request, wish, outcome, dgrm, file } of REPLIES.steps) {
+    const { place, look, found, write } = commander(before);
+    look(() => file);
+    // What the user did at the computer before this step.
+    if (name === "answered at the computer") write(file);
+    const written = dgrm.flatMap((one) => ("written" in one && one.written !== undefined ? [one.written] : []));
+    const ask = written[0]?.ask ?? (name === "answered at the computer" ? file.closed.at(-1)?.id : REPLIES.steps[0]?.file.open?.id) ?? "";
+    // The body goes through the parser too, as it does on its way from a client.
+    const reply = parseReplyBody({ request, ask, ...wish });
+    if (reply === null) throw new Error(`${name} cannot be read`);
+    expect([name, JSON.stringify(await sendReply(place, reply, SHORT))]).toEqual([name, JSON.stringify(outcome)]);
+    // Only the time is another.
+    const untimed = (value: JsonValue) => JSON.stringify(value).replaceAll(/"at":\d+/gu, '"at":0');
+    expect([name, untimed(found)]).toEqual([name, untimed(written)]);
+    before = file;
+  }
+  // Nothing about the answers was made up here: a button, a form and a touch were really carried out.
+  const moves = REPLIES.steps.flatMap((step) => step.dgrm.flatMap((one) => ("move" in one && one.move !== undefined ? [one.move.kind] : [])));
+  expect(moves).toEqual(["touch", "card", "form"]);
+});
+
+test("a request is written for dgrm alone, and nothing stays behind", async () => {
+  const { place, replies } = commander(card);
+  const from = Date.now();
+  const sent = sendReply(place, { request: id(1), ask: card.open.id, wish: { button: 1 } }, SHORT);
+  await Bun.sleep(60);
+  expect(readdirSync(replies)).toEqual([`${id(1)}.json`]);
+  expect(statSync(join(replies, `${id(1)}.json`)).mode & 0o777).toBe(0o600);
+  const { at, ...rest } = JSON.parse(readFileSync(join(replies, `${id(1)}.json`), "utf8"));
+  expect(rest).toEqual({ schema: "dogr-pi-commander.reply/1", token, ask: card.open.id, button: 1 });
+  expect(at >= from && at <= Date.now()).toBe(true);
+  // dgrm hangs: the request is taken back, and that is certain.
+  expect(await sent).toEqual({ outcome: "notTaken" });
+  expect(readdirSync(replies)).toEqual([]);
+});
+
+test("what cannot be right is refused before anything is written", async () => {
+  const cases = [
+    [local, local.open.id, { button: 0 }, { why: "computer" }],
+    [local, local.open.id, { touch: true }, { why: "computer" }],
+    // "Allow this session" and "Always allow", and "Yes" of a question that a plugin asks by itself.
+    [permission, permission.open.id, { button: 1 }, { why: "computer" }],
+    [permission, permission.open.id, { button: 2 }, { why: "computer" }],
+    [plugin, plugin.open.id, { button: 0 }, { why: "computer" }],
+    [card, card.open.id, { button: 2 }, { why: "unfit" }],
+    [card, card.open.id, { answers: [] }, { why: "unfit" }],
+    [form, form.open.id, { button: 0 }, { why: "unfit" }],
+    [nothing, card.open.id, { button: 0 }, { why: "unknown" }],
+    [closed, card.open.id, { button: 1 }, { why: "closed", how: "computer", button: 0 }],
+    [closed, form.open.id, { touch: true }, { why: "closed", how: "replaced" }],
+    [form, form.open.id, { answers: [{ question: "q", chosen: [], own: "x".repeat(REPLY_LARGEST) }] }, { why: "large" }],
+  ] as const;
+  for (const [at, [file, ask, wish, expected]] of cases.entries()) {
+    const { place, look, found } = commander(file);
+    look((request) => taken(file, request));
+    expect([at, await sendReply(place, { request: id(at), ask, wish }, SHORT)]).toEqual([at, { outcome: "refused", ...expected }]);
+    expect(found).toEqual([]);
+  }
+});
+
+test("dgrm has the last word: also on a question that changed, was covered or was answered in between", async () => {
+  for (const why of ["covered", "late", "token", "unfit"]) {
+    const { place, look } = commander(card);
+    look((request) => refused(card, request, why));
+    expect(await sendReply(place, { request: id(2), ask: form.open.id, wish: { answers: [] } }, SHORT)).toEqual({ outcome: "refused", why });
+  }
+  // Another phone was first, or the time was over: how it ended goes along.
+  for (const end of [{ how: "phone", button: 0, request: id(9) }, { how: "alone", button: 1 }, { how: "gone" }]) {
+    const { place, look } = commander(card);
+    look((request) => refused({ ...nothing, closed: [{ id: card.open.id, ...end }] }, request, "closed"));
+    const { request: _request, ...told } = { request: "", ...end };
+    expect(JSON.stringify(await sendReply(place, { request: id(3), ask: card.open.id, wish: { button: 0 } }, SHORT))).toBe(JSON.stringify({ outcome: "refused", why: "closed", ...told }));
+  }
+});
+
+test("a request id that comes again never makes a second answer", async () => {
+  const { place, look, found } = commander(card);
+  const reply = { request: id(4), ask: card.open.id, wish: { button: 0 } } as const;
+  look((request) => ({ ...nothing, closed: [{ id: card.open.id, how: "phone", button: 0, request }], replies: [{ request, outcome: "taken" }] }));
+  // Twice at the same time, and once more when it is over.
+  expect(await Promise.all([sendReply(place, reply, SHORT), sendReply(place, reply, SHORT)])).toEqual([{ outcome: "taken" }, { outcome: "taken" }]);
+  expect(await sendReply(place, reply, SHORT)).toEqual({ outcome: "taken" });
+  expect(found).toHaveLength(1);
+  // The results are forgotten before the end of the question is.
+  const later = commander({ ...nothing, closed: [{ id: card.open.id, how: "phone", button: 0, request: id(4) }] });
+  expect(await sendReply(later.place, reply, SHORT)).toEqual({ outcome: "taken" });
+  // A refusal stays one.
+  const no = commander(refused(card, id(4), "late"));
+  no.look((request) => taken(card, request));
+  expect(await sendReply(no.place, reply, SHORT)).toEqual({ outcome: "refused", why: "late" });
+  expect(no.found).toEqual([]);
+});
+
+test("a request that still lies there is waited for and never replaced", async () => {
+  const { place, look, found, replies } = commander(card);
+  const old = { schema: "dogr-pi-commander.reply/1", at: Date.now(), token, ask: card.open.id, button: 1 };
+  writeFileSync(join(replies, `${id(5)}.json`), JSON.stringify(old), { mode: 0o600 });
+  setTimeout(() => look((request) => taken(card, request)), 60);
+  expect(await sendReply(place, { request: id(5), ask: card.open.id, wish: { button: 0 } }, SHORT)).toEqual({ outcome: "taken" });
+  expect(JSON.stringify(found)).toBe(JSON.stringify([old]));
+});
+
+test("taken by dgrm just while it is taken back: only its word counts, and without one nobody knows", async () => {
+  /** dgrm makes its mark right before the wait is over; then `after` happens. */
+  const caught = async (after: (one: ReturnType<typeof commander>, path: string, mark: string) => void) => {
+    const one = commander(card);
+    const path = join(one.replies, `${id(6)}.json`);
+    const mark = join(one.replies, `${id(6)}.taken`);
+    const sent = sendReply(one.place, { request: id(6), ask: card.open.id, wish: { button: 0 } }, { wait: 100, back: 400 });
+    while (!existsSync(path)) await Bun.sleep(1);
+    writeFileSync(mark, "", { flag: "wx" });
+    setTimeout(() => after(one, path, mark), 200);
+    return { outcome: await sent, left: readdirSync(one.replies) };
+  };
+  const finish = (path: string, mark: string): void => {
+    unlinkSync(path);
+    unlinkSync(mark);
+  };
+  // It carries the answer out and says so.
+  expect(await caught(({ write }, path, mark) => { finish(path, mark); write(taken(card, id(6))); })).toEqual({ outcome: { outcome: "taken" }, left: [] });
+  expect(await caught(({ write }, path, mark) => { finish(path, mark); write(refused(card, id(6), "late")); })).toEqual({ outcome: { outcome: "refused", why: "late" }, left: [] });
+  // It has the request and ends before it says anything.
+  expect(await caught((_one, path, mark) => finish(path, mark))).toEqual({ outcome: { outcome: "unknown" }, left: [] });
+  // It cannot delete the request, so it gives the mark away again: now the request can be taken back.
+  expect(await caught((_one, _path, mark) => unlinkSync(mark))).toEqual({ outcome: { outcome: "notTaken" }, left: [] });
+  // It hangs with the mark in its hand.
+  expect((await caught(() => undefined)).outcome).toEqual({ outcome: "unknown" });
+});
+
+test("a commander that starts again or leaves in between leaves it open what became of the request", async () => {
+  const { place, replies, write } = commander(card);
+  const sent = sendReply(place, { request: id(7), ask: card.open.id, wish: { button: 0 } }, SHORT);
+  while (readdirSync(replies).length === 0) await Bun.sleep(1);
+  // The new one empties the folder and has another token; a result in its file is none for this request.
+  await Bun.sleep(30);
+  for (const name of readdirSync(replies)) rmSync(join(replies, name));
+  write({ ...taken(nothing, id(7)), token: "another" });
+  expect(await sent).toEqual({ outcome: "unknown" });
+});
+
+test("a folder that takes no answers gets none", async () => {
+  const wish = { button: 0 } as const;
+  const gone = commander(card);
+  rmSync(gone.replies, { recursive: true });
+  expect(await sendReply(gone.place, { request: id(8), ask: card.open.id, wish }, SHORT)).toEqual({ outcome: "notTaken" });
+  const open = commander(card);
+  chmodSync(open.replies, 0o755);
+  expect(await sendReply(open.place, { request: id(8), ask: card.open.id, wish }, SHORT)).toEqual({ outcome: "notTaken" });
+  expect(readdirSync(open.replies)).toEqual([]);
+  // The question itself cannot be read: no such feature.
+  expect(await sendReply({ ...open.place, token: "another" }, { request: id(8), ask: card.open.id, wish }, SHORT)).toBeNull();
+});
+
+test("a body that is not exactly right is no request", () => {
+  const good = { request: id(1), ask: "a", button: 0 };
+  expect(parseReplyBody(good)).toEqual({ request: id(1), ask: "a", wish: { button: 0 } });
+  const wrong: (JsonValue | undefined)[] = [
+    undefined, null, [], "text", {}, { ...good, more: 1 }, { ...good, touch: true }, { request: id(1), ask: "a" }, { ...good, ask: "" }, { ...good, ask: 1 },
+    { ...good, request: "../../ask" }, { ...good, request: "00000000-0000-4000-9000-00000000000A" }, { ...good, request: `${id(1)}\n` },
+    { ...good, button: -1 }, { ...good, button: 0.5 }, { ...good, button: "0" }, { request: id(1), ask: "a", touch: false },
+    ...[{}, [1], [{ question: "q" }], [{ question: 1, chosen: [] }], [{ question: "q", chosen: ["0"] }], [{ question: "q", chosen: [], own: 1 }], [{ question: "q", chosen: [], label: "x" }]]
+      .map((answers) => ({ request: id(1), ask: "a", answers })),
+  ];
+  for (const body of wrong) expect([body, parseReplyBody(body)]).toEqual([body, null]);
+});
+
+test("the whole wait fits into a forwarded write", () => {
+  expect(FIND_MS + REPLY_TIMING.wait + REPLY_TIMING.back).toBeLessThanOrEqual(WRITE_BUDGET_MS - 500);
+  expect(LATEST_MS).toBe(15_000);
+});

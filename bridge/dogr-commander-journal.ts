@@ -114,8 +114,12 @@ const ALONE = /^\[note of dgrm, not a message of the user\] The user did not ans
 const OPEN_ANSWER = "(no answer: decide yourself";
 /** Before every answer (`answersText` in src/questions.ts). */
 const ARROW = "   → ";
-/** How a tool of dgrm begins its result when it did nothing. */
+/** How a tool of dgrm begins its result when it did nothing. A tool of somebody else means an error with the same words ("Not found: ..."). */
 const NOT_DONE = /^Not [a-z]+(?: yet)?:/u;
+/** What such a result says when the user agreed and git did not (`settle` in extensions/commander.ts): that is an error. */
+const GIT_REFUSED = /^[^\n]*, and git refused\./u;
+/** The whole result of a plugin's call that the user or dgrm refused (`tool_call` in extensions/commander.ts); the plugin never ran. */
+const CALL_REFUSED = /^(?:The user did not allow this call\. |Refused: (?:[\s\S]* Do not work around this\.$|the call is too long to be judged ))/u;
 /** The start of the result of `agent_start`, the only place of a new task's id. */
 const STARTED = /^Started ([a-z]+) ([A-Za-z0-9._-]{1,64}) in terminal /u;
 /** Letters that draw nothing or turn the direction of a text. */
@@ -309,6 +313,22 @@ function stepText(name: string, args: JsonObject): string | undefined {
   }
 }
 
+/** Whether a tool is one of the commander's own. */
+function isOwnTool(name: string): boolean {
+  return DISPATCHES.has(name) || name === "ask_user" || stepText(name, {}) !== undefined;
+}
+
+/**
+ * Whether the result of a call that did nothing says that it was refused or left out, in contrast to an error.
+ * @param name The tool.
+ * @param text Its result.
+ * @param isError Whether pi marked the result as an error; a refused call of a plugin always is.
+ */
+function isUndone(name: string, text: string, isError: boolean): boolean {
+  if (!isOwnTool(name)) return isError && CALL_REFUSED.test(text);
+  return NOT_DONE.test(text) && !GIT_REFUSED.test(text);
+}
+
 /** What a step's sentence is about. */
 type StepFacts = Pick<Extract<DogrContent, { kind: "step" }>, "branch" | "tag" | "did">;
 
@@ -431,8 +451,8 @@ export function createCommanderReducer(): RowReducer {
   /** Adds what the result of a call says. */
   function drawResult({ name, part }: Call, text: string, isError: boolean): void {
     const dogr = part.dogr;
-    const undone = NOT_DONE.test(text);
-    const failed = isError || undone ? (line(firstLine(text)) ?? "The tool failed.") : undefined;
+    const undone = isUndone(name, text, isError);
+    const failed = isError || undone || (isOwnTool(name) && NOT_DONE.test(text)) ? (line(firstLine(text)) ?? "The tool failed.") : undefined;
     if (failed !== undefined) {
       if (dogr?.kind === "dispatch" || dogr?.kind === "ask") part.dogr = { ...dogr, failed };
       else part.dogr = present({ kind: "failed" as const, line: failed, task: dogr?.kind === "step" ? dogr.task : undefined, undone: undone ? (true as const) : undefined });

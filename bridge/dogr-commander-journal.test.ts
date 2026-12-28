@@ -227,6 +227,23 @@ test("what was not done is told from an error", () => {
   for (const isError of [true, false]) expect(failed("Not removed: d1 is still open there.", isError)).toEqual({ kind: "failed", line: "Not removed: d1 is still open there.", undone: true });
   expect(failed("Not allowed yet: read the call first.", false)).toMatchObject({ undone: true });
   expect(failed("fatal: Not a repository", true)).toEqual({ kind: "failed", line: "fatal: Not a repository" });
+  // The user agreed and git did not.
+  const git = "the user wanted the uncommitted changes committed first, and git refused. The user sees why. Ask how to go on.";
+  expect(failed(`Not made: ${git}`, false)).toEqual({ kind: "failed", line: `Not made: ${git}` });
+  expect(read(...called("agent_start", { role: "coder" }, `Not started: ${git}`))[0]?.dogr).toEqual({ kind: "dispatch", how: "start", role: "coder", failed: `Not started: ${git}` });
+});
+
+test("a plugin's call is undone when it was refused, and its own words decide nothing", () => {
+  const plugin = (text: string, isError = true) => read(...called("some_plugin", { id: 7 }, text, isError))[0]?.dogr;
+  const refused = [
+    "The user did not allow this call. Do not try it another way.",
+    "Refused: it writes outside of the folder. Do not work around this.",
+    "Refused: the call is too long to be judged by the user. Make it shorter.",
+  ];
+  for (const text of refused) expect(plugin(text)).toEqual({ kind: "failed", line: text, undone: true });
+  for (const text of ["Not found: page 7", "Refused: connection to port 80"]) expect(plugin(text)).toEqual({ kind: "failed", line: text });
+  // What a plugin gives back without an error is a result, whatever it begins with.
+  expect(plugin("Not found: page 7", false)).toEqual({ kind: "step" });
 });
 
 test("a text that is cut says so", () => {

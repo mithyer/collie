@@ -1,8 +1,12 @@
 // A scripted transport only, never the owner's core.
-import { expect, test } from "bun:test";
+import { afterAll, expect, test } from "bun:test";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { CLAIMS_SCHEMA } from "./dogr-commander.ts";
-import { dogrCommandersRoute } from "./dogr-commander-route.ts";
+import { dogrCommanderAskRoute, dogrCommandersRoute } from "./dogr-commander-route.ts";
 import type { DogrWorkspaceRPC } from "./dogr-workspaces-rpc.ts";
+import ASKS from "./fixtures/dogr-commander/asks.json";
 import type { JsonObject, JsonValue } from "./json.ts";
 
 /** A made-up text in the shape of an access token. */
@@ -37,6 +41,90 @@ function core(value: JsonValue, listed: JsonValue = { terminals }) {
 
 /** The document with one claim. */
 const claimed: JsonObject = { schema: CLAIMS_SCHEMA, spaces: { "sp-1": { terminal: "t1", pid: 7, token: "private token", since: 0 } } };
+
+const root = realpathSync(mkdtempSync(join(tmpdir(), "dogr-asks-")));
+afterAll(() => rmSync(root, { recursive: true, force: true }));
+
+/** A core whose commander wrote this file; the texts and the ids in it are dgrm's own, see `made` in the fixture. */
+function asking(file: JsonObject): DogrWorkspaceRPC {
+  const folder = join(root, "dogr-pi-commander", "0123456789abcdef");
+  mkdirSync(folder, { recursive: true, mode: 0o700 });
+  writeFileSync(join(folder, "ask.json"), JSON.stringify(file), { mode: 0o600 });
+  return core({ schema: CLAIMS_SCHEMA, spaces: { "sp-1": { terminal: "t1", pid: 7, token: ASKS.token, since: 0, folder } } }).rpc;
+}
+
+/** Every text of the open question in a file, without its ids and its kind. */
+function wordsOf(file: JsonObject): string[] {
+  const words: string[] = [];
+  JSON.stringify(file.open ?? null, (name, value) => {
+    if (name === "id" || name === "kind") return undefined;
+    if (Object(value) !== value) words.push(String(value));
+    return value;
+  });
+  return words.filter((word) => /[a-z]{3}/iu.test(word) && !["true", "false", "null"].includes(word));
+}
+
+test("the list says that there is a question and no word of it", async () => {
+  const asks: Record<string, JsonValue> = {};
+  for (const [name, file] of Object.entries(ASKS.files)) {
+    const text = await (await dogrCommandersRoute(asking(file), false)).text();
+    const [commander] = JSON.parse(text).commanders;
+    expect([name, commander.features]).toEqual([name, ["agents", "ask"]]);
+    asks[name] = commander.ask ?? null;
+    for (const said of [...wordsOf(file), ASKS.token, root, "folder", "place"]) expect(text.includes(JSON.stringify(said).slice(1, -1))).toBe(false);
+  }
+  expect(wordsOf(ASKS.files.card)).toEqual(["Push", "origin main\n\n2 commits", "Yes"]);
+  const { form, card, local, plugin, permission } = ASKS.files;
+  const single = (open: { readonly id: string }, kind: string) => ({ id: open.id, kind, count: 1, aside: false });
+  expect(asks).toEqual({
+    nothing: null,
+    closed: null,
+    form: { id: form.open.id, kind: "form", count: 2, aside: false },
+    aside: { id: form.open.id, kind: "form", count: 2, aside: true },
+    card: single(card.open, "card"),
+    permission: single(permission.open, "card"),
+    plugin: single(plugin.open, "card"),
+    local: single(local.open, "local"),
+  });
+});
+
+test("the whole question, with the time that is left", async () => {
+  const read = async (file: JsonObject, now = 0) => {
+    const response = await dogrCommanderAskRoute(asking(file), "t1", true, () => now);
+    expect([response.status, response.headers.get("cache-control")]).toEqual([200, "no-store"]);
+    return response.json();
+  };
+  const { form, card, local, nothing, closed } = ASKS.files;
+  const { answersAt, ...asked } = form.open;
+  expect(await read(form, answersAt - 59_100)).toEqual({ paneId: "t1", closed: [], ask: { ...asked, secondsLeft: 60 } });
+  // The time is over, and dgrm is about to answer.
+  expect((await read(form, answersAt + 5_000)).ask.secondsLeft).toBe(0);
+  const { answersAt: _at, ...shown } = card.open;
+  expect((await read(card, answersAt)).ask).toEqual({ ...shown, secondsLeft: 0 });
+  expect(await read(local)).toEqual({ paneId: "t1", closed: local.closed, ask: local.open });
+  expect(await read(nothing)).toEqual({ paneId: "t1", closed: [] });
+  expect(await read(closed)).toEqual({ paneId: "t1", closed: closed.closed });
+});
+
+test("a commander whose question cannot be read has no such word, and says so when it is asked", async () => {
+  const code = async (rpc: Partial<DogrWorkspaceRPC>, pane: string | null = "t1") => {
+    const response = await dogrCommanderAskRoute(rpc, pane, true);
+    return [response.status, await response.text()];
+  };
+  // An older dgrm without a folder in its claim, and a file of another start.
+  for (const rpc of [core(claimed).rpc, asking({ ...ASKS.files.form, token: "another" })]) {
+    const { commanders } = await (await dogrCommandersRoute(rpc, true)).json();
+    expect([commanders[0].features, "ask" in commanders[0]]).toEqual([["agents"], false]);
+    expect(await code(rpc)).toEqual([404, '{"code":"no_ask"}']);
+  }
+  const fine = asking(ASKS.files.form);
+  // The pane of one of its agents, and a pane that is not there.
+  for (const pane of ["t2", "t9"]) expect(await code(fine, pane)).toEqual([404, '{"code":"no_commander"}']);
+  for (const pane of [null, ""]) expect(await code(fine, pane)).toEqual([400, '{"code":"invalid"}']);
+  expect(await code({})).toEqual([501, '{"code":"unsupported"}']);
+  expect(await code(core({ schema: "dogr-pi-commander.claims/2" }).rpc)).toEqual([422, '{"code":"unsupported_schema"}']);
+  expect(await code(core(claimed, { wrong: true }).rpc)).toEqual([502, '{"code":"unavailable"}']);
+});
 
 test("answers the chosen fields and nothing else of the terminals", async () => {
   const { rpc, calls } = core(claimed);

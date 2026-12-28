@@ -251,7 +251,7 @@ ${methods}`,
 }
 
 /**
- * Adds the route behind Collie's read gate and session resolver. The resolver also answers for a crew member (`?host=`).
+ * Adds the routes behind Collie's gates and session resolver. The resolver also answers for a crew member (`?host=`).
  * @param source Upstream bridge/server.ts.
  * @returns The stamped source.
  */
@@ -261,15 +261,18 @@ export function stampCommanderRoute(source: string): string {
   const imported = replaceOnce(
     source,
     importAnchor,
-    `// Dogr commander: the route's answer.
+    `// Dogr commander: the routes' answers.
 import { commanderTextRefusal } from "./dogr-commander-box.ts";
-import { dogrCommandersRoute } from "./dogr-commander-route.ts";
+import { dogrCommanderChat } from "./dogr-commander-chat.ts";
+import { saysPerson } from "./dogr-commander-reader.ts";
+import { dogrCommanderReplyRoute } from "./dogr-commander-reply-route.ts";
+import { dogrCommanderAskRoute, dogrCommandersRoute } from "./dogr-commander-route.ts";
 ${importAnchor}`,
     file,
   );
   const routeAnchor = "    // ── Structural creates: new tab / new space (each opens a fresh shell pane) ──";
   return replaceOnce(
-    stampCommanderRules(stampCommanderReply(imported, file), file),
+    stampCommanderChat(stampCommanderRules(stampCommanderReply(imported, file), file), file),
     routeAnchor,
     `    // Dogr commander: which spaces have one and which panes it directs; read only, also across a crew link.
     if (pathname === "/api/dogr/commanders" && req.method === "GET") {
@@ -278,6 +281,22 @@ ${importAnchor}`,
       const resolved = await caller.resolve();
       if (resolved instanceof Response) return resolved;
       return dogrCommandersRoute(resolved.herdr, cfg.redact);
+    }
+    // Dogr commander: the question that is open in one of them, by its pane.
+    if (pathname === "/api/dogr/commander/ask" && req.method === "GET") {
+      const unread = caller.gate("read");
+      if (unread) return unread;
+      const asking = await caller.resolve();
+      if (asking instanceof Response) return asking;
+      return dogrCommanderAskRoute(asking.herdr, url.searchParams.get("pane"), cfg.redact);
+    }
+    // Dogr commander: an answer to it, which needs a device that may write.
+    if (pathname === "/api/dogr/commander/ask" && req.method === "POST") {
+      const unwritten = caller.gate("write");
+      if (unwritten) return unwritten;
+      const answering = await caller.resolve();
+      if (answering instanceof Response) return answering;
+      return dogrCommanderReplyRoute(answering.herdr, req, url.searchParams.get("pane"), { audit: caller.audit, device: caller.device(), session: answering.name });
     }
 
 ${routeAnchor}`,
@@ -343,7 +362,8 @@ ${anchor}`,
 }
 
 /**
- * Lets the route cross a crew link, for a GET alone, and as a read (so it is also tried against a member that was quiet for a while).
+ * Lets the two reads and the answer cross a crew link. The reads cross for a GET alone, and as reads, so they are also tried against a
+ * member that was quiet for a while. The answer is a write, with a line of its own in the lead's audit.
  * @param source Upstream bridge/crew/forward.ts.
  * @returns The stamped source.
  */
@@ -353,17 +373,131 @@ export function stampCommanderForward(source: string): string {
     source,
     "  /^accounts$/,\n];",
     `  /^accounts$/,
-  // Dogr commander: the member's own commanders. A member without the route answers 404, which the app reads as "not supported".
-  /^dogr\\/commanders$/,
+  // Dogr commander: the member's own commanders, and what one of them asks. A member without the route answers 404, which the app reads as "not supported".
+  /^dogr\\/(?:commanders|commander\\/ask)$/,
 ];`,
     file,
   );
-  return replaceOnce(
+  const crossing = replaceOnce(
     listed,
+    "  if (FORWARDABLE.some((re) => re.test(route))) return true;",
+    `  if (FORWARDABLE.some((re) => re.test(route))) return true;
+  // Dogr commander: an answer to what one of the member's commanders asks. No other method crosses on that route.
+  if (method === "POST" && route === "dogr/commander/ask") return true;`,
+    file,
+  );
+  const judged = replaceOnce(
+    crossing,
     '  if (route === "accounts") return "read";',
     `  if (route === "accounts") return "read";
-  // Dogr commander: the list changes nothing on the member.
-  if (route === "dogr/commanders") return "read";`,
+  // Dogr commander: neither read changes anything on the member; an answer does.
+  if (route === "dogr/commanders" || (route === "dogr/commander/ask" && method === "GET")) return "read";`,
+    file,
+  );
+  const audited = replaceOnce(
+    judged,
+    '  if (route === "accounts") return null;',
+    `  if (route === "accounts") return null;
+  // Dogr commander: the member writes the same name for an answer (bridge/dogr-commander-reply-route.ts); a look at the question is a read.
+  if (route === "dogr/commander/ask") return method === "GET" ? null : "commander.answer";`,
+    file,
+  );
+  const named = replaceOnce(
+    audited,
+    "/** The pane id a route addresses, for the lead's own audit line. `undefined` for tab/workspace. */",
+    `// Dogr commander: an answer names its pane in the query, not in the route.
+function answeredPane(route: string, method: string, url: URL): string | undefined {
+  const pane = route === "dogr/commander/ask" && method === "POST" ? url.searchParams.get("pane") : null;
+  return pane === null || pane === "" ? undefined : pane;
+}
+
+/** The pane id a route addresses, for the lead's own audit line. \`undefined\` for tab/workspace. */`,
+    file,
+  );
+  const refused = replaceOnce(
+    named,
+    "        const paneId = forwardPaneId(route) ?? (ASK_ROUTE.test(route) ? await askPaneOf(req) : undefined);",
+    `        // Dogr commander: the pane of an answer that is refused before the dial.
+        const paneId = forwardPaneId(route) ?? answeredPane(route, req.method, url) ?? (ASK_ROUTE.test(route) ? await askPaneOf(req) : undefined);`,
+    file,
+  );
+  const noted = replaceOnce(
+    refused,
+    "  const paneId = forwardPaneId(route) ?? askPane;",
+    `  // Dogr commander: the pane of an answer.
+  const paneId = forwardPaneId(route) ?? answeredPane(route, req.method, url) ?? askPane;`,
+    file,
+  );
+  const kinds = replaceOnce(
+    noted,
+    'export type TextAnswer = "pane" | "history" | "chat" | "changes" | "files" | "sent" | "pins" | "clipboard";',
+    `// Dogr commander: the last two are the list of commanders and what one of them asks.
+export type TextAnswer = "pane" | "history" | "chat" | "changes" | "files" | "sent" | "pins" | "clipboard" | "commanders" | "commanderAsk";`,
+    file,
+  );
+  const clipboard = '  if (/^pane\\/[^/]+\\/clipboard$/.test(route)) return "clipboard";';
+  const texts = replaceOnce(
+    kinds,
+    clipboard,
+    `${clipboard}
+  // Dogr commander: the labels of the panes it directs, and the words of its question.
+  if (route === "dogr/commanders") return "commanders";
+  if (route === "dogr/commander/ask") return "commanderAsk";`,
+    file,
+  );
+  const rowImport = 'import { LEAD_ROW_HEADER, LEAD_ROW_MARK } from "./launcher-rows.ts";';
+  const imported = replaceOnce(
+    texts,
+    rowImport,
+    `${rowImport}
+// Dogr commander: says to the member that a person asked for a conversation.
+import { markPerson } from "../dogr-commander-reader.ts";`,
+    file,
+  );
+  const row = "  if (deps.leadRow === true) headers.set(LEAD_ROW_HEADER, LEAD_ROW_MARK);";
+  const marked = replaceOnce(
+    imported,
+    row,
+    `${row}
+  // Dogr commander: a read names nobody, and only a person may read a commander's conversation.
+  markPerson(route, headers);`,
+    file,
+  );
+  return replaceOnce(
+    marked,
+    "  const answer = deps.mask === undefined ? null : textAnswerOf(route);",
+    `  // Dogr commander: what became of an answer is no text, and goes on as it came.
+  const outcomeOnly = route === "dogr/commander/ask" && req.method !== "GET";
+  const answer = deps.mask === undefined || outcomeOnly ? null : textAnswerOf(route);`,
+    file,
+  );
+}
+
+/**
+ * Lets a lead that masks mask what a member says about its commanders, whatever the member did.
+ * @param source Upstream bridge/crew/mask.ts.
+ * @returns The stamped source.
+ */
+// TEST:scripts/dogr-commander-stamp.test.ts[a lead that masks sends no secret of a member's commander on]
+export function stampCommanderMask(source: string): string {
+  const file = "bridge/crew/mask.ts";
+  const imported = replaceOnce(
+    source,
+    'import { copyBody } from "../pane-clipboard.ts";',
+    `// Dogr commander: the mask of its two answers.
+import { maskCommanderAnswer } from "../dogr-commander-mask.ts";
+import { copyBody } from "../pane-clipboard.ts";`,
+    file,
+  );
+  return replaceOnce(
+    imported,
+    '    case "clipboard": {',
+    `    // Dogr commander: every text but the ids.
+    case "commanders":
+      return maskCommanderAnswer(body, "commanders");
+    case "commanderAsk":
+      return maskCommanderAnswer(body, "closed");
+    case "clipboard": {`,
     file,
   );
 }
@@ -600,6 +734,31 @@ import type { PushMessage } from "../push.ts";`,
   );
 }
 
+/**
+ * Lets the phone's Chat request read a commander's conversation. Only this one call gets the reader: neither the common registry nor
+ * `paneChat` itself knows it, because notifications and other programs read through those.
+ * @param source bridge/server.ts.
+ * @param file The file, for the message.
+ * @returns The stamped source.
+ */
+function stampCommanderChat(source: string, file: string): string {
+  const anchor = `      if (action === "chat" && req.method === "GET")
+        return paneChat(cfg, journals, live, rt.engine, herdr, paneId, url, req, rt.send === undefined ? undefined : (pane) => rt.send!.queuedOf(rt.name, pane));`;
+  return replaceOnce(
+    source,
+    anchor,
+    `      // Dogr commander: its conversation is read for this request alone, never through the common journals, and for a lead only when a person asked it.
+      if (action === "chat" && req.method === "GET" && cfg.transcript && (caller.via !== "crew" || saysPerson(req.headers))) {
+        const { agents: nowAgents, shellPanes: nowShells } = rt.engine.current();
+        const talk = await dogrCommanderChat(herdr, [...nowAgents, ...nowShells].find((one) => one.paneId === paneId), paneId);
+        if (talk instanceof Response) return secure(talk);
+        if (talk !== null) return paneChat(cfg, talk.journals, talk.live, rt.engine, herdr, paneId, url, req, rt.send === undefined ? undefined : (at) => rt.send!.queuedOf(rt.name, at));
+      }
+${anchor}`,
+    file,
+  );
+}
+
 /** Every upstream file the commander support changes, with its stamp. */
 export const DOGR_COMMANDER_STAMPS: readonly (readonly [string, (source: string) => string])[] = [
   ["bridge/mux/agents.ts", stampCommanderAgentName],
@@ -611,4 +770,5 @@ export const DOGR_COMMANDER_STAMPS: readonly (readonly [string, (source: string)
   ["bridge/surface/protocol.ts", stampCommanderSend],
   ["bridge/server.ts", stampCommanderRoute],
   ["bridge/crew/forward.ts", stampCommanderForward],
+  ["bridge/crew/mask.ts", stampCommanderMask],
 ];

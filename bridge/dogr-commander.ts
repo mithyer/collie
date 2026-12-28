@@ -38,6 +38,25 @@ export interface DirectedPane {
   readonly taskId?: string;
 }
 
+/**
+ * Where a commander writes its open question for the phone (bridge/dogr-commander-ask.ts), as its claim says it. For this process alone:
+ * neither may get into an answer, a log line or the audit.
+ */
+export interface AskPlace {
+  /** The folder with `ask.json`, not checked yet. */
+  readonly folder: string;
+  /** The random text that tells this start of the commander from every other. */
+  readonly token: string;
+}
+
+/** One claim, as far as it is read here. */
+export interface CommanderClaim {
+  /** The address of the commander's terminal. */
+  readonly terminal: string;
+  /** Absent for a `dgrm` that writes no question down: an older one, or one without a window. */
+  readonly place?: AskPlace;
+}
+
 /** One commander that runs now. */
 export interface CommanderPane {
   /** The commander's own pane, as in the snapshot. */
@@ -48,6 +67,8 @@ export interface CommanderPane {
   readonly reportsState: boolean;
   /** The panes it directs, in its own space and in its worktrees' spaces. */
   readonly agents: readonly DirectedPane[];
+  /** See {@link AskPlace}; never part of an answer. */
+  readonly place?: AskPlace;
 }
 
 /** Narrows a parsed value to a JSON object. */
@@ -67,21 +88,25 @@ function localAddress(address: string): string {
 /**
  * Reads the claims out of a `doc.get` answer for {@link CLAIMS_DOCUMENT}.
  * @param answer The core's answer: `{ version, value }`.
- * @returns The id of each claimed space to the address of the commander's terminal; an empty map for a document nobody wrote yet;
- *   `null` when it has a form this file does not know. A claim without a terminal is left out.
+ * @returns The id of each claimed space to its claim; an empty map for a document nobody wrote yet; `null` when it has a form this
+ *   file does not know. A claim without a terminal is left out.
  */
 // TEST:bridge/dogr-commander.test.ts[reads the claims and refuses a form it does not know]
-export function parseCommanderClaims(answer: JsonValue): ReadonlyMap<string, string> | null {
+export function parseCommanderClaims(answer: JsonValue): ReadonlyMap<string, CommanderClaim> | null {
   if (!isObject(answer)) return null;
   const value = answer.value;
   if (value === null || value === undefined) return new Map();
   if (!isObject(value) || value.schema !== CLAIMS_SCHEMA) return null;
-  const claims = new Map<string, string>();
+  const claims = new Map<string, CommanderClaim>();
   // `dgrm` itself reads a document without spaces as one without claims.
   if (value.spaces === undefined || value.spaces === null) return claims;
   if (!isObject(value.spaces)) return null;
   for (const [space, claim] of Object.entries(value.spaces)) {
-    if (isObject(claim) && typeof claim.terminal === "string" && claim.terminal !== "") claims.set(space, localAddress(claim.terminal));
+    if (!isObject(claim) || typeof claim.terminal !== "string" || claim.terminal === "") continue;
+    const { folder, token } = claim;
+    const terminal = localAddress(claim.terminal);
+    const hasPlace = typeof folder === "string" && folder !== "" && typeof token === "string" && token !== "";
+    claims.set(space, hasPlace ? { terminal, place: { folder, token } } : { terminal });
   }
   return claims;
 }
@@ -130,7 +155,7 @@ function directedPane(terminal: WireTerminal): DirectedPane {
  * @returns The commanders that run now, each with the live panes that carry its label, whichever space those are in.
  */
 // TEST:bridge/dogr-commander.test.ts[pairs a commander with its agents, also in a worktree]
-export function commandersIn(claims: ReadonlyMap<string, string>, terminals: readonly WireTerminal[]): CommanderPane[] {
+export function commandersIn(claims: ReadonlyMap<string, CommanderClaim>, terminals: readonly WireTerminal[]): CommanderPane[] {
   if (claims.size === 0) return [];
   const byAddress = new Map(terminals.map((terminal) => [terminal.address, terminal]));
   // Only the place of a pane is read from this snapshot, so neither the layout document nor the home folder is needed.
@@ -138,8 +163,10 @@ export function commandersIn(claims: ReadonlyMap<string, string>, terminals: rea
   const live = panes.flatMap((pane) => byAddress.get(pane.paneId) ?? []);
   return panes.flatMap((pane): CommanderPane[] => {
     const terminal = byAddress.get(pane.paneId);
-    if (terminal === undefined || claims.get(pane.spaceId) !== pane.paneId || !runsCommander(terminal)) return [];
+    const claim = claims.get(pane.spaceId);
+    if (terminal === undefined || claim?.terminal !== pane.paneId || !runsCommander(terminal)) return [];
     const agents = live.filter((one) => one.address !== pane.paneId && one.labels[DIRECTED_LABEL] === pane.spaceId).map(directedPane);
-    return [{ paneId: pane.paneId, workspaceId: pane.spaceId, reportsState: reportsState(terminal), agents }];
+    const commander = { paneId: pane.paneId, workspaceId: pane.spaceId, reportsState: reportsState(terminal), agents };
+    return [claim.place === undefined ? commander : { ...commander, place: claim.place }];
   });
 }

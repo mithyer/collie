@@ -1,17 +1,26 @@
 // The commander's release hooks, tested on a stamped copy of the real bridge in a scratch folder: the checkout is never changed. The
 // server listens on a spare loopback port with scripted sessions and a scripted crew member; no core and no agent is involved.
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { cpSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ActivityLedger } from "../bridge/activity.ts";
+import { depsOf, keyOf, MACHINE, world } from "../bridge/api/fixtures/reads-world.ts";
+import { idOf } from "../bridge/api/ids.ts";
 import { AuditLog } from "../bridge/audit.ts";
+import { ClientTokenStore, EMPTY_CLIENT_TOKENS, fileClientTokensIo, mintClientToken, writeClientTokensFile } from "../bridge/client-tokens.ts";
 import { loadConfig } from "../bridge/config.ts";
 import { member } from "../bridge/crew/fixtures.ts";
+import { WRITE_BUDGET_MS } from "../bridge/crew/peer-client.ts";
+import { CrewLead as UpstreamLead } from "../bridge/crew/lead.ts";
 import { CrewRegistry } from "../bridge/crew/registry.ts";
+import { CLAIMS_SCHEMA } from "../bridge/dogr-commander.ts";
+import { CONVERSATION_SCHEMA } from "../bridge/dogr-commander-chat.ts";
+import { parseCommanderTranscript } from "../bridge/dogr-commander-journal.ts";
 import { COMMANDER_WORDS, commanderSendStatus } from "../bridge/dogr-commander-box.ts";
 import type { DirectedBy } from "../bridge/dogr-commander-quiet.ts";
 import SCREENS from "../bridge/fixtures/dogr-commander/screens.json";
+import { piJournal } from "../bridge/journal/pi.ts";
 import type { JsonObject, JsonValue } from "../bridge/json.ts";
 import { parseTerminal } from "../bridge/mux/herdr-core/client.ts";
 import { declareCapabilities } from "../bridge/mux/capabilities.ts";
@@ -21,6 +30,7 @@ import type { PeerSnapshotBody } from "../bridge/crew/merge.ts";
 import { defaultPhoneRules, type PhoneRules, RulesGate, RulesStore, type RulesUpload } from "../bridge/notify-rules.ts";
 import { filePairingIo, PairingStore } from "../bridge/pairing.ts";
 import { Push, type PushMessage } from "../bridge/push.ts";
+import { startServer as startUpstream } from "../bridge/server.ts";
 import { SessionRegistry, type SessionParts } from "../bridge/sessions.ts";
 import { Snooze } from "../bridge/snooze.ts";
 import type { AgentView, PaneWire } from "../bridge/types.ts";
@@ -861,6 +871,12 @@ describe("the route, after the stamp", () => {
   const forwarded: string[] = [];
   /** How often the session's core was asked. */
   let asked = 0;
+  /** The lines of the audit. */
+  const audited: string[] = [];
+  /** The address of the same server where only the device `phone` may write. */
+  let strict = "";
+  /** What that server does with a request of its lead. */
+  let fromLead: (req: Request, url: URL) => Promise<Response> = () => Promise.reject(new Error("no crew surface"));
 
   beforeAll(async () => {
     // SAFETY: both copies are the same modules with the stamps in them, which change no exported type.
@@ -887,7 +903,7 @@ describe("the route, after the stamp", () => {
       snapshot: () => Promise.resolve({ ok: true, value: { sessions: [], agents: [], shellPanes: [] }, status: 200, member: null, receivedAt: Date.now(), date: null }),
       proxy: (_link, route, _params, init) => {
         forwarded.push(`${init.method ?? "GET"} ${route}`);
-        return Promise.resolve({ ok: true, value: Response.json({ commanders: ["the member's own"] }), status: 200, member: "laptop", receivedAt: Date.now(), date: null });
+        return Promise.resolve({ ok: true, value: Response.json(route === "dogr/commanders" ? { commanders: ["the member's own"] } : { closed: [] }), status: 200, member: "laptop", receivedAt: Date.now(), date: null });
       },
       self: { id: "desk", name: "desk" },
       maxUploadBytes: 1024,
@@ -895,7 +911,7 @@ describe("the route, after the stamp", () => {
     await crewLead.sweep();
     const pairing = new PairingStore(filePairingIo(state));
     token = (await pairing.enrolApproved("phone")).token;
-    const server = startServer({
+    const options: Parameters<typeof startServer>[0] = {
       cfg,
       registry: new SessionRegistry({ configRoot: state, primarySocketPath: join(state, "herdr.sock"), factory: parts, multiSession: false }),
       push: new Push(cfg),
@@ -903,7 +919,7 @@ describe("the route, after the stamp", () => {
       notifyPrefs: new NotifyPrefsStore(cfg),
       updateMonitor: stub<UpdateMonitor>({}),
       version: "1.0.0",
-      audit: new AuditLog(() => undefined),
+      audit: new AuditLog((line) => void audited.push(line)),
       activity: new ActivityLedger(cfg),
       crew: { mode: "lead", peerServesBrowser: false, conflict: null, trickReads: false },
       notifyRules: new RulesStore(cfg),
@@ -911,9 +927,22 @@ describe("the route, after the stamp", () => {
       crewRouter: () => () => Promise.resolve(null),
       crewLead,
       pairing,
+    };
+    const server = startServer(options);
+    const guarded = startServer({
+      ...options,
+      cfg: { ...cfg, deviceHeader: "x-device", deviceAllowlist: ["phone"] },
+      crewRouter: ({ dispatch }) => {
+        if (dispatch !== undefined) fromLead = (req, url) => dispatch(req, url, "desk");
+        return () => Promise.resolve(null);
+      },
     });
+    strict = `http://127.0.0.1:${String(guarded.port)}/api/dogr/commander/ask?pane=t1`;
     base = `http://127.0.0.1:${String(server.port)}/api/dogr/commanders`;
-    stop = () => void server.stop(true);
+    stop = () => {
+      void server.stop(true);
+      void guarded.stop(true);
+    };
   });
 
   afterAll(() => stop());
@@ -962,6 +991,119 @@ describe("the route, after the stamp", () => {
     expect(asked).toBe(before);
   });
 
+  test("a commander's question is read through the same gate and link", async () => {
+    const question = (query: string, as: string | null = token) =>
+      fetch(`${base.replace("/commanders", "/commander/ask")}${query}`, { headers: as === null ? {} : { authorization: `Bearer ${as}` } });
+    const before = asked;
+    expect((await question("?pane=t1", null)).status).toBe(403);
+    expect(asked).toBe(before);
+    // The scripted core has no commander.
+    const response = await question("?pane=t1");
+    expect([response.status, await response.json(), asked]).toEqual([404, { code: "no_commander" }, before + 1]);
+    expect((await question("")).status).toBe(400);
+    expect((await question("?pane=t1&host=laptop")).status).toBe(200);
+    expect(forwarded.splice(1)).toEqual(["GET dogr/commander/ask"]);
+    expect(asked).toBe(before + 1);
+  });
+
+  /** A body that is right; the scripted core has no commander, so nothing is written anywhere. */
+  const REPLY = JSON.stringify({ request: "00000000-0000-4000-9000-000000000001", ask: "made-up", button: 0 });
+
+  test("an answer needs the gate of a write, on this computer and for a member's lead", async () => {
+    const url = `${base.replace("/commanders", "/commander/ask")}?pane=t1`;
+    const post = (to: string, headers: Record<string, string>) => fetch(to, { method: "POST", headers, body: REPLY });
+    const paired = { authorization: `Bearer ${token}` };
+    const before = asked;
+    expect((await post(url, {})).status).toBe(403);
+    // A device that may only read gets the question, and no answer through.
+    expect((await post(strict, { ...paired, "x-device": "tablet" })).status).toBe(403);
+    expect(asked).toBe(before);
+    expect((await fetch(strict, { headers: { ...paired, "x-device": "tablet" } })).status).toBe(404);
+    for (const [to, headers] of [[url, paired], [strict, { ...paired, "x-device": "phone" }]] as const) {
+      const response = await post(to, headers);
+      expect([response.status, await response.json()]).toEqual([404, { code: "no_commander" }]);
+    }
+    expect(asked).toBe(before + 3);
+    // The same on a member, which has its own list of devices.
+    const asLead = (method: string, device: string) =>
+      fromLead(new Request(strict, { method, headers: { "x-crew-device": device }, body: method === "POST" ? REPLY : null }), new URL(strict));
+    expect([(await asLead("POST", "tablet")).status, asked]).toEqual([403, before + 3]);
+    expect([(await asLead("GET", "tablet")).status, (await asLead("POST", "phone")).status, asked]).toEqual([404, 404, before + 5]);
+  });
+
+  test("an answer crosses the crew link as a write, and the lead notes it with its pane", async () => {
+    const url = `${base.replace("/commanders", "/commander/ask")}?pane=t1&host=laptop`;
+    const headers = { authorization: `Bearer ${token}` };
+    const before = asked;
+    audited.length = 0;
+    const kept = forwarded.length;
+    expect((await fetch(url, { method: "POST", headers, body: REPLY })).status).toBe(200);
+    expect(forwarded.slice(kept)).toEqual(["POST dogr/commander/ask"]);
+    expect(audited).toHaveLength(1);
+    expect(JSON.parse(audited[0] ?? "")).toMatchObject({ action: "commander.answer", host: "laptop", paneId: "t1", device: "phone", detail: { forwarded: "http 200" } });
+    expect(audited[0]).not.toContain("made-up");
+    // A look at the question is not noted, and nothing else crosses.
+    expect((await fetch(url, { headers })).status).toBe(200);
+    for (const method of ["PUT", "DELETE", "PATCH"]) expect((await fetch(url, { method, headers })).status).toBeGreaterThanOrEqual(400);
+    expect(forwarded.splice(kept)).toEqual(["POST dogr/commander/ask", "GET dogr/commander/ask"]);
+    expect([audited.length, asked]).toEqual([1, before]);
+  });
+
+  test("an answer to a member that is out of reach is refused before the dial, with its pane in the lead's note", async () => {
+    // SAFETY: as above.
+    const { forwardToPeer } = (await import(join(copy, "bridge/crew/forward.ts"))) as typeof import("../bridge/crew/forward.ts");
+    type Deps = Parameters<typeof forwardToPeer>[2];
+    const entries: Parameters<NonNullable<Deps["audit"]>>[0][] = [];
+    const url = new URL("http://made.up/api/dogr/commander/ask?pane=t1&host=laptop");
+    const deps = stub<Deps>({ link: stub<Deps["link"]>({ memberId: "laptop" }), state: stub<Deps["state"]>({ memberId: "laptop", health: "unreachable", lastSeenAt: null }), audit: (entry) => void entries.push(entry) });
+    const response = await forwardToPeer(new Request(url, { method: "POST", body: REPLY }), url, deps);
+    expect([response.status, entries]).toEqual([503, [{ action: "commander.answer", host: "laptop", outcome: "refused", reason: "member_unreachable", by: "lead", paneId: "t1" }]]);
+  });
+
+  test("an empty pane is left out of the lead's note", async () => {
+    const url = `${base.replace("/commanders", "/commander/ask")}?pane=&host=laptop`;
+    audited.length = 0;
+    const kept = forwarded.length;
+    await fetch(url, { method: "POST", headers: { authorization: `Bearer ${token}` }, body: REPLY });
+    forwarded.splice(kept);
+    expect(audited).toHaveLength(1);
+    expect(JSON.parse(audited[0] ?? "")).not.toHaveProperty("paneId", "");
+  });
+
+  test("a lead that masks sends no secret of a member's commander on", async () => {
+    // SAFETY: as above.
+    const { forwardToPeer } = (await import(join(copy, "bridge/crew/forward.ts"))) as typeof import("../bridge/crew/forward.ts");
+    // SAFETY: as above.
+    const { maskForwardedAnswer } = (await import(join(copy, "bridge/crew/mask.ts"))) as typeof import("../bridge/crew/mask.ts");
+    type Deps = Parameters<typeof forwardToPeer>[2];
+    // Built at run time, so that nothing that looks like a key is in this file.
+    const key = `sk-test-placeholder-${"0".repeat(40)}`;
+    /** What a client gets through the lead when the member answers with this. */
+    const through = async (route: string, method: string, body: JsonValue, mask: Deps["mask"]) => {
+      const url = new URL(`http://made.up/api/dogr/${route}?pane=t1&host=laptop`);
+      const deps = stub<Deps>({
+        link: { memberId: "laptop", address: "laptop.example:8787" },
+        state: stub<Deps["state"]>({ memberId: "laptop", health: "reachable", lastSeenAt: 1 }),
+        maxUploadBytes: 1024,
+        transport: () => Promise.resolve({ ok: true, value: Response.json(body), status: 200, member: "laptop", receivedAt: 1, date: null }),
+        mask,
+      });
+      const response = await forwardToPeer(new Request(url, method === "POST" ? { method, body: REPLY } : { method }), url, deps);
+      return [response.status, await response.text()] as const;
+    };
+    const list = { commanders: [{ paneId: "t1", workspaceId: "w1", reportsState: true, features: ["agents"], agents: [{ paneId: "t2", role: `coder ${key}`, taskId: key }] }] };
+    const question = { paneId: "t1", closed: [], ask: { id: "a1", kind: "card", title: `Use ${key}?`, message: key, buttons: [{ label: key, phone: true }] } };
+    for (const [route, body] of [["commanders", list], ["commander/ask", question]] as const) {
+      const [status, text] = await through(route, "GET", body, maskForwardedAnswer);
+      expect([status, text.includes(key), text.includes("t1")]).toEqual([200, false, true]);
+      expect((await through(route, "GET", { other: key }, maskForwardedAnswer))[0]).toBe(502);
+      // A lead that does not mask changes nothing.
+      expect(await through(route, "GET", body, undefined)).toEqual([200, JSON.stringify(body)]);
+    }
+    // What became of an answer is not read.
+    expect(await through("commander/ask", "POST", { outcome: "taken" }, maskForwardedAnswer)).toEqual([200, '{"outcome":"taken"}']);
+  });
+
   test("the member takes the route for a GET alone, as a read", async () => {
     // SAFETY: as above.
     const { apiPathFor, budgetOf, crewRouteFor, forwardKind } = (await import(join(copy, "bridge/crew/forward.ts"))) as typeof import("../bridge/crew/forward.ts");
@@ -972,7 +1114,365 @@ describe("the route, after the stamp", () => {
     }
     expect(forwardKind("dogr/commanders", "GET")).toBe("read");
     expect(budgetOf("read", "dogr/commanders")).toBeUndefined();
+    expect([apiPathFor("dogr/commander/ask", "GET"), forwardKind("dogr/commander/ask", "GET")]).toEqual(["/api/dogr/commander/ask", "read"]);
+    // An answer has the time of a write; no other method crosses.
+    expect([apiPathFor("dogr/commander/ask", "POST"), forwardKind("dogr/commander/ask", "POST")]).toEqual(["/api/dogr/commander/ask", "write"]);
+    expect(budgetOf("write", "dogr/commander/ask")).toBe(WRITE_BUDGET_MS);
+    for (const method of ["PUT", "DELETE", "HEAD", undefined]) expect(apiPathFor("dogr/commander/ask", method)).toBeNull();
     // The other Dogr routes stay on the machine that answers the phone.
-    for (const route of ["dogr/workspaces", "dogr/worktrees", "dogr/commanders/x"]) expect(apiPathFor(route, "GET")).toBeNull();
+    for (const route of ["dogr/workspaces", "dogr/worktrees", "dogr/commanders/x", "dogr/commander", "dogr/commander/ask/x"]) expect(apiPathFor(route, "GET")).toBeNull();
   });
+});
+
+describe("a commander's conversation, after the stamp", () => {
+  const PANE = "w1:p1";
+  /** Where the commander writes; its folder has the form dgrm gives it. */
+  let place = "";
+  let session = "";
+  let phone = "";
+  let program = "";
+  /** The stamped server, and the one of this checkout without any stamp. */
+  let base = "";
+  let plain = "";
+  let stop: () => void = () => undefined;
+  /** The first server seen from two leads that have it as the member `laptop`: a stamped one, and one of before the mark. */
+  let lead = "";
+  let olderLead = "";
+  /** The stamped lead by its local door. */
+  let throughDoor: (path: string, init?: RequestInit) => Promise<Response> = () => Promise.reject(new Error("no door"));
+  /** One client token of every kind, by its name. */
+  const programs: Record<string, string> = {};
+  /** What reached the member over the crew link. */
+  const crossed: string[] = [];
+  /** What the core says of the claims; a restart takes them away. */
+  let claimed = true;
+  const panes: AgentView[] = [];
+  /** The common journals, with pi reading the very folder of the commander. */
+  const journals = () => ({ pi: piJournal([join(place, "conversations")]) });
+  const view = (paneId: string, agent: string, more: Partial<AgentView> = {}): AgentView => ({
+    paneId, workspaceId: "sp-1", workspaceLabel: "shop", workspaceNumber: 1, tabId: "tb-1", tabLabel: "1", agent, status: "blocked", cwd: "/work/shop", focused: false, ...more,
+  });
+  /** Names the conversation, as dgrm does. */
+  const remember = (path: string): void => {
+    writeFileSync(join(place, "conversation.json"), JSON.stringify({ schema: CONVERSATION_SCHEMA, session: path }), { mode: 0o600 });
+  };
+  /** Writes a conversation of one line beside the first one. */
+  const oneLine = (name: string, fields: JsonObject): string => {
+    const path = join(place, "conversations", name);
+    writeFileSync(path, `${JSON.stringify({ id: "m1", parentId: null, timestamp: "2026-12-27T10:00:00.000Z", ...fields })}\n`);
+    return path;
+  };
+
+  beforeAll(async () => {
+    // SAFETY: both copies are the same modules with the stamps in them, which change no exported type.
+    const { startServer } = (await import(join(copy, "bridge/server.ts"))) as typeof import("../bridge/server.ts");
+    const home = realpathSync(mkdtempSync(join(state, "talk-")));
+    place = join(home, "dogr-pi-commander", "0123456789abcdef");
+    mkdirSync(join(place, "conversations"), { recursive: true, mode: 0o700 });
+    session = join(place, "conversations", "one.jsonl");
+    cpSync(join(ROOT, "bridge/fixtures/dogr-commander/conversation.jsonl"), session);
+    remember(session);
+    // Both name the same file as their session. Only the first runs dgrm; the second is an ordinary pi.
+    panes.push(view(PANE, "dgrm", { agentSession: { kind: "path", value: session } }), view("w1:p2", "pi", { agentSession: { kind: "path", value: session } }));
+    const terminal = {
+      address: PANE, name: "shop", state: "live", cwd: "/work/shop", title: "", labels: { "herdr.space": "sp-1", "herdr.tab": "tb-1", where: "shop / 1" },
+      status: { app: "dgrm", state: "blocked" }, foreground: { name: "node", cwd: "/work/shop", argv: ["node", "/opt/bin/dgrm"] },
+    };
+    const herdr = {
+      capabilities: declareCapabilities({ supports: ["typeText", "sendKeys"], topologyLatency: { kind: "push" } }),
+      listSessions: () => Promise.resolve(muxOk([])),
+      dogrWorkspaceCall: (method: string): Promise<JsonValue> => {
+        const spaces = claimed ? { "sp-1": { terminal: PANE, folder: place, token: "made-up" } } : {};
+        return Promise.resolve(method === "doc.get" ? { version: 1, value: { schema: CLAIMS_SCHEMA, spaces } } : { terminals: [terminal] });
+      },
+    };
+    const parts = (): SessionParts => ({
+      herdr: stub<SessionParts["herdr"]>(herdr),
+      engine: stub<SessionParts["engine"]>({ current: () => ({ agents: panes, shellPanes: [], workspaces: [], tabs: [], bridge: "connected" }), noteAttention: () => undefined, stop: () => undefined }),
+      poker: stub<SessionParts["poker"]>({ stop: () => undefined }),
+      notifications: stub<SessionParts["notifications"]>({ clearAll: () => undefined, applyPrefs: () => undefined }),
+    });
+    const cfg = { ...loadConfig({ HOME: home, COLLIE_STATE_DIR: home }), host: "127.0.0.1", port: 0, redact: true };
+    const pairing = new PairingStore(filePairingIo(home));
+    phone = (await pairing.enrolApproved("phone")).token;
+    let tokens = EMPTY_CLIENT_TOKENS;
+    for (const kind of [{ name: "reader", level: "read" }, { name: "sender", level: "send" }, { name: "controller", level: "control" }, { name: "owner", level: "read", owner: true }] as const) {
+      const minted = mintClientToken(tokens, { ...kind, now: Date.now(), lifetimeMs: 86_400_000 });
+      if (!minted.ok) throw new Error(minted.reason);
+      tokens = minted.file;
+      programs[kind.name] = minted.token;
+    }
+    writeClientTokensFile(home, tokens);
+    program = programs.reader ?? "";
+    const registry = new SessionRegistry({ configRoot: home, primarySocketPath: join(home, "herdr.sock"), factory: parts, multiSession: false });
+    const muxSession = registry.all()[0]?.name ?? "";
+    const known = world();
+    known.panes = panes.map((pane) => ({ muxSession, pane }));
+    known.instances = new Map(panes.map(({ paneId }) => [keyOf(muxSession, paneId), "k3f9"]));
+    const options: Parameters<typeof startServer>[0] = {
+      cfg,
+      registry,
+      push: new Push(cfg),
+      snooze: new Snooze(cfg),
+      notifyPrefs: new NotifyPrefsStore(cfg),
+      updateMonitor: stub<UpdateMonitor>({}),
+      version: "1.0.0",
+      audit: new AuditLog(() => undefined),
+      activity: new ActivityLedger(cfg),
+      crew: { mode: "solo", peerServesBrowser: false, conflict: null, trickReads: false },
+      pairing,
+      clients: new ClientTokenStore(fileClientTokensIo(home)),
+      apiWorld: depsOf(known),
+      journals: journals(),
+    };
+    let fromLead: (req: Request, url: URL) => Promise<Response> = () => Promise.reject(new Error("no crew surface"));
+    const server = startServer({
+      ...options,
+      crewRouter: ({ dispatch }) => {
+        if (dispatch !== undefined) fromLead = (req, url) => dispatch(req, url, "desk");
+        return () => Promise.resolve(null);
+      },
+    });
+    const unstamped = startUpstream({ ...options, journals: journals() });
+    // The crew link is a real hop, so that nothing of the lead's own request is known behind it but what it sends.
+    const link = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch: (req) => {
+        const url = new URL(req.url);
+        crossed.push(`${req.method} ${url.pathname}`);
+        return fromLead(req, url);
+      },
+    });
+    /** A lead with the member `laptop` behind that link. */
+    const leadOf = async (Lead: typeof UpstreamLead): Promise<UpstreamLead> => {
+      const made = new Lead({
+        log: () => undefined,
+        registry: new CrewRegistry({ sessions: { get: () => undefined }, self: "desk", members: () => [member({ memberId: "laptop" })] }),
+        snapshot: () => Promise.resolve({ ok: true, value: { sessions: [], agents: [], shellPanes: [] }, status: 200, member: null, receivedAt: Date.now(), date: null }),
+        proxy: async (_link, route, params, init) => {
+          const url = new URL(`http://127.0.0.1:${String(link.port)}/api/${route}`);
+          for (const [name, value] of Object.entries(params ?? {})) if (value !== undefined) url.searchParams.set(name, String(value));
+          const value = await fetch(url, { method: init.method ?? "GET", headers: new Headers(init.headers), body: init.body ?? null });
+          return { ok: true, value, status: value.status, member: "laptop", receivedAt: Date.now(), date: null };
+        },
+        self: { id: "desk", name: "desk" },
+        maxUploadBytes: 1024,
+      });
+      await made.sweep();
+      return made;
+    };
+    // SAFETY: as above.
+    const stampedLead = (await import(join(copy, "bridge/crew/lead.ts"))) as typeof import("../bridge/crew/lead.ts");
+    // SAFETY: as above.
+    const { markDoor, runAsDoor } = (await import(join(copy, "bridge/door/mark.ts"))) as typeof import("../bridge/door/mark.ts");
+    const asLead = { ...options, crew: { ...options.crew, mode: "lead" as const }, crewRouter: () => () => Promise.resolve(null) };
+    const leading = startServer({
+      ...asLead,
+      crewLead: await leadOf(stampedLead.CrewLead),
+      door: {
+        instance: "made-up",
+        ready: (handler) => {
+          throughDoor = async (path, init) => {
+            const caller = { label: "made up", pid: 1, uid: 1, startTime: 1, exe: null, argv0: null };
+            const req = new Request(`http://door${path}`, init);
+            markDoor(req, caller);
+            return runAsDoor(caller, () => handler(req));
+          };
+        },
+      },
+    });
+    const older = startUpstream({ ...asLead, crewLead: await leadOf(UpstreamLead) });
+    base = `http://127.0.0.1:${String(server.port)}`;
+    plain = `http://127.0.0.1:${String(unstamped.port)}`;
+    lead = `http://127.0.0.1:${String(leading.port)}`;
+    olderLead = `http://127.0.0.1:${String(older.port)}`;
+    stop = () => {
+      for (const one of [server, unstamped, link, leading, older]) void one.stop(true);
+    };
+  });
+
+  afterAll(() => stop());
+
+  /** One Chat request. */
+  const chat = (query = "", { to = base, pane = PANE, as = phone, tag = "none" } = {}): Promise<Response> =>
+    fetch(`${to}/api/pane/${encodeURIComponent(pane)}/chat${query}`, { headers: { authorization: `Bearer ${as}`, "if-none-match": tag } });
+  /** What `read_session` says to a program. */
+  const readSession = async (pane: string): Promise<string> => {
+    const body = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "read_session", arguments: { session: idOf(MACHINE, pane, "k3f9") } } });
+    const headers = { authorization: `Bearer ${program}`, "content-type": "application/json", accept: "application/json, text/event-stream" };
+    return (await fetch(`${base}/api/mcp`, { method: "POST", headers, body })).text();
+  };
+
+  test("the phone gets it, once and then only when it changed", async () => {
+    const response = await chat("?limit=100");
+    const text = await response.text();
+    expect([response.status, JSON.parse(text)]).toMatchObject([200, { paneId: PANE, available: true }]);
+    for (const kind of ["dispatch", "news", "ask", "answer", "step", "failed", "stopped"]) expect(text).toContain(`"dogr":{"kind":"${kind}"`);
+    const again = await chat("?limit=100", { tag: response.headers.get("etag") ?? "none" });
+    expect([again.status, await again.text()]).toEqual([304, ""]);
+  });
+
+  test("older turns come page by page, without a gap", async () => {
+    // The made-up conversation thirty times in a row, every round with ids of its own.
+    const rows = readFileSync(session, "utf8").trim().split("\n");
+    let parentId: JsonValue = null;
+    const lines = Array.from({ length: 30 }, (_none, round) =>
+      rows.map((line) => {
+        const row: JsonObject = JSON.parse(line.replaceAll("call_", `call_${String(round)}_`));
+        if (row.type === "session") return round === 0 ? line : "";
+        const id = `${String(round)}-${String(row.id)}`;
+        const next = JSON.stringify({ ...row, id, parentId });
+        parentId = id;
+        return next;
+      }),
+    ).flat().filter((line) => line !== "");
+    const long = join(place, "conversations", "long.jsonl");
+    writeFileSync(long, `${lines.join("\n")}\n`);
+    remember(long);
+    const whole = parseCommanderTranscript(lines.join("\n")).filter(({ abandoned }) => abandoned !== true);
+    type Turn = { readonly uuid: string; readonly seq: number; readonly parts: JsonValue };
+    let page = await (await chat("?limit=20")).json();
+    const got: Turn[] = [...page.upserts];
+    let older = 0;
+    // A first page can begin above the oldest turn the window holds, as a client sees by `oldest`.
+    let more = page.hasOlder === true || (got[0]?.seq ?? 0) > page.oldest;
+    while (more && older < 100) {
+      page = await (await chat(`?limit=20&before=${String(got[0]?.seq)}:${encodeURIComponent(got[0]?.uuid ?? "")}`)).json();
+      expect(page.page).toBe("older");
+      got.unshift(...page.upserts);
+      older++;
+      more = page.hasOlder;
+    }
+    remember(session);
+    expect(older).toBeGreaterThan(3);
+    expect(got.map(({ uuid }) => uuid)).toEqual(whole.map(({ uuid }) => uuid));
+    // The cards of an older page are whole as well.
+    expect(JSON.stringify(got.map(({ parts }) => parts))).toBe(JSON.stringify(whole.map(({ parts }) => parts)));
+  });
+
+  test("its text is masked, here and once more by a lead", async () => {
+    // Built at run time, so that nothing that looks like a key is in this file.
+    const key = `sk-test-placeholder-${"0".repeat(40)}`;
+    remember(oneLine("masked.jsonl", { type: "custom_message", customType: "agent-news", display: true, content: "x", details: { task: "c1", role: "coder", title: key, state: "report", outcome: "done" } }));
+    const text = await (await chat()).text();
+    remember(session);
+    expect([text.includes(key), text.includes('"dogr":{"kind":"news"')]).toEqual([false, true]);
+    // A member that masks nothing: the lead's own mask reaches into the card, and the card stays whole.
+    // SAFETY: as above.
+    const { maskForwardedAnswer } = (await import(join(copy, "bridge/crew/mask.ts"))) as typeof import("../bridge/crew/mask.ts");
+    const raw = JSON.stringify({ ...JSON.parse(text), upserts: [{ uuid: "n1", ts: null, role: "note", parts: [{ kind: "text", text: key, dogr: { kind: "news", task: "c1", sense: "good", title: key } }] }] });
+    const sent = maskForwardedAnswer("chat", raw) ?? "";
+    expect([sent.includes(key), sent.includes('"sense":"good"')]).toEqual([false, true]);
+    // An answer behind a picture, by this computer and by the lead alone.
+    const content = [{ type: "image", data: "AAAA", mimeType: "image/png" }, { type: "text", text: `My answer:\nWhich key?\n   → ${key}` }];
+    const pictured = oneLine("pictured.jsonl", { type: "message", message: { role: "user", content } });
+    remember(pictured);
+    const own = await (await chat()).text();
+    remember(session);
+    const unmasked = JSON.stringify({ ...JSON.parse(own), upserts: parseCommanderTranscript(readFileSync(pictured, "utf8")) });
+    expect(unmasked).toContain(key);
+    for (const one of [own, maskForwardedAnswer("chat", unmasked) ?? ""]) {
+      expect([one.includes(key), one.includes('"kind":"image"'), one.includes('"dogr":{"kind":"answer"')]).toEqual([false, true, true]);
+    }
+  });
+
+  test("other programs do not get at it: not read_session, not a client token", async () => {
+    // An ordinary pi with the same file shows that the way itself works.
+    expect(await readSession("w1:p2")).toContain("The search is there.");
+    const answer = await readSession(PANE);
+    expect(answer).toContain("Collie has no chat to read for this session");
+    expect(answer).not.toContain("search");
+    expect(await (await chat("", { as: program })).json()).toEqual({ paneId: PANE, available: false, reason: "no-session" });
+  });
+
+  test("through a lead only a person reads it", async () => {
+    const none = { paneId: PANE, available: false, reason: "no-session" };
+    const path = `/api/pane/${encodeURIComponent(PANE)}/chat`;
+    const kept = crossed.length;
+    const response = await chat("?host=laptop&limit=100", { to: lead });
+    const text = await response.text();
+    expect([response.status, text.includes('"dogr":{"kind":"dispatch"')]).toEqual([200, true]);
+    // What a caller writes itself changes nothing, on the lead and on the computer of the commander.
+    const forged = { "x-dogr-person": "1", "x-collie-lead-row": "1" };
+    for (const [name, token] of Object.entries(programs)) {
+      for (const headers of [{}, forged]) {
+        for (const to of [`${lead}${path}?host=laptop`, `${lead}${path}`, `${base}${path}`]) {
+          expect([name, to, await (await fetch(to, { headers: { ...headers, authorization: `Bearer ${token}` } })).json()]).toEqual([name, to, none]);
+        }
+      }
+    }
+    for (const query of ["", "?host=laptop"]) for (const headers of [{}, forged]) expect(await (await throughDoor(`${path}${query}`, { headers })).json()).toEqual(none);
+    // A lead that does not say who asks: the phone's own header does not help it either.
+    expect(await (await chat("?host=laptop", { to: olderLead })).json()).toEqual(none);
+    expect(await (await fetch(`${olderLead}${path}?host=laptop`, { headers: { ...forged, authorization: `Bearer ${phone}` } })).json()).toEqual(none);
+    // All of these did reach the member, which is what refused them.
+    expect(crossed.slice(kept)).toEqual(Array.from({ length: 1 + 8 + 2 + 2 }, () => `GET ${path}`));
+  });
+
+  test("no program reads a question or answers it, here or through a lead", async () => {
+    const REPLY = JSON.stringify({ request: "00000000-0000-4000-9000-000000000001", ask: "made-up", button: 0 });
+    const path = `/api/dogr/commander/ask?pane=${encodeURIComponent(PANE)}`;
+    const kept = crossed.length;
+    for (const method of ["GET", "POST"]) {
+      const body = method === "POST" ? REPLY : null;
+      for (const query of [path, `${path}&host=laptop`]) {
+        for (const [name, token] of Object.entries(programs)) {
+          expect([name, method, query, (await fetch(`${lead}${query}`, { method, body, headers: { authorization: `Bearer ${token}` } })).status]).toEqual([name, method, query, 403]);
+        }
+        const door = await throughDoor(query, { method, body });
+        expect([door.status, await door.text()]).toEqual([404, "not found"]);
+      }
+    }
+    expect(crossed.slice(kept)).toEqual([]);
+    // The same requests of the phone get as far as the commander, which has nothing open.
+    for (const method of ["GET", "POST"]) {
+      const answer = await fetch(`${lead}${path}&host=laptop`, { method, body: method === "POST" ? REPLY : null, headers: { authorization: `Bearer ${phone}` } });
+      expect([method, answer.status, await answer.json()]).toEqual([method, 404, { code: "no_ask" }]);
+    }
+    expect(crossed.slice(kept)).toEqual(["GET /api/dogr/commander/ask", "POST /api/dogr/commander/ask"]);
+  });
+
+  test("a push does not get at it", async () => {
+    // SAFETY: as above.
+    const { WaitingWords } = (await import(join(copy, "bridge/waiting-words.ts"))) as typeof import("../bridge/waiting-words.ts");
+    // SAFETY: as above.
+    const { buildJournalRegistry } = (await import(join(copy, "bridge/journal/registry.ts"))) as typeof import("../bridge/journal/registry.ts");
+    const cfg = loadConfig({ HOME: state, COLLIE_STATE_DIR: state, COLLIE_PI_ROOT: join(place, "conversations") });
+    const words = new WaitingWords(buildJournalRegistry(cfg.journalRoots, cfg.modelCatalogs));
+    // A call that is still open is what a waiting pane is announced with; an ordinary pi has these words.
+    const value = oneLine("open.jsonl", { type: "message", message: { role: "assistant", content: [{ type: "toolCall", id: "c1", name: "git_push", arguments: { why: "made-up reason" } }] } });
+    await words.refresh([view(PANE, "dgrm", { agentSession: { kind: "path", value } }), view("w1:p2", "pi", { agentSession: { kind: "path", value } })]);
+    expect(words.get(PANE)).toBeUndefined();
+    expect(words.get("w1:p2")?.title).toContain("git_push");
+  });
+
+  test("another agent gets exactly what it got before", async () => {
+    for (const query of ["", "?limit=5", "?limit=100"]) {
+      const [ours, theirs] = [await chat(query, { pane: "w1:p2" }), await chat(query, { pane: "w1:p2", to: plain })];
+      expect([ours.status, theirs.status]).toEqual([200, 200]);
+      // Each server numbers its windows from its own clock and names sessions by its own salt; every other byte is the same.
+      const [text, other] = [await ours.text(), await theirs.text()].map((one) => one.replace(/"gen":\d+,"session":"[^"]+"/u, ""));
+      expect(text).toBe(other);
+      expect(text).not.toContain('"dogr"');
+    }
+  });
+
+  test("/new, a file not written yet, a session elsewhere and a restart", async () => {
+    // pi names the file at once and writes it with the first answer.
+    remember(join(place, "conversations", "2026-12-27T11-00-00-000Z_01a2b83b-71c5-7606-81ae-cb77dc726a05.jsonl"));
+    expect(await (await chat()).json()).toMatchObject({ available: true, upserts: [] });
+    remember(oneLine("second.jsonl", { type: "message", message: { role: "user", content: "Something else" } }));
+    expect(await (await chat()).json()).toMatchObject({ upserts: [{ role: "user", parts: [{ text: "Something else" }] }] });
+    remember("/work/elsewhere.jsonl");
+    expect(await (await chat()).json()).toEqual({ paneId: PANE, available: false, reason: "no-session" });
+    remember(session);
+    expect(await (await chat()).json()).toMatchObject({ available: true });
+    // The claim is remembered for five seconds, then the restart shows.
+    claimed = false;
+    await Bun.sleep(5100);
+    const gone = await chat();
+    claimed = true;
+    expect([gone.status, await gone.json()]).toEqual([502, { code: "unavailable" }]);
+  }, 10_000);
 });

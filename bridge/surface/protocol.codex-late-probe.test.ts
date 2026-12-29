@@ -378,7 +378,6 @@ describe("the late-probe window: a probe drawn late on an idle pane (M80 spec 09
     expect(answer.receipt?.gapsMs.probe).toBeLessThanOrEqual(BOUNDS.probe.ms + LATE_READS.ms);
   });
 
-
   test("omp's first redraw after its start is slow: a pane that echoes nothing for 1.5 s, then echoes, opens /model on the first tap (slow echo)", async () => {
     // The leg's omp case 1, the first case after omp's start: the launch window is open (`POST /api/launch`),
     // the box reads idle and empty, and omp draws nothing typed until its first redraw.

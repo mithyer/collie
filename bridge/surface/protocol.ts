@@ -616,14 +616,6 @@ const FIRST_GAP_MS = 80;
  * time left to read, and the probe ended "could not confirm" (workshop, herdr-core, 2026-10-30).
  */
 const PROBE_BACK_FLOOR_MS = FIRST_GAP_MS + BOUNDS.probe.ms / BOUNDS.probe.reads;
-/**
- * The fewest reads the probe's Backspace half gets. The two halves share {@link BOUNDS.probe}'s three reads and the
- * character may take two of them (a loaded machine or a busy agent draws a typed key on the second read), which left
- * Backspace one read, {@link FIRST_GAP_MS} after the key: a box that drew it a little later ended
- * `refused(probe_failed)` "Backspace did not give the box back as it was" with nothing typed (a pi pane under load,
- * 4 of 20 probed sends on 2026-11-18). Backspace gets as many reads as the character may take.
- */
-const PROBE_BACK_MIN_READS = 2;
 /** The gap between the two S0 reads. */
 const S0_GAP_MS = 120;
 /**
@@ -7379,10 +7371,10 @@ export class SendProtocol {
       if (err instanceof Ended && err.outcome === "refused") throw failed(`Backspace after the probe was refused: ${err.extra.detail ?? err.message}`, typed.snap);
       throw err;
     }
-    const readsLeft = Math.max(PROBE_BACK_MIN_READS, budget.reads - typed.reads);
+    const readsLeft = Math.max(1, budget.reads - typed.reads);
     const backReads = Math.max(readsLeft, typed.reads);
     const remainingMs = Math.max(0, budget.ms - spent);
-    // Give Backspace at least PROBE_BACK_MIN_READS reads and at least as many reads and as much time as the probe glyph took to show.
+    // Give Backspace at least as many reads and at least as much time as the probe glyph took to show.
     const backMs = Math.max(PROBE_BACK_FLOOR_MS, remainingMs, spent);
     const extraMs = Math.max(0, backMs - remainingMs);
     if (extraMs > 0) this.stretch(state, extraMs);

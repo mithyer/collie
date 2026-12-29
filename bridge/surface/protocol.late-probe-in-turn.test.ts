@@ -8,7 +8,7 @@
 //
 // The screen is a real pi capture (running turn, goal widget over the box, five rows under it); the box
 // is drawn from what reached the agent, and a late agent draws every text and key `lateMs` after it
-// was written, in order. TEST: the `lateWindowOpens` / `queuedInTurn` rule in protocol.ts.
+// was written, in order. TEST: the `lateWindowOpens` / `queuesInTurn` rule in protocol.ts.
 
 import { describe, expect, test } from "bun:test";
 import { muxAck } from "../mux/types.ts";

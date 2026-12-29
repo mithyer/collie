@@ -28,6 +28,9 @@ const SCRIPT = join(import.meta.dir, "dogr-stamp.ts");
 
 /** The upstream text at which the commander stamp refuses a text for an open question on the reply route. */
 const REPLY_ANCHORS = [
+	'const TOPOLOGY_CREATES: ReadonlySet<string> = new Set(["/api/launch", "/api/workspace", "/api/tab", "/api/worktree"]);',
+	"    capabilities: { ...decl.supports },",
+	"interface MuxPublication {\n  readonly mux: string;\n  readonly capabilities: MuxCapabilityDeclaration;\n  readonly logo?: string;\n}",
 	"  /** The state engine's hint for the binding read of this pane (paneReadHint). Absent: none. */",
 	"        return afterPaneInput(rt.engine, await replyPane(herdr, cfg, paneId, req, audit_, device, session, { ...replySendOf(rt), readHint: paneReadHint(rt.engine, paneId) }));",
 	"  const outcome = await sendReplySteps(herdr, paneId, txt, submit, cfg.submitKeys);",
@@ -50,6 +53,7 @@ const COMMANDER_ANCHORS: readonly (readonly [string, string])[] = [
 	["bridge/crew/forward.ts", "  /^accounts$/,\n];"],
 	["bridge/crew/forward.ts", "  if (FORWARDABLE.some((re) => re.test(route))) return true;"],
 	["bridge/crew/forward.ts", '  if (route === "accounts") return "read";'],
+	["bridge/crew/forward.ts", 'const CREATE_ROUTES: ReadonlySet<string> = new Set(["launch", "tab", "workspace"]);'],
 	["bridge/crew/forward.ts", '  if (route === "accounts") return null;'],
 	["bridge/crew/forward.ts", "/** The pane id a route addresses, for the lead's own audit line. `undefined` for tab/workspace. */"],
 	["bridge/crew/forward.ts", "        const paneId = forwardPaneId(route) ?? (ASK_ROUTE.test(route) ? await askPaneOf(req) : undefined);"],

@@ -891,6 +891,12 @@ export interface ServerSummary {
    * machine. Absent means the machine's primary session (or a lead older than the field).
    */
   readonly topologySession?: string;
+  /**
+   * Dogr: whether this member reaches its own multiplexer, and why not. Mirrors `ServerSummary.bridge`
+   * in bridge/types.ts. Absent when it is not reachable, never said, or the lead is older than the fields.
+   */
+  bridge?: BridgeStatus;
+  muxFault?: MuxFault;
   /** Epoch ms, stamped by the LEAD on receipt — never the peer's clock (§10.2). `0` = never answered. */
   lastSeenAt: number;
 }

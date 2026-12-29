@@ -48,6 +48,7 @@ import {
   splitSshTarget,
   type SourcedCandidates,
 } from "./candidates.ts";
+import { onlyRunningCores } from "./dogr-running-cores.ts";
 import type { Exec } from "./sys.ts";
 
 /**
@@ -162,7 +163,7 @@ export async function crewDelta(deps: CrewDeltaDeps): Promise<CrewDelta> {
   if (deps.host.platform === "win32") return NO_DELTA;
   const trust = await deps.store.load();
   if (trust !== null && trust.lead !== null) return NO_DELTA;
-  const probe = memoised(candidateProbe(deps, () => {}));
+  const probe = memoised(await onlyRunningCores(deps.exec, candidateProbe(deps, () => {}))); // Dogr: onlyRunningCores
   const sources = muxCandidateSources(probe);
   if (sources.length === 0) return NO_DELTA;
   const roster = await leadRoster(deps, probe);

@@ -164,7 +164,7 @@ describe("mergeSnapshot — reachable / unreachable / incompatible, never confla
     });
 
     expect(merged.servers).toEqual([
-      { id: "desk", name: "the herd", isLead: true, reachable: true, protocol: "ok", lastSeenAt: NOW },
+      { id: "desk", name: "the herd", isLead: true, reachable: true, protocol: "ok", lastSeenAt: NOW, bridge: "connected" },
       { id: "laptop", name: "laptop", isLead: false, reachable: true, protocol: "ok", lastSeenAt: NOW - 1_000 },
     ]);
     expect(merged.sessions.map((s) => [s.host, s.name])).toEqual([
@@ -291,6 +291,7 @@ describe("mergeSnapshot — reachable / unreachable / incompatible, never confla
       reachable: true,
       protocol: "ok",
       lastSeenAt: NOW,
+      bridge: "connected",
     });
   });
 });

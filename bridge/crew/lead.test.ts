@@ -235,7 +235,7 @@ describe("CrewLead — a peer's sessions never vanish (§10.2)", () => {
     await h.lead.sweep();
     expect(h.lead.contributions()).toEqual([]);
     expect(h.lead.merge(localBody(), NARROW_PLAN).servers).toEqual([
-      { id: "desk", name: "the herd", isLead: true, reachable: true, protocol: "ok", lastSeenAt: NOW },
+      { id: "desk", name: "the herd", isLead: true, reachable: true, protocol: "ok", lastSeenAt: NOW, bridge: "connected" },
     ]);
   });
 });

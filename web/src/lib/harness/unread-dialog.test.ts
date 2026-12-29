@@ -246,6 +246,12 @@ const CARD_FIXTURES = {
   },
   claude: {
     modals: [
+      // README: Claude Code 2.1.351's auto mode setup offer over a box with six rows under it, where no card can
+      // bind, and its proposal review with the top cut off a short pane, where the generic menu finds no top and a
+      // Confirm would save rules out of sight (ADR 0151 rule 7). The dialog holds the keys; the card's Escape is the
+      // way out.
+      "claude--v2351-dialog-over-box-six-rows-under--w94.txt",
+      "claude--v2351-auto-mode-setup-review-cut--w54.txt",
       // corpus: a modal carrying its own typeable box; the locator's refusal is the safe read
       "claude-lab--agents-screen--w40.txt",
       "claude-lab--agents-screen--w82.txt",
@@ -265,6 +271,13 @@ const CARD_FIXTURES = {
       // README: `/login` after a refused code (2.1.325), `OAuth error: … Press Enter to retry. Esc to
       // cancel`. No input box and no grammar; the card's Escape is the way back.
       "claude--v2325-login-bad-code--w61.txt",
+      // README: the same after a refused code on 2.1.357 (issue 961), `Press Enter to retry` over `esc to cancel`,
+      // and the spinner row over that footer while it checks the code. On the first run Escape goes on
+      // without a login, as its own row says.
+      "claude--v2357-login-bad-code--w40.txt",
+      "claude--v2357-login-bad-code--w61.txt",
+      "claude--v2357-login-finishing--w61.txt",
+      "claude--v2357-first-run-bad-code--w61.txt",
       // README: the first run's third-party list (2.1.325), `Using 3rd-party platforms`, no question and
       // a `Foundry:` row under its options, so the method card declines. The card shows the screen;
       // Esc does nothing on the first run, so its way out is the digit on the Keys tray.
@@ -416,6 +429,10 @@ const CARD_FIXTURES = {
       "omp--v18-4-switch-nomatch.txt",
       "omp--v18-4-switch-quick-roles.txt",
       "omp--v18-4-switch-task.txt",
+      // omp 19.7.0's declined `/switch` states keep the Escape card (the 80-col clipped picker has no `⎋ close`).
+      "omp--v19-7-0-switch-nomatch--w160.txt",
+      "omp--v19-7-0-switch-quick-roles--w160.txt",
+      "omp--v19-7-0-switch-task--w160.txt",
     ],
     notModals: [],
   },

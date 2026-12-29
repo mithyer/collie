@@ -209,7 +209,7 @@ import { RefreshCoalescer } from "./refresh.ts";
 import { herdTagFor, selectView, type SessionRegistry, type SessionRuntime, widenedPanes } from "./sessions.ts";
 import type { Snooze } from "./snooze.ts";
 import { canPreview, makePreview, PREVIEW_TYPE } from "./blob-preview.ts";
-import { IMAGE_EXTS, TEXT_EXTS, TEXT_SNIFF_BYTES, uploadExt } from "./uploads.ts";
+import { IMAGE_EXTS, publishedTextTypes, TEXT_SNIFF_BYTES, uploadExt } from "./uploads.ts";
 import { compareSemver, type UpdateMonitor } from "./update.ts";
 import { readStagingLog } from "./staging-log.ts";
 import {
@@ -3666,6 +3666,10 @@ export function startServer(opts: {
     // Runtime cap on any request body — a chunked/lying client is cut off here even if its
     // Content-Length is absent or false. The upload handler still does its own precise check.
     maxRequestBodySize: requestBodyCap(cfg),
+    // Above the page's own longest wait for an answer (MUTATION_TIMEOUT_MS, 20 s, web/src/lib/api.ts). Bun's
+    // default of 10 s cut a slow send's connection while the send still ran, and the phone read a lost
+    // connection where there was only a busy machine.
+    idleTimeout: 30,
     // When TLS is present the handshake itself is the first factor: an unpinned or absent client
     // certificate never reaches `fetch` at all, so nothing below has to defend against it.
     tls: listenerTls,
@@ -4835,7 +4839,7 @@ export function startServer(opts: {
             upload: {
               maxBytes: cfg.maxUploadBytes,
               imageTypes: [...IMAGE_EXTS],
-              textTypes: [...TEXT_EXTS, ...cfg.uploadExtraTypes],
+              textTypes: publishedTextTypes(cfg.uploadExtraTypes),
               reuse: true,
               blob: true,
             },
@@ -10616,9 +10620,9 @@ function uploadLimitDetail(cfg: Config) {
 }
 
 // Save an uploaded attachment to a host file and return its absolute path. The client then
-// references that path in a message; Claude Code / Codex read images and text files by path (the
-// terminal can't take a pasted file over the socket). What may be written is `uploadExt`'s decision
-// — bytes for an image, name plus a binary veto for a text file — and the filename is
+// references that path in a message; the agent reads the file by path (the terminal can't take a
+// pasted file over the socket). What may be written is `uploadExt`'s decision — bytes for an image,
+// name plus signature for a PDF, name plus a binary veto for a text file — and the filename is
 // server-generated, so nothing the client sent becomes a path component.
 export async function uploadPane(
   cfg: Config,

@@ -206,6 +206,17 @@ function isNoticeMenu(block: Block): boolean {
   return block.kind === "menu" && block.menu.liveBox !== undefined;
 }
 
+/** Whether a block is a menu lifted off a select dialog drawn over a live box (`MenuModel.overBox`). */
+function isOverBoxMenu(block: Block): boolean {
+  return block.kind === "menu" && block.menu.overBox === true;
+}
+
+/** Whether a block is a card whose binding region runs through the live box's bottom edge: a notice
+ *  card or a dialog over the box. */
+function bindsThroughBox(block: Block): boolean {
+  return isNoticeMenu(block) || isOverBoxMenu(block);
+}
+
 /** Whether a block is the keyless card a titled box above the live input box lifts as. */
 function isBoxText(block: Block): boolean {
   return block.kind === "box-text";
@@ -215,6 +226,20 @@ function isBoxText(block: Block): boolean {
 const LETTERED_HEADS = [...loadProfiles().values()].flatMap((profile) =>
   (profile.idle.notices ?? []).filter((notice) => notice.letters === true).map((notice) => new RegExp(notice.head, "u")),
 );
+
+/**
+ * The head as one line, for each way a narrow pane may have wrapped it: the first row, then that row
+ * joined with each next row in turn, up to three rows (surface/notice.ts joins a wrapped head the same).
+ */
+function headReadings(rows: readonly string[]): string[] {
+  const readings: string[] = [];
+  let text = "";
+  for (const row of rows.slice(0, 3)) {
+    text = text === "" ? row.trimEnd() : `${text} ${row.trim()}`;
+    readings.push(text);
+  }
+  return readings;
+}
 
 /** A keyed item as a row prints it: a letter or a digit after a space, the row's start or a separator glyph, then a colon or a parenthesis. */
 const PRINTED_KEY = /(?:^|[\s|│·•])([A-Za-z0-9])[:)]/gu;
@@ -233,7 +258,7 @@ function printedNoticeKeys(rows: readonly string[], title: string): string[] {
     keys.unshift(found);
   }
   if (keys.length === rows.length - 1) {
-    const head = rows[0]!.trim().replace(/^\S+\s+/u, "");
+    const head = rows[0]!.trim().replace(/^[^\p{L}\p{N}\s]+\s+/u, "");
     keys.unshift(keyed(head.startsWith(title) ? head.slice(title.length) : head));
   }
   return keys.flat();
@@ -1081,15 +1106,16 @@ export function describeAdapterConformance(
       for (const name of ownFixtures) {
         it(`${name}: does NOT lift once ordinary output scrolls below it`, () => {
           const scrolled = [...loadLines(name), ...trailingOutput()];
-          // A notice card (`MenuModel.liveBox`, ADR 0109) is exempt here. It lifts only with the live
-          // input box under it, whose status rows cannot be told from output walked as status rows. Its
-          // binding region runs through the box's bottom edge, so the bridge binds the tap only while
-          // that box still stands inside its tail window: the leg below holds both halves of that.
+          // A notice card (`MenuModel.liveBox`, ADR 0109) and a dialog over the box (`MenuModel.overBox`)
+          // are exempt here. Each lifts only with the live input box under it, whose status rows cannot
+          // be told from output walked as status rows. The binding region of each runs through the box's
+          // bottom edge, so the bridge binds the tap only while that box still stands inside its tail
+          // window: the leg below holds both halves of that.
           //
           // A `box-text` card is exempt for its own reason. It emits no keystroke, so a stale card costs a
           // wrong or expired link and never a key typed into a terminal, and under a live frame output rows
           // cannot be told from status rows. The leg below holds the one rule that bounds the stale case.
-          expect(interactiveBlocks(adapter.buildBlocks(scrolled)).filter((b) => !isNoticeMenu(b) && !isBoxText(b))).toEqual([]);
+          expect(interactiveBlocks(adapter.buildBlocks(scrolled)).filter((b) => !bindsThroughBox(b) && !isBoxText(b))).toEqual([]);
         });
       }
 
@@ -1107,12 +1133,12 @@ export function describeAdapterConformance(
         });
       }
 
-      for (const name of ownFixtures.filter((fixture) => adapter.buildBlocks(loadLines(fixture)).some(isNoticeMenu))) {
-        it(`${name}: a notice card binds only while its box stands in the bridge's tail window`, () => {
-          // A notice card that still lifts under scrolled output names a region the bridge finds inside
-          // its window (bridge/prompt-binding.ts), box and all.
+      for (const name of ownFixtures.filter((fixture) => adapter.buildBlocks(loadLines(fixture)).some(bindsThroughBox))) {
+        it(`${name}: a card over the box binds only while its box stands in the bridge's tail window`, () => {
+          // A notice card, or a dialog over the box, that still lifts under scrolled output names a region
+          // the bridge finds inside its window (bridge/prompt-binding.ts), box and all.
           const scrolled = [...loadLines(name), ...trailingOutput()];
-          for (const block of adapter.buildBlocks(scrolled).filter(isNoticeMenu)) {
+          for (const block of adapter.buildBlocks(scrolled).filter(bindsThroughBox)) {
             if (block.kind !== "menu") continue;
             // Counted as the bridge counts them: a named footer run under the box is not (`rowsBelowMatch`).
             const below = rowsBelowMatch(scrolled.map(lineText), normalizeRegion(block.menu.signature));
@@ -1150,8 +1176,8 @@ export function describeAdapterConformance(
           for (const block of adapter.buildBlocks(loadLines(name))) {
             if (block.kind !== "menu" || block.menu.liveBox === undefined) continue;
             const printed = printedNoticeKeys(block.lines.map(lineText), block.menu.title);
-            const head = lineText(block.lines[0]!).trimEnd();
-            const lettered = LETTERED_HEADS.some((pattern) => pattern.test(head));
+            const heads = headReadings(block.lines.map(lineText));
+            const lettered = LETTERED_HEADS.some((pattern) => heads.some((head) => pattern.test(head)));
             const kind = lettered ? /^[A-Za-z]$/u : /^\d$/u;
             expect(printed.every((key) => kind.test(key)), `${name}: a key row with a ${lettered ? "digit key under a letters head" : "letter key"} lifted a card`).toBe(true);
             expect(block.menu.actions.map((a) => a.keys)).toEqual(printed.map((key) => [key]));
@@ -1206,8 +1232,12 @@ export function describeAdapterConformance(
           // THE FOOTER GROUP, not above the last row: a narrow pane wraps a footer onto two or three
           // rows (menu-hints.ts `readKeyHintFooter`), and a row spliced into the middle of one would
           // be cutting the footer in half rather than adding a row above it.
+          // A dialog over the box (`MenuModel.overBox`) does not end the screen: its footer is the last row
+          // above the box's top edge, so the row goes above that footer.
+          const overBox = adapter.buildBlocks(lines).some(isOverBoxMenu);
+          const frame = overBox ? findInputFrame(lines, requireProfile(adapter.agent).idle) : null;
           const perturbed = [...lines];
-          perturbed.splice(footerTop(lines), 0, textLine("  ○ Something else entirely"));
+          perturbed.splice(frame === null ? footerTop(lines) : footerTop(lines.slice(0, frame.top)), 0, textLine("  ○ Something else entirely"));
           const after = menuSignatures(adapter.buildBlocks(perturbed));
           expect(after.length, `${name}: the perturbed capture stopped lifting a menu`).toBe(
             menuSignatures(adapter.buildBlocks(lines)).length,

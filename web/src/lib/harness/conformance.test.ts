@@ -35,6 +35,12 @@ const PANES_DIR = join(import.meta.dirname, "..", "..", "fixtures", "panes");
 // `claude--working.txt` left this set on 2026-10-19: the rating survey over its box is a notice now
 // (ADR 0109), and lifts its card.
 const NEUTRAL = new Set([
+  // Claude Code 2.1.351's auto mode setup: the offer over a box with six rows under it, past the bridge's window,
+  // and the proposal review with its top cut off a short pane, where no top is found and a Confirm over rules out of
+  // sight is what ADR 0151 rule 7 forbids. Neither lifts a card; the unread-dialog card offers Esc
+  // (unread-dialog.test.ts).
+  "claude--v2351-dialog-over-box-six-rows-under--w94.txt",
+  "claude--v2351-auto-mode-setup-review-cut--w54.txt",
   // herdr-core captures (M78 spec 04), plain text: an empty box, a draft, two paragraphs and a running
   // turn, each under a live box. Composer chrome, never a dialog.
   "claude--v21314-core-idle--w120.txt",
@@ -212,6 +218,13 @@ const NEUTRAL = new Set([
   // `/login` after a refused code (2.1.325): an error and `Press Enter to retry. Esc to cancel`, no
   // grammar. The unread-dialog card carries the way out (unread-dialog.test.ts).
   "claude--v2325-login-bad-code--w61.txt",
+  // The same on 2.1.357 (issue 961), on the first run too, and the screen before it: a spinner row while
+  // the agent checks the code. No grammar on any of them.
+  "claude--v2357-login-bad-code--w40.txt",
+  "claude--v2357-login-bad-code--w61.txt",
+  "claude--v2357-login-finishing--w61.txt",
+  "claude--v2357-first-run-bad-code--w61.txt",
+  "claude--v2357-first-run-finishing--w61.txt",
   // The first run's third-party list (2.1.325, an empty config folder), which asks no question and
   // draws a row under its options. Not lifted; it shows the unread-dialog card (unread-dialog.test.ts).
   // The first run's theme step lifts as a pointed list (first-run-theme.ts). `/theme` in a session:
@@ -288,12 +301,18 @@ const FIRST_RUN_THEME_ENTER =
 // key is printed when it goes out; the leg reads each screen alone. Not one of a to h.
 const ASK_FORM_ENTER =
   "the 2.1.339 ask form's footer names Enter only with the pointer on the field or Submit, and the Submit walk's Enter goes out only there (harness/claude/multi-select.ts); not one of a to h";
+// Claude Code 2.1.358 prints `←/→ to switch` only while the pointer is off the answer field. Collie sends a step
+// key only then too: `submitWizardKeys` refuses while the field has the focus.
+const ASK_TABS_SWITCH =
+  "the ask form's footer names ←/→ only with the pointer off the field, and no step key goes out while it is on it (lib/wizard-action.ts); not one of a to h";
 const UNPRINTED_KEY_FINDINGS = {
   "claude--v2325-first-run-theme--w40.txt": FIRST_RUN_THEME_ENTER,
   "claude--v2325-first-run-theme--w61.txt": FIRST_RUN_THEME_ENTER,
   "claude--v2325-first-run-theme-moved--w61.txt": FIRST_RUN_THEME_ENTER,
   "claude--v2-1-339-select-multi-open--w120.txt": ASK_FORM_ENTER,
   "claude--v2-1-339-select-multi-toggled--w120.txt": ASK_FORM_ENTER,
+  "claude--v2358-ask-tabs-multi-option--w56.txt": ASK_FORM_ENTER,
+  "claude--v2358-ask-tabs-field-typed--w56.txt": ASK_TABS_SWITCH,
 } satisfies Readonly<Record<string, string>>;
 
 describeAdapterConformance(claudeAdapter, {

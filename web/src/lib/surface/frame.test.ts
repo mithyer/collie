@@ -6,6 +6,7 @@ import { parseAnsi, type AnsiSegment } from "../ansi";
 import { lineText, splitLines, type StyledLine } from "../blocks";
 import { cropRawColumns, type ColumnRange } from "../column-range";
 import { MAX_AUTOCOMPLETE_LINES } from "../harness/claude/autocomplete";
+import { detectDialogOverBox } from "../harness/claude/dialog-over-box";
 import { displayWidth } from "../text-width";
 import { findInputFrame, frameAt, plainRows, type Frame, type FrameRow, type FrameRun } from "./frame";
 import { readAboveNotice } from "./notice";
@@ -139,10 +140,14 @@ describe("pinned dialog regions", () => {
       }
       expect(start, "the pinned region is in its fixture").toBeGreaterThanOrEqual(0);
       const firstRow = kept[start]!.row;
+      const lastRow = kept[start + want.length - 1]!.row;
       for (const profile of [IDLE]) {
         const frame = findInputFrame(rows, profile);
         // A notice the profile names sits ABOVE the live box by design (ADR 0109): its card owns no keyboard.
-        if (frame !== null && readAboveNotice(texts, frame.top, profile.notices ?? [], profile.noticeGaps ?? [])?.first === firstRow) continue;
+        if (frame !== null && readAboveNotice(texts, frame.top, profile.notices ?? [], profile.noticeGaps ?? [], profile.noticeGapItems ?? [])?.first === firstRow) continue;
+        // A dialog drawn over the live box (`MenuModel.overBox`) binds through the box's bottom edge: the
+        // frame is the region's own last rows, under the dialog the over-box reader found there.
+        if (frame !== null && frame.bottom === lastRow && detectDialogOverBox(rows)?.startLine === firstRow) continue;
         if (frame !== null) expect(frame.bottom, "a frame found on a dialog sits wholly above it").toBeLessThan(firstRow);
       }
     });
@@ -365,13 +370,19 @@ describe("perturbed fixtures", () => {
 
   it("perturb: a re-wrap at another width keeps most frames", () => {
     let kept = 0;
+    let boxes = 0;
     for (const { fixture } of framed) {
       const rows = fixtureRows(fixture);
       const frame = findInputFrame(rows, IDLE)!;
+      // `rewrap` draws the box anew between two rules. A sign-in field has no bottom rule, so what it draws
+      // is no sign-in screen; those have captures at 40, 61 and 120 columns instead (sign-in.test.ts).
+      if (frame.secret !== undefined) continue;
+      boxes++;
       const rewrapped = perturbations(rows, frame).find((p) => p.name.startsWith("re-wrapped"))!;
       if (findInputFrame(rewrapped.rows, IDLE) !== null) kept++;
     }
-    expect(kept).toBeGreaterThan(framed.length * 0.9);
+    expect(boxes).toBeGreaterThan(200);
+    expect(kept).toBeGreaterThan(boxes * 0.9);
   });
 
   it("perturb: dropping the bottom edge never closes a frame on a different interior", () => {

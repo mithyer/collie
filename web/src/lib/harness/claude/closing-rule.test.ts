@@ -39,6 +39,8 @@ const PAIRS: [string, string | null, string][] = [
   ["claude-lab--menu-config-panel-named-v2296--w40.txt", "claude-lab--menu-config-panel-v2296--w40.txt", "menu"],
   ["claude-lab--menu-resume-picker-named-v2296--w82.txt", "claude-lab--menu-resume-picker-v2296--w82.txt", "prompt-select"],
   ["claude-lab--menu-resume-picker-named-v2296--w40.txt", null, "prompt-select"],
+  ["claude--v2358-ask-single-field--w428.txt", null, "prompt-select"],
+  ["claude--v2358-ask-tabs-review-unanswered--w428.txt", null, "wizard"],
 ];
 
 /**
@@ -47,6 +49,10 @@ const PAIRS: [string, string | null, string][] = [
  * off. Each with the reason; every one must still be such a screen.
  */
 const OTHER_HARNESS = new Map<string, string>([
+  [
+    "pi--v1100-opentui-inline-model-selector--w120.txt",
+    "pi's /model selector under pi-open-tui with inlineFooter: true (issue 957): the extension draws no footer under it, so pi's closing rule is the last row",
+  ],
   [
     "pi--v130-powerline-model-selector--w120.txt",
     "pi's /model selector under pi-powerline-footer (issue 544): the extension draws no footer under it, so pi's closing rule is the last row",

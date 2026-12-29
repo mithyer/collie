@@ -801,6 +801,16 @@ describe("dialogs are refused by the border and blank checks — not by the row 
     "claude--v2-1-339-select-multi-pointer-submit--w120.txt",
     "claude--v2-1-339-select-one--w120.txt",
     "claude--v2-1-339-core-select-one--w200.txt",
+    "claude--v2358-ask-tabs-open--w428.txt",
+    "claude--v2358-ask-tabs-revisit--w428.txt",
+    "claude--v2358-ask-tabs-open--w56.txt",
+    "claude--v2358-ask-tabs-field-typed--w56.txt",
+    "claude--v2358-ask-tabs-multi-option--w56.txt",
+    "claude--v2358-ask-tabs-multi-field--w56.txt",
+    "claude--v2358-ask-tabs-multi-advance--w56.txt",
+    "claude--v2358-ask-tabs-review--w56.txt",
+    "claude--v2358-ask-tabs-review-unanswered--w428.txt",
+    "claude--v2358-ask-single-field--w428.txt",
   ];
 
   it.each(DIALOG_FIXTURES)("%s surfaces no box, so no chrome is stripped from it", (name) => {
@@ -1162,6 +1172,9 @@ describe("real corpus — pinned so any change to the walk shows up as a diff", 
     { fixture: "v2303-titled-edge-survey--w160", statusRows: 3, draft: null, stripped: 11 },
     { fixture: "v2303-titled-edge-working--w160", statusRows: 3, draft: null, stripped: 11 },
     { fixture: "v2306-transcript-survey--w153", statusRows: 5, draft: null, stripped: 9 },
+    // The two survey questions on a narrow pane (2.1.332 at 54 columns, 2.1.353 at 69): a cut gap row, a wrapped head.
+    { fixture: "v2332-survey-cut-gap-row--w54", statusRows: 3, draft: null, stripped: 7 },
+    { fixture: "v2353-transcript-survey-wrapped-head--w69", statusRows: 4, draft: null, stripped: 8 },
     { fixture: "v2307-auth-refresh-before-output--w61", statusRows: 3, draft: null, stripped: 8 },
     { fixture: "v2307-auth-refresh-output--w61", statusRows: 2, draft: null, stripped: 7 },
     { fixture: "v2309-auth-refresh-locked--w120", statusRows: 3, draft: null, stripped: 8 },
@@ -1206,6 +1219,20 @@ describe("real corpus — pinned so any change to the walk shows up as a diff", 
     // A draft taller than the box (2.1.331): the `↑ 5 more` edge, no `❯` row. The visible tail is no
     // whole draft, so no draft is read (wholeDraft), as before the box was read at all.
     { fixture: "v2331-draft-scrolled-up--w59", statusRows: 0, draft: null, stripped: 8 },
+    // Claude Code 2.1.348's auto mode setup prompt, a select dialog drawn over the live box: the box and
+    // the rows under it go as on any idle screen.
+    { fixture: "v2348-dialog-over-box--w57", statusRows: 1, draft: null, stripped: 4 },
+    { fixture: "v2348-dialog-over-box-statusline--w119", statusRows: 5, draft: null, stripped: 8 },
+    { fixture: "v2348-dialog-over-box-statusline-moved--w119", statusRows: 5, draft: null, stripped: 8 },
+    // Claude Code 2.1.351's auto mode setup screens after "Yes" (full-screen, no box), and the offer over a box
+    // with six rows under it.
+    { fixture: "v2351-auto-mode-setup-form--w94", statusRows: 0, draft: null, stripped: 0 },
+    { fixture: "v2351-auto-mode-setup-form-toggled--w94", statusRows: 0, draft: null, stripped: 0 },
+    { fixture: "v2351-auto-mode-setup-pick--w94", statusRows: 0, draft: null, stripped: 0 },
+    { fixture: "v2351-auto-mode-setup-pick-toggled--w94", statusRows: 0, draft: null, stripped: 0 },
+    { fixture: "v2351-dialog-over-box-six-rows-under--w94", statusRows: 6, draft: null, stripped: 9 },
+    { fixture: "v2351-auto-mode-setup-review--w94", statusRows: 0, draft: null, stripped: 0 },
+    { fixture: "v2351-auto-mode-setup-review-cut--w54", statusRows: 0, draft: null, stripped: 0 },
     { fixture: "v2323-rc-on-idle-joined--w100", statusRows: 1, draft: null, stripped: 14 },
     { fixture: "v2323-rc-on-idle-notice--w100", statusRows: 3, draft: null, stripped: 30 },
     { fixture: "v2323-rc-on-idle-usage--w100", statusRows: 3, draft: null, stripped: 30 },
@@ -1258,6 +1285,28 @@ describe("real corpus — pinned so any change to the walk shows up as a diff", 
     { fixture: "v2325-login-url-in-session--w220", statusRows: 0, draft: null, stripped: 49 },
     { fixture: "v2325-login-url-typed--w120", statusRows: 0, draft: "***************ESTATE", stripped: 35 },
     { fixture: "v2325-login-url-typed--w61", statusRows: 0, draft: "***************ESTATE", stripped: 35 },
+    // Claude Code 2.1.357's sign-in screens (2026-12-23, issue 961), `/login` and the first run: the prompt on a
+    // row of its own under the label. The box runs from the panel's rule, or the welcome art, to the end.
+    { fixture: "v2357-first-run-bad-code--w61", statusRows: 0, draft: null, stripped: 0 },
+    { fixture: "v2357-first-run-finishing--w61", statusRows: 0, draft: null, stripped: 0 },
+    { fixture: "v2357-first-run-methods--w61", statusRows: 0, draft: null, stripped: 0 },
+    { fixture: "v2357-first-run-url--w120", statusRows: 0, draft: null, stripped: 10 },
+    { fixture: "v2357-first-run-url--w40", statusRows: 0, draft: null, stripped: 12 },
+    { fixture: "v2357-first-run-url--w61", statusRows: 0, draft: null, stripped: 12 },
+    { fixture: "v2357-first-run-url-pasted--w61", statusRows: 0, draft: "********************************************************* ***************************************012345", stripped: 13 },
+    { fixture: "v2357-first-run-url-typed--w61", statusRows: 0, draft: "***************ESTATE", stripped: 12 },
+    { fixture: "v2357-login-bad-code--w40", statusRows: 0, draft: null, stripped: 0 },
+    { fixture: "v2357-login-bad-code--w61", statusRows: 0, draft: null, stripped: 0 },
+    { fixture: "v2357-login-console-methods--w61", statusRows: 0, draft: null, stripped: 0 },
+    { fixture: "v2357-login-console-url--w61", statusRows: 0, draft: null, stripped: 14 },
+    { fixture: "v2357-login-finishing--w61", statusRows: 0, draft: null, stripped: 0 },
+    { fixture: "v2357-login-methods--w61", statusRows: 0, draft: null, stripped: 0 },
+    { fixture: "v2357-login-url--w120", statusRows: 0, draft: null, stripped: 12 },
+    { fixture: "v2357-login-url--w40", statusRows: 0, draft: null, stripped: 14 },
+    { fixture: "v2357-login-url--w61", statusRows: 0, draft: null, stripped: 14 },
+    { fixture: "v2357-login-url-pasted--w40", statusRows: 0, draft: "********************************* ********************************* ********************************* 345", stripped: 17 },
+    { fixture: "v2357-login-url-pasted--w61", statusRows: 0, draft: "****************************************************** ******************************************012345", stripped: 15 },
+    { fixture: "v2357-login-url-typed--w61", statusRows: 0, draft: "***************ESTATE", stripped: 14 },
     // `/theme` in an onboarded session (2.1.325, 2026-11-15): the theme list under the prompt, no box.
     { fixture: "v2325-theme-command--w40", statusRows: 0, draft: null, stripped: 2 },
     { fixture: "v2325-theme-command--w61", statusRows: 0, draft: null, stripped: 5 },
@@ -1312,6 +1361,17 @@ describe("real corpus — pinned so any change to the walk shows up as a diff", 
     // The ask form of a pick-one question, on Herdr and on herdr-core's plain 200-column screen.
     { fixture: "v2-1-339-select-one--w120", statusRows: 0, draft: null, stripped: 0 },
     { fixture: "v2-1-339-core-select-one--w200", statusRows: 0, draft: null, stripped: 0 },
+    // Claude Code 2.1.358, the ask form whose title names several questions as tabs.
+    { fixture: "v2358-ask-tabs-open--w428", statusRows: 0, draft: null, stripped: 0 },
+    { fixture: "v2358-ask-tabs-revisit--w428", statusRows: 0, draft: null, stripped: 0 },
+    { fixture: "v2358-ask-tabs-open--w56", statusRows: 0, draft: null, stripped: 0 },
+    { fixture: "v2358-ask-tabs-field-typed--w56", statusRows: 0, draft: null, stripped: 0 },
+    { fixture: "v2358-ask-tabs-multi-option--w56", statusRows: 0, draft: null, stripped: 0 },
+    { fixture: "v2358-ask-tabs-multi-field--w56", statusRows: 0, draft: null, stripped: 0 },
+    { fixture: "v2358-ask-tabs-multi-advance--w56", statusRows: 0, draft: null, stripped: 0 },
+    { fixture: "v2358-ask-tabs-review--w56", statusRows: 0, draft: null, stripped: 0 },
+    { fixture: "v2358-ask-tabs-review-unanswered--w428", statusRows: 0, draft: null, stripped: 0 },
+    { fixture: "v2358-ask-single-field--w428", statusRows: 0, draft: null, stripped: 0 },
   ];
 
   it("pins every claude fixture on disk, so a new capture can't slip past this table", () => {

@@ -405,6 +405,37 @@ rails, and pi's error rows stand between it and the live box. Nothing personal w
 | `pi--v150-zentui-model-selector--w120.txt`, `-model-selector--w80.txt` | pi's `/model` selector, drawn in the editor's place with no rail | modal unreadable, never free |
 | `pi--v150-zentui-native-footer-idle--w120.txt`, `-native-footer-draft--w120.txt` | The rail box over pi's native footer | free, and draft `hello from the probe`; a plain read gives the same |
 
+## pi 1.10.0 under pi-open-tui's framed editor (issue 957, captured 2026-12-21, tmux)
+
+**Live**, from a lab run: pi 1.10.0 (`@earendil-works/pi-coding-agent`) with `pi-open-tui` 0.4.10
+(`OldSuns/pi-open-tui`) loaded in an isolated private tmux server (`tmux -L`) with a scratch `HOME`,
+a scratch `PI_CODING_AGENT_DIR`, a scratch git folder `~/proj`, and a placeholder OpenRouter key
+(zero model turns). Read with `capture-pane -e -p`: LF line ends, no trailing newline. `pi-open-tui`
+wraps pi's editor in a full rounded box (`╭─...─╮`, `│ <content> │`, `╰─...─╯`). With
+`inlineFooter: true`, the top and bottom borders carry the footer segments and zero rows (or only
+extension status rows) sit below `╰...╯`. With `inlineFooter: false`, the borders are bare (except
+for `[Copy]` when `copyButtons: true` and a draft is non-empty, or scroll/working marks) and
+`pi-open-tui`'s two-row footer sits below `╰...╯`. Nothing personal was on screen.
+
+| Fixture | State | Reads as |
+| --- | --- | --- |
+| `pi--v1100-opentui-inline-idle--w120.txt`, `-idle--w80.txt` | Empty `inlineFooter: true` box, welcome header above, zero rows below | free (idle, modal none, empty); plain read gives the same |
+| `pi--v1100-opentui-inline-ascii-idle--w120.txt` | Same with `icons.mode: "ascii"` | free |
+| `pi--v1100-opentui-inline-extstatus-idle--w120.txt` | Empty `inlineFooter: true` box with one extension status row (` LSP Inactive \| 12 mem`) below | free |
+| `pi--v1100-opentui-inline-draft--w120.txt`, `-draft--w80.txt` | `hello from the probe` typed (`[Copy]` in bottom border) | draft `hello from the probe` |
+| `pi--v1100-opentui-inline-multiline-draft--w120.txt` | Two lines typed with Ctrl+J | draft `hello from the probe second line of the draft` |
+| `pi--v1100-opentui-inline-wrapped-draft--w120.txt` | Long single line soft-wrapped inside the frame | draft, the two rows joined |
+| `pi--v1100-opentui-inline-rail-draft--w120.txt` | `a │` typed inside the framed box | draft `a │` (the box's right rail stripped, the typed `│` kept) |
+| `pi--v1100-opentui-inline-slash-model--w120.txt` | `/model` typed, pi's command list below `╰...╯` | draft `/model`, modal none, list pointed at `/model` |
+| `pi--v1100-opentui-inline-model-selector--w120.txt` | pi's `/model` selector replacing the editor | modal unreadable, never free |
+| `pi--v1100-opentui-inline-settings--w120.txt` | pi's `/settings` dialog replacing the editor | modal unreadable, never free |
+| `pi--v1100-opentui-settings-overlay--w120.txt` | `/open-tui` settings overlay drawn above the still-visible framed editor | modal unreadable, composer unknown (`overlayRows`), never free |
+| `pi--v1100-opentui-footer-idle--w120.txt`, `-idle--w80.txt` | Empty `inlineFooter: false` bare rounded box over open-tui's two-row footer | free |
+| `pi--v1100-opentui-footer-draft--w120.txt` | `hello from the probe` typed with `copyButtons: false` (bare bottom border) | draft `hello from the probe` |
+| `pi--v1100-opentui-footer-copy-draft--w120.txt` | `hello from the probe` typed with `copyButtons: true` (`[Copy]` in bottom border) | draft `hello from the probe` |
+| `pi--v1100-opentui-footer-multiline-draft--w120.txt` | Two lines typed with Ctrl+J over the two-row footer | draft `hello from the probe second line of the draft` |
+| `pi--v1100-opentui-footer-slash-model--w120.txt` | `/model` typed, pi's command list and two-row footer below `╰...╯` | draft `/model`, modal none, list pointed at `/model` |
+
 ## pi's permission gate on pi 0.87.1 (captured 2026-10-17, Herdr 0.9.4)
 
 Stock pi 0.87.1 with the example pi ships, `examples/extensions/permission-gate.ts` (`pi -e <path>`), in
@@ -4259,6 +4290,42 @@ Read by `lib/surface/sign-in.test.ts`.
 | --- | --- | --- |
 | `claude--v2325-theme-command--w61.txt` | `❯ /theme` in the chat, the theme list under it, `❯ ✔ Dark mode`, the footer | modal unreadable, the unread-dialog card (as before `idle.dialogRows`) |
 | `claude--v2325-theme-command--w40.txt` | The same at 40 columns | the unread-dialog card |
+
+## The sign-in screens redrawn (captured 2026-12-23, Claude Code 2.1.357, 40, 61 and 120 columns, issue 961)
+
+Since 2.1.353 the label `Paste code here if prompted` stands on a row of its own and the field is the `>` row
+under it, on `/login` and on the first run. A code longer than the row wraps on both and is never cut. The
+footers are in small letters: `esc to cancel` on `/login`, and on the first run, which had none, `esc to go
+back` over an empty field and `esc to clear` over text. The address is short, one id after `authorize?`, on
+`claude.ai` for a subscription and on `platform.claude.com` for the Console. After the submit key a spinner row
+`✶ Finishing sign-in…` stands for about a second, and a refused code reads `✘ OAuth error: …`. 2.1.353,
+2.1.355 and 2.1.356 drew the same field at 61, 120 and 220 columns; 2.1.354 was not run.
+
+Captured in a scratch tmux server (`tmux -L issue961 -f /dev/null`) with a scratch `HOME`, `BROWSER=/usr/bin/true`
+and a config folder that holds `{"hasCompletedOnboarding":true}` and the folder trust (`/login`), or nothing (the
+first run). No login was completed: every code is made up (`FAKE…`), so the screens after a taken code are not
+captured on this version. Privacy: every character of the address after `authorize?` is `X`, the OSC 8 link
+targets are gone, and the user name in the working folder is replaced at the same length. Read by
+`lib/surface/sign-in.test.ts`, `lib/sign-in-address.test.ts` and `bridge/surface/protocol.sign-in.test.ts`.
+
+| Fixture | State | Reads as |
+| --- | --- | --- |
+| `claude--v2357-login-methods--w61.txt` | `Select login method:`, three rows, `esc to cancel` | prompt-select, digit keys (login-methods.ts) |
+| `claude--v2357-login-console-methods--w61.txt` | `How do you want to sign in?` after `2`, Go back included | prompt-select, digit keys |
+| `claude--v2357-login-url--w{40,61,120}.txt` | The address, the label, `  >` under it, `esc to cancel` | sign-in card; field secret, empty |
+| `claude--v2357-login-console-url--w61.txt` | The Console address | sign-in card; field secret, empty |
+| `claude--v2357-login-url-typed--w61.txt` | 21 characters typed: `***************ESTATE` | field secret, draft |
+| `claude--v2357-login-url-pasted--w40.txt` | 102 characters: three rows of 33 `*`, then `345`, four columns in | field secret, draft wrapped |
+| `claude--v2357-login-url-pasted--w61.txt` | The same at 61 columns, two rows | field secret, draft wrapped |
+| `claude--v2357-login-finishing--w61.txt` | After Enter: `✶ Finishing sign-in…` over `esc to cancel` | no field; `idle.signInPending`; the unread-dialog card |
+| `claude--v2357-login-bad-code--w{40,61}.txt` | `✘ OAuth error: That code wasn't accepted. …`, `Press Enter to retry` | no field; `idle.signInErrors`; the unread-dialog card |
+| `claude--v2357-first-run-methods--w61.txt` | Under the art, the first list, nothing under it | prompt-select, digit keys |
+| `claude--v2357-first-run-url--w{40,61,120}.txt` | The address, the label, ` >` under it, `esc to go back` | sign-in card; field secret, empty |
+| `claude--v2357-first-run-url-typed--w61.txt` | 21 characters typed, `esc to clear` | field secret, draft |
+| `claude--v2357-first-run-url-pasted--w61.txt` | 102 characters on two rows, three columns in | field secret, draft wrapped |
+| `claude--v2357-first-run-finishing--w61.txt` | After Enter: the spinner row, no footer | no field; `idle.signInPending` |
+| `claude--v2357-first-run-bad-code--w61.txt` | The refused code, `Press Enter to retry (esc to continue without logging in)` | no field; `idle.signInErrors`; the unread-dialog card |
+
 ## MiniMax Code 0.7.7 on herdr-core (captured 2026-11-15, hc 0.1.21)
 
 `mcode--v077-*.txt` is MiniMax Code 0.7.7 (npm `@minimax-ai/code`) in a throwaway herdr-core 0.1.21
@@ -4564,6 +4631,22 @@ address in its banner became one at `example.org`. All three versions are above 
 | `agy--v1-5-24-at-start--w120.txt` | `popup` | `@README.md` alone, pasted: the same list opens at the start of the box |
 | `agy--v1-5-24-at-start-space--w120.txt` | `draft` | The same after one space: the list is gone |
 
+## agy 1.6.1 mode hint in ANSI colour 8 (issue 950, contributor's read, Herdr)
+
+agy paints the empty box's mode hint in ANSI colour 8 with no faint attribute, and typed text in the default
+foreground. The two files are in `../surface/`, not in this folder. They are the box, its rules and the footer
+with their colours, under an **uncoloured banner**: real agy paints the banner's logo, so read nothing from the
+banner rows.
+
+A later probe of agy 1.6.4 over a PTY (no account, no model turn, 2026-12-27) agrees: the hint is `ESC[90m`,
+which parses as the same `var(--ansi-8)`, and a folded paste (`[Pasted text #1 +60 lines]`,
+`[Pasted text #1 3000 chars]`) is in the default foreground.
+
+| Fixture | State | What it shows |
+| --- | --- | --- |
+| `agy--v1-6-1-accept-edits-idle--w120.txt` | `empty` | The hint `Accept-edits mode: file edits auto-approved (shift+tab to cycle)` in colour 8 |
+| `agy--v1-6-1-accept-edits-draft--w120.txt` | `draft` | `fix the failing tests` typed, in the default foreground |
+
 ## The review step with no ready prompt (captured 2026-12-04, Claude Code 2.1.336, Herdr, 139 columns)
 
 Claude Code 2.1.336 no longer prints `Ready to submit your answers?` above `❯ 1. Submit answers` /
@@ -4621,6 +4704,30 @@ was changed: no user, host or path name is on either screen.
 | `claude--v2-1-339-select-one--w120.txt` | Herdr: the ask form as it opens, `❯` on `1. Apple`, each option with a description equal to its label, `Enter to select` footer |
 | `claude--v2-1-339-core-select-one--w200.txt` | herdr-core: the same question on the core's 200-column screen, plain text, the prompt on one row |
 
+## The ask form of several questions (captured 2026-12-26, Claude Code 2.1.358, 428 and 56 columns)
+
+From 2.1.354 on, an AskUserQuestion call of several questions names them as tabs in the ask form's title,
+`Ask  Phone ✔   Colour   Notes   Close   Submit`, with no `☐`/`☒` chip and no `←`/`→`: ` ✔` marks an answered
+tab, reverse video the one on screen, and a narrow pane wraps the tabs and the footer. The last numbered row
+is the answer field. The review step lists `<header>:  <answer>` rows and draws a footer. A digit alone
+answers a pick-one step, a single question's too, and answers the review. On a pick-many step's `Next` row a
+digit does nothing and Left moves onto the field. Captured from a throwaway session (428 columns: `herdr pane
+read --format ansi`; 56: `tmux capture-pane -e -p`), cut to the rows from the dialog's top rule down, with
+`\n` line ends. Nothing else was changed.
+
+| Fixture | State / what's in it |
+|---|---|
+| `claude--v2358-ask-tabs-open--w428.txt` | Four questions as they open, the question on two rows behind `│` |
+| `claude--v2358-ask-tabs-revisit--w428.txt` | The first question again after an answer: `Phone ✔`, `❯ 2. Not tried yet ✔` |
+| `claude--v2358-ask-tabs-open--w56.txt` | Four questions at 56 columns: the tabs on two rows, the footer short of its first hint |
+| `claude--v2358-ask-tabs-field-typed--w56.txt` | `❯` on the answer field, its typed text and the `enter to submit` footer each on two rows |
+| `claude--v2358-ask-tabs-multi-option--w56.txt` | A pick-many step, two options and the field ticked, `❯` on an option |
+| `claude--v2358-ask-tabs-multi-field--w56.txt` | The same with `❯` on the field |
+| `claude--v2358-ask-tabs-multi-advance--w56.txt` | The same with `❯` on `Next` |
+| `claude--v2358-ask-tabs-review--w56.txt` | The review: a `Note:` row, a wrapped answer, `Close chat:   Not answered` |
+| `claude--v2358-ask-tabs-review-unanswered--w428.txt` | The review of a named session: the dialog's closing rule carries the name |
+| `claude--v2358-ask-single-field--w428.txt` | One question (`Ask · Fruit`), `❯` on the field holding `Kiwi`, the `enter to submit` footer |
+
 ## Claude Code 2.1.348 light-theme empty-box hint (issue 937, 2026-12-16, Herdr ANSI, 100 columns)
 
 On Claude Code 2.1.348 with `"theme": "light"` (or `"auto"` resolving to light), `herdr pane read --format ansi` shows the empty-box hint with no faint attribute (`ESC[2m`), only foreground colour `ESC[38;2;95;95;95m` (`❯ ESC[0m ESC[38;2;95;95;95m Try "refactor <filepath>" ESC[0m`), where dark mode draws `ESC[2m`. Both files live in `web/src/fixtures/surface/`, built from the reported Herdr ANSI prompt row and Claude Code's light-theme rule (`rgb(138,138,138)`) and footer (`rgb(102,102,102)`) colours with neutral banner text (`~/project`). Pinned by `web/src/lib/surface/claude-light-placeholder.test.ts` and `bridge/surface/protocol.claude-light-hint.test.ts`.
@@ -4638,3 +4745,90 @@ When `CLAUDE_CONFIG_DIR` is set (as with Collie Accounts), Claude Code 2.1.350 d
 |---|---|---|
 | `claude--v2-1-350-config-dir-idle--w120.txt` | `idle` | Empty box over the two-row `⚠` `CLAUDE_CONFIG_DIR` warning and `⏸ manual mode on · ? for shortcuts`: reads idle, free |
 | `claude--v2-1-350-config-dir-slash-model--w120.txt` | `draft` | Box holding `/model` over the two-row `⚠` warning and the eight-row slash list pointed at `❯ /model`: reads own command list via `commandList.header`, `modal: "none"` |
+
+## omp 19.7.0 `/switch` compact model picker (issue 936, captured 2026-12-21, scratch tmux)
+
+Recorded from `@oh-my-pi/pi-coding-agent@19.7.0` in an isolated scratch tmux server
+(`tmux -L collie-omp1970-lab -f /dev/null`, 160×40, 120×40 and 80×40) with a scratch `HOME`, dummy
+provider keys (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `OPENROUTER_API_KEY`, zero model turns) and
+`setupVersion: 3`, `startup.checkUpdate: false`, under both `symbolPreset: unicode` and
+`symbolPreset: nerd`. Each screen is `tmux capture-pane -p -e`. No user, host, path outside the
+scratch `.cache/collie-lab/omp-1970-lab/project` folder, or real key appears in any file.
+
+omp 19.7.0 draws `/switch` with `<display name>  <provider>` rows (`browser.setPickerNames(true)`),
+appends ` · thinking <Level>` or ` · no thinking` to the status row for the pointed model, and adds
+`⇥ provider · ←/→ thinking` to the session footer (125 cells total), so 120-column panes clip only the
+trailing ` · Alt+P task model` toggle to `Alt+P …` while 80-column panes clip `⎋ close` off the screen.
+Pinned by `web/src/lib/harness/omp/switch-v19.test.ts`, `switch.test.ts`, `modal.test.ts`, `omp.test.ts`
+and `walk-pairs.ts`.
+
+| Fixture | State | What it shows |
+| --- | --- | --- |
+| `omp--v19-7-0-switch--w160.txt` | `dialog` | Unicode 160×40, full footer, pointer on current `Claude Opus 4.6  Anthropic ●`, `· thinking High`, recents rule and 5 models: lifts |
+| `omp--v19-7-0-switch-moved--w160.txt` | `dialog` | Same picker after one `Down` skipping the rule onto `Claude Haiku 5.5  Anthropic`: walk pair |
+| `omp--v19-7-0-switch--w120.txt` | `dialog` | Unicode 120×40, footer ends `⎋ close · Alt+P …` (`⎋ close` intact): lifts |
+| `omp--v19-7-0-switch-moved--w120.txt` | `dialog` | Same 120×40 picker after one `Down`: walk pair |
+| `omp--v19-7-0-switch-search-short--w160.txt` | `dialog` | Search `opus-4-6`, 3 models, no scrollbar, blank padding rows, `Clear search`, current `Claude Opus 4.6  Anthropic ●` vs offered `Claude Opus 4.6  OpenRouter`: lifts |
+| `omp--v19-7-0-switch-search-short-moved--w160.txt` | `dialog` | Same short search after one `Down` onto `Claude Opus 4.6  OpenRouter`: walk pair |
+| `omp--v19-7-0-switch-thinking-off--w160.txt` | `dialog` | Search `gpt-`, pointer on `GPT-4o (2024-08-06)  OpenAI`, status row `· no thinking`: lifts |
+| `omp--v19-7-0-switch-thinking-on--w160.txt` | `dialog` | Same picker after one `Down` onto `GPT-6.3 Astra  OpenAI`, status row flips to `· thinking High`: walk pair proving `coreSignature` and `question` blank the thinking suffix |
+| `omp--v19-7-0-switch-overcontext--w160.txt` | `dialog` | Search `gpt-4`, pointer on `GPT-4  OpenAI ⦸ context>8.2k`, warning `⦸ context 12k exceeds 8.2k limit · compacts before the next turn`: lifts, over-context row excluded and counted |
+| `omp--v19-7-0-switch-overcontext-moved--w160.txt` | `dialog` | Same picker after one `Down` onto `GPT-4.1  OpenAI`: walk pair |
+| `omp--v19-7-0-nerd-switch--w160.txt` | `dialog` | Nerd preset 160×40, full footer with U+F0311 Enter, U+F0312 Tab, U+F12B7 Esc: lifts |
+| `omp--v19-7-0-nerd-switch-moved--w160.txt` | `dialog` | Same nerd 160×40 picker after one `Down`: walk pair |
+| `omp--v19-7-0-nerd-switch--w120.txt` | `dialog` | Nerd preset 120×40, footer ends `󱊷 close · Alt+P …`: lifts |
+| `omp--v19-7-0-nerd-switch-moved--w120.txt` | `dialog` | Same nerd 120×40 picker after one `Down`: walk pair |
+| `omp--v19-7-0-nerd-switch-search--w160.txt` | `dialog` | Nerd preset search `sonnet`, duplicate display names (`Claude Sonnet 4.5  Anthropic`) and `(batch)` suffix, `Clear search`: lifts |
+| `omp--v19-7-0-nerd-switch-overcontext--w160.txt` | `dialog` | Nerd preset search `gpt-4`, captures the nerd over-context glyph U+F05E (` context>8.2k` and warning): lifts |
+| `omp--v19-7-0-switch-clipped--w80.txt` | `dialog` | Unicode 80×40, footer clips at `type to s…` with `⎋ close` gone: declined by both `switch.ts` and `modal.ts` |
+| `omp--v19-7-0-switch-quick-roles--w160.txt` | `dialog` | `@` quick-roles state (`Quick role switch …`): declined by `switch.ts`, Escape card via `modal.ts` |
+| `omp--v19-7-0-switch-task--w160.txt` | `dialog` | `Alt+P` task-model state (`Switch Task Model`): declined by `switch.ts`, Escape card via `modal.ts` |
+| `omp--v19-7-0-switch-nomatch--w160.txt` | `dialog` | Search `zzzznomatch` (`No matching models`): declined by `switch.ts`, Escape card via `modal.ts` |
+
+## The survey questions on a narrow pane (field screens of 2026-12-22 and 12-23, Herdr ANSI)
+
+Two field screens a phone could not read, saved with `herdr pane read --source visible --format ansi` and cut to the row of the last turn's `✻` summary. Transport CRLF is normalized to LF. Privacy: the session titles in the box's top edge, the faint suggestion in the box and the project name in the statusline were replaced with text of the same display width (`#233 demo session`, `#313 demo thread`, `clear the cache.`, `stop the log`, `demo-project`), so every rule and column is unchanged.
+
+| Fixture | State | Reads as |
+| --- | --- | --- |
+| `claude--v2353-transcript-survey-wrapped-head--w69.txt` | 2.1.353 on Linux, 69 columns: the transcript question's head wrapped onto two rows, the update row under the keys | a `y`/`n`/`d` card over a live, empty box |
+| `claude--v2332-survey-cut-gap-row--w54.txt` | 2.1.332 on macOS, 54 columns: the rating survey (`⏺`) over `new task? /clear to… · ✔ Update installed · resta…` | a `1`/`2`/`3`/`0` card over a live, empty box |
+
+## A select dialog drawn over the live input box (captured 2026-12-16, Claude Code 2.1.348, Herdr)
+
+In auto mode Claude Code 2.1.348 asks `Teach auto mode about your environment?` (`1. Yes`, `2. Not now`,
+`3. Don't show again`, footer `enter to confirm · esc to cancel`) ABOVE its input box, and the box stays on
+screen under it. The dialog holds the keys: a typed letter does not reach the box, Down moves the pointer, and
+Esc answers `Not now`, after which the held message is sent (measured in the same lab). Every Claude grammar
+read the box as "no dialog here", so the phone showed no buttons; `harness/claude/dialog-over-box.ts` reads it.
+Captured from a throwaway Herdr session (`herdr --session` with its own `XDG_CONFIG_HOME`) running `claude`
+with `--setting-sources project`, `--permission-mode auto`, a copied config whose `autoModeEnvSetup` count
+makes the prompt show, and no plugins. Read with `herdr pane read --source visible --format ansi --raw`. One
+length-preserving edit: the lab folder became `/tmp/claude-lab/over-box-v2348----------/work` in the reply and
+`/tmp/claude-lab/obx-v2348----/work` in the banner. Nothing else was changed.
+
+| Fixture | State / what's in it |
+|---|---|
+| `claude--v2348-dialog-over-box--w57.txt` | The dialog over the box at 57 columns, the mode row alone under the box |
+| `claude--v2348-dialog-over-box-statusline--w119.txt` | The same at 119 columns, under a four-row statusline (a lab script's rows) and the mode row |
+| `claude--v2348-dialog-over-box-statusline-moved--w119.txt` | The same after one Down: `❯ 2. Not now` |
+
+### After `Yes` on the offer (captured 2026-12-18, Claude Code 2.1.351, Herdr)
+
+The same throwaway session, a pane of 94 columns and 89 rows unless named, the setup run with both optional
+reads off (`Shell history: NOT GATHERED`, `Other git repos: NOT GATHERED`) over the lab folder, with
+`Bash` and `Bash(*)` seeded in the lab's `permissions.allow` so the last two screens appear. Each screen covers
+the box and prints the keys of the row its pointer is on: `space to toggle` on a toggle or checkbox row,
+`enter to continue` / `enter to confirm` on the button row. A Space toggled the row in the lab, as the
+`-toggled` captures show. The same length-preserving edit of the lab folder as above. The proposal review
+saved to the lab's own config folder; the checklist was left with Esc, nothing removed.
+
+| Fixture | State / what's in it |
+|---|---|
+| `claude--v2351-auto-mode-setup-form--w94.txt` | The setup form, pointer on `Also scan shell history  on`: Toggle (Space), Cancel |
+| `claude--v2351-auto-mode-setup-form-toggled--w94.txt` | The same after one Space: `off` |
+| `claude--v2351-auto-mode-setup-pick--w94.txt` | `Pick which to remove`, pointer on `[ ] Bash`: Toggle (Space), Skip |
+| `claude--v2351-auto-mode-setup-pick-toggled--w94.txt` | The same after one Space: `[✔] Bash` |
+| `claude--v2351-auto-mode-setup-review--w94.txt` | `Review proposed auto-mode setup`, the whole proposal on screen: Confirm, Cancel |
+| `claude--v2351-auto-mode-setup-review-cut--w54.txt` | The same on a pane of 54 columns and 38 rows: Claude prints `↑ 19 more lines` and the title and the allow carve-outs scroll away. No menu lifts (the generic menu finds no top), which is what ADR 0151 rule 7 asks of a Confirm over rules out of sight; the unread-dialog card offers Esc |
+| `claude--v2351-dialog-over-box-six-rows-under--w94.txt` | The offer over the box with a five-row statusline and the mode row under it: no card can bind, so the unread-dialog card offers Esc |

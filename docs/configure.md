@@ -1161,8 +1161,9 @@ A tap on the thumbnail opens the tools again. The edited photo then takes the pl
 under the same number. **Cancel** closes the sheet and attaches nothing.
 
 **Use this image** with no change sends the original, the same as **Attach**. A photo you changed
-goes up as a PNG. A photo the browser cannot show attaches as it is, with no error. A browser with no
-canvas skips the sheet and attaches the photo as it is, and its thumbnail has no tools.
+goes up as a JPEG when it came as one, and as a PNG otherwise. A photo the browser cannot show
+attaches as it is, with no error. A browser with no canvas skips the sheet and attaches the photo as
+it is, and its thumbnail has no tools.
 
 You can also type the full path of a picture on the agent's machine into a message to Claude Code,
 for example `/home/me/shots/bug.png`. Claude Code attaches such a file itself when it exists. Collie
@@ -1176,19 +1177,22 @@ that did not go.
 | `COLLIE_MAX_UPLOAD_MB` | `10` | Largest file accepted, in whole megabytes. Out of range or not a whole number falls back to the default and logs a warning. |
 | `COLLIE_UPLOAD_EXTRA_TYPES` | *(empty)* | Extra text types to accept, beyond the list below. Comma-separated bare extensions; a leading dot is forgiven and anything that is not letters and digits is dropped with a warning. |
 
-Two kinds of file are accepted, and they are checked differently.
+Three kinds of file are accepted, and they are checked differently.
 
 **Images** are identified by their signature bytes, never by their name or their declared type:
 `png`, `jpg`, `gif` and `webp`. SVG is refused on purpose, because it is script-bearing markup
 rather than a picture.
+
+**PDF** needs both: a `.pdf` name and the `%PDF-` signature at the start of the file. Anything else
+named `.pdf` is refused.
 
 **Text** is identified by its extension, with the bytes as a veto: a file whose first 4 KB contain a
 NUL or a stray control byte is refused whatever it is called. The shipped list is `md`, `markdown`,
 `txt`, `json`, `jsonl`, `yaml`, `yml`, `toml`, `csv`, `tsv`, `log`, `xml`, `html`, `htm`, `css`,
 `js`, `jsx`, `mjs`, `cjs`, `ts`, `tsx`, `py`, `go`, `rs`, `sh`, `bash`, `sql`, `diff` and `patch`.
 
-> **Note.** `COLLIE_UPLOAD_EXTRA_TYPES` adds text types only. An image needs a signature to check it
-> against, so there is no binary format you can add this way.
+> **Note.** `COLLIE_UPLOAD_EXTRA_TYPES` adds text types only. An image or a PDF needs a signature to
+> check it against, so there is no binary format you can add this way.
 
 **Asking before sending (Dogr build).** A client that is about to upload can first ask whether the
 host already holds the same bytes. It posts the same route with a JSON body, `{ "sha256": "<64 hex>",

@@ -81,12 +81,22 @@
     "placeholders": {
       "texts": [
         "Ask anything or type / for commands",
-        "Auto mode: edits & safe commands auto-approved (shift+tab to cycle)"
+        "Auto mode: edits & safe commands auto-approved (shift+tab to cycle)",
+        "Accept-edits mode: file edits auto-approved (shift+tab to cycle)",
+        "Plan mode: research & plan only (shift+tab to cycle)",
+        "Best-of-N mode: parallel arms, /model to pick models (shift+tab to cycle)"
       ],
       "prefixes": [
-        "Auto mode: edits & safe commands auto-approved"
+        "Auto mode: edits & safe commands auto-approved",
+        "Accept-edits mode: file edits auto-approved",
+        "Plan mode: research & plan only",
+        "Best-of-N mode: parallel arms, /model to pick models"
       ],
-      "sgr": 2
+      "sgr": 2,
+      "fg": [
+        "var(--ansi-8)"
+      ],
+      "fgNote": "Live 2026-12-19, agy 1.6.1 on herdr: `herdr pane read --format ansi` draws the empty-box mode hint with indexed ANSI colour 8 (`ESC[38;5;8m`, parsed as `var(--ansi-8)`) and no faint attribute (`ESC[2m`): `ESC[38;5;12m>ESC[0m ESC[38;5;8mAccept-edits mode: file edits auto-approved (shift+tab to cycle)ESC[0m`, while real typed drafts use default foreground colour. Naming `var(--ansi-8)` reads styled mode hints (including narrow-pane truncated forms) as empty on a pure read without marking typed drafts empty. Fixtures surface/agy--v1-6-1-accept-edits-idle--w120.txt and surface/agy--v1-6-1-accept-edits-draft--w120.txt. Probed on agy 1.6.4 over a PTY (no account, no model turn, 2026-12-27): agy writes the hint as `ESC[90m` and cuts it on a narrow pane (40 columns: `Accept-edits mode: file edits auto...`), which only this colour marks; both paste tokens, `[Pasted text #1 +60 lines]` and `[Pasted text #1 3000 chars]`, are in the default foreground, so a token is never read as the hint. The dark, light and tokyo night colour schemes paint the hint in an `rgb(...)` grey of their own, not named here."
     },
     "volatile": {
       "above": {
@@ -158,7 +168,8 @@
     "bracketed": true,
     "block": true,
     "foldLines": "lines",
-    "blockNote": "Lab 2026-12-13, agy 1.5.30 over tmux (bracketed paste, zero model turns): one bracketed paste folds to `[Pasted text #N +M lines]` past the line threshold (16+ lines at 120x40, 15+ at 80x22), with M the line count (`lines`, not breaks: 16 lines -> +16, 28 lines -> +28, 16 lines with a 1,100-char line -> +16), or to `[Pasted text #N C chars]` when any line passes 1,000 characters under the line threshold, with C the total character length including newlines (1 line 1,001 chars -> 1001 chars; 2 lines 1,024+10 -> 1035 chars). Pastes under both thresholds land literally; when wrapped past the box viewport (20 rows at 120x40, 11 at 80x22) the prompt row reads `> ↑ N more lines` with the visible tail below it (`idle.frame.scroll.promptMarker`)."
+    "blockChars": "\u201c\u2018",
+    "blockNote": "Lab 2026-12-13, agy 1.5.30 over tmux (bracketed paste, zero model turns): one bracketed paste folds to `[Pasted text #N +M lines]` past the line threshold (16+ lines at 120x40, 15+ at 80x22), with M the line count (`lines`, not breaks: 16 lines -> +16, 28 lines -> +28, 16 lines with a 1,100-char line -> +16), or to `[Pasted text #N C chars]` when any line passes 1,000 characters under the line threshold, with C the total character length including newlines (1 line 1,001 chars -> 1001 chars; 2 lines 1,024+10 -> 1035 chars). Pastes under both thresholds land literally; when wrapped past the box viewport (20 rows at 120x40, 11 at 80x22) the prompt row reads `> ↑ N more lines` with the visible tail below it (`idle.frame.scroll.promptMarker`). `blockChars` sends single-line messages containing curly left quotes (“ U+201C, ‘ U+2018) as a bracketed paste because agy 1.6.1 binds them as Alt+[ (Agent View) and Alt+] when typed (#954)."
   },
   "hooks": {},
   "mention": {

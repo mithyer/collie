@@ -2,6 +2,7 @@
 import { describe, expect, test } from "bun:test";
 import {
   checkCommanderWorkspace,
+  COMMANDER_PROBE_BUDGET_MS,
   createCommanderProbe,
   OLDEST_DGRM,
   OLDEST_NODE,
@@ -9,12 +10,13 @@ import {
   parseSemver,
   PROBE_CACHE_MS,
   PROBE_FAIL_CACHE_MS,
+  PROBE_TIMEOUT_MS,
   toolchainToWire,
   versionAtLeast,
   withCommanderCapability,
 } from "./dogr-commander-start.ts";
 import { HOST } from "./host.ts";
-import type { BoundedRun } from "./login-path.ts";
+import { LOGIN_PATH_TIMEOUT_MS, type BoundedRun } from "./login-path.ts";
 import { IMPLICIT_SPACE_ID } from "./mux/herdr-core/layout.ts";
 import type { MuxConfig } from "./types.ts";
 
@@ -234,6 +236,43 @@ describe("toolchain probe", () => {
     await failing.probe();
     // No subprocesses were spawned because files were missing, yet both cache checks exercised the path cleanly.
     expect(failing.calls.length).toBe(0);
+  });
+
+  test("runs independent node and tool probe stages in parallel within COMMANDER_PROBE_BUDGET_MS", async () => {
+    expect(COMMANDER_PROBE_BUDGET_MS).toBe(LOGIN_PATH_TIMEOUT_MS + 2 * PROBE_TIMEOUT_MS);
+    const seenNode = new Set<string>();
+    const seenTool = new Set<string>();
+    const nodeBarrier: (() => void)[] = [];
+    const toolBarrier: (() => void)[] = [];
+    const probe = createCommanderProbe({
+      env: { HOME: FAKE_HOME, SHELL: "/bin/zsh", PATH: "/usr/bin:/bin" },
+      home: FAKE_HOME,
+      host: HOST,
+      loginPath: () => Promise.resolve("/usr/bin:/bin:/usr/local/bin"),
+      isExecutable: (path) => [DGRM, PI, NODE, PI_NODE, DGRS].includes(path),
+      run: (argv) =>
+        new Promise((resolve) => {
+          const cmd = argv.join(" ");
+          if (cmd === `${NODE} --version` || cmd === `${PI_NODE} --version`) {
+            seenNode.add(cmd);
+            nodeBarrier.push(() => resolve(cmd === `${NODE} --version` ? ok("v20.0.0\n") : ok("v22.20.0\n")));
+            if (seenNode.size === 2) for (const release of nodeBarrier) release();
+            return;
+          }
+          seenTool.add(cmd);
+          toolBarrier.push(() => {
+            if (cmd === `${PI} --version`) resolve(ok(`${OLDEST_PI}\n`));
+            else if (cmd === `${DGRM} --version`) resolve(ok(`dgrm ${OLDEST_DGRM}\n`));
+            else resolve(ok(""));
+          });
+          if (seenTool.size === 3) for (const release of toolBarrier) release();
+        }),
+    });
+    const result = await probe();
+    expect(result.ok).toBe(true);
+    expect(result.versions).toEqual({ node: "22.20.0", pi: OLDEST_PI, dgrm: OLDEST_DGRM });
+    expect(seenNode.size).toBe(2);
+    expect(seenTool.size).toBe(3);
   });
 });
 

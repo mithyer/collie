@@ -54,6 +54,7 @@ const COMMANDER_ANCHORS: readonly (readonly [string, string])[] = [
 	["bridge/crew/forward.ts", "  if (FORWARDABLE.some((re) => re.test(route))) return true;"],
 	["bridge/crew/forward.ts", '  if (route === "accounts") return "read";'],
 	["bridge/crew/forward.ts", 'const CREATE_ROUTES: ReadonlySet<string> = new Set(["launch", "tab", "workspace"]);'],
+	["bridge/crew/forward.ts", "  return PANE_SCREEN_ROUTE.test(route) ? PANE_READ_BUDGET_MS : undefined;"],
 	["bridge/crew/forward.ts", '  if (route === "accounts") return null;'],
 	["bridge/crew/forward.ts", "/** The pane id a route addresses, for the lead's own audit line. `undefined` for tab/workspace. */"],
 	["bridge/crew/forward.ts", "        const paneId = forwardPaneId(route) ?? (ASK_ROUTE.test(route) ? await askPaneOf(req) : undefined);"],

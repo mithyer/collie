@@ -267,7 +267,7 @@ import { dogrCommanderChat } from "./dogr-commander-chat.ts";
 import { saysPerson } from "./dogr-commander-reader.ts";
 import { dogrCommanderReplyRoute } from "./dogr-commander-reply-route.ts";
 import { dogrCommanderAskRoute, dogrCommandersRoute } from "./dogr-commander-route.ts";
-import { withCommanderCapability } from "./dogr-commander-start.ts";
+import { COMMANDER_START_POST_ROUTE_BUDGET_S, COMMANDER_START_READ_ROUTE_BUDGET_S, withCommanderCapability } from "./dogr-commander-start.ts";
 import { dogrCommanderStartGet, dogrCommanderStartPost } from "./dogr-commander-start-route.ts";
 import type { DogrWorkspaceRPC } from "./dogr-workspaces-rpc.ts";
 ${importAnchor}`,
@@ -319,6 +319,7 @@ const TOPOLOGY_CREATES: ReadonlySet<string> = new Set(["/api/launch", "/api/work
     if (pathname === "/api/dogr/commander/start" && req.method === "GET") {
       const denied = caller.gate("read");
       if (denied) return denied;
+      server.timeout(req, COMMANDER_START_READ_ROUTE_BUDGET_S);
       const resolved = await caller.resolve();
       if (resolved instanceof Response) return resolved;
       return dogrCommanderStartGet(resolved.herdr, url.searchParams.get("workspace"));
@@ -327,6 +328,7 @@ const TOPOLOGY_CREATES: ReadonlySet<string> = new Set(["/api/launch", "/api/work
     if (pathname === "/api/dogr/commander/start" && req.method === "POST") {
       const denied = caller.gate("write");
       if (denied) return denied;
+      server.timeout(req, COMMANDER_START_POST_ROUTE_BUDGET_S);
       const resolved = await caller.resolve();
       if (resolved instanceof Response) return resolved;
       return dogrCommanderStartPost(
@@ -457,8 +459,16 @@ export function stampCommanderForward(source: string): string {
 const CREATE_ROUTES: ReadonlySet<string> = new Set(["launch", "tab", "workspace", "dogr/commander/start"]);`,
     file,
   );
-  const audited = replaceOnce(
+  const readBudgeted = replaceOnce(
     budgeted,
+    "  return PANE_SCREEN_ROUTE.test(route) ? PANE_READ_BUDGET_MS : undefined;",
+    `  // Dogr commander: readiness probes login shell, node, pi and dgrm, so give the GET its own budget above the member deadline.
+  if (route === "dogr/commander/start") return COMMANDER_START_READ_BUDGET_MS;
+  return PANE_SCREEN_ROUTE.test(route) ? PANE_READ_BUDGET_MS : undefined;`,
+    file,
+  );
+  const audited = replaceOnce(
+    readBudgeted,
     '  if (route === "accounts") return null;',
     `  if (route === "accounts") return null;
   // Dogr commander: the member writes the same names for an answer and a start; the GET reads are not audited.
@@ -514,8 +524,9 @@ export type TextAnswer = "pane" | "history" | "chat" | "changes" | "files" | "se
     texts,
     rowImport,
     `${rowImport}
-// Dogr commander: says to the member that a person asked for a conversation.
-import { markPerson } from "../dogr-commander-reader.ts";`,
+// Dogr commander: says to the member that a person asked for a conversation, and gives the readiness GET its own budget.
+import { markPerson } from "../dogr-commander-reader.ts";
+import { COMMANDER_START_READ_BUDGET_MS } from "../dogr-commander-start.ts";`,
     file,
   );
   const row = "  if (deps.leadRow === true) headers.set(LEAD_ROW_HEADER, LEAD_ROW_MARK);";

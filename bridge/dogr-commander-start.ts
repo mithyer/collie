@@ -10,7 +10,7 @@ import { DOGR_COMMANDER_AGENT } from "./dogr-commander-agent.ts";
 import type { CommanderPane } from "./dogr-commander.ts";
 import { dogrWorkspaceRPC, type WorkspaceHost } from "./dogr-workspaces-rpc.ts";
 import { HOST, type Host } from "./host.ts";
-import { boundedRun, createLoginPath, type BoundedRun, type LoginPath } from "./login-path.ts";
+import { boundedRun, createLoginPath, LOGIN_PATH_TIMEOUT_MS, type BoundedRun, type LoginPath } from "./login-path.ts";
 import { IMPLICIT_SPACE_ID } from "./mux/herdr-core/layout.ts";
 import type { MuxAdapter, MuxSnapshot } from "./mux/types.ts";
 import { envGet, envKey, findIn, isExecutableFile, searchDirs, toolExts } from "./tools.ts";
@@ -27,7 +27,26 @@ export const PROBE_CACHE_MS = 60_000;
 /** How long a failed probe result is cached, so a freshly installed tool shows up promptly without hammering checks. */
 export const PROBE_FAIL_CACHE_MS = 10_000;
 /** Hard timeout for each prerequisite subprocess (`--version`, `--check`). */
-export const PROBE_TIMEOUT_MS = 5_000;
+export const PROBE_TIMEOUT_MS = 4_000;
+/**
+ * Worst-case budget for one uncached probe: login shell PATH plus parallel node checks plus parallel pi/dgrm checks.
+ * Total: 3 s + 4 s + 4 s = 11 s (8 s once the login shell PATH is cached).
+ */
+export const COMMANDER_PROBE_BUDGET_MS = LOGIN_PATH_TIMEOUT_MS + 2 * PROBE_TIMEOUT_MS;
+/** Hard deadline for the member's `GET /api/dogr/commander/start` handler, strictly above {@link COMMANDER_PROBE_BUDGET_MS}. */
+export const COMMANDER_START_READ_DEADLINE_MS = 12_000;
+/**
+ * Lead-side budget for forwarded `GET /api/dogr/commander/start`: strictly above {@link COMMANDER_START_READ_DEADLINE_MS}
+ * (12 s) and strictly below the app's 15 s baseline GET timeout so the lead always answers first.
+ */
+export const COMMANDER_START_READ_BUDGET_MS = 14_000;
+/** `Bun.serve` per-request idle timeout (seconds) for `GET /api/dogr/commander/start` (Bun defaults to 10 s). */
+export const COMMANDER_START_READ_ROUTE_BUDGET_S = 20;
+/**
+ * `Bun.serve` per-request idle timeout (seconds) for `POST /api/dogr/commander/start` (Bun defaults to 10 s).
+ * Strictly above the member's 15 s deadline, the lead's 18 s create budget and the app's 25 s start timeout.
+ */
+export const COMMANDER_START_POST_ROUTE_BUDGET_S = 30;
 
 /** Space id shape of a commander's own linked worktree (`<home>.w<N>`, dogr-pi-commander's `src/world.ts`). */
 const COMMANDER_WORKTREE_SPACE = /^.+\.w\d+$/u;
@@ -278,9 +297,12 @@ function hasDgrs(
   return isExecutable(join(home, "Library", "Application Support", "dev.dogr.desktop", "bin", "dgrs"));
 }
 
-/** Runs one toolchain probe with no caching. */
+/** Runs one toolchain probe with no caching, parallelizing independent subprocess stages to stay within {@link COMMANDER_PROBE_BUDGET_MS}. */
 async function probeOnce(deps: Required<Pick<CommanderProbeDeps, "env" | "home" | "host" | "loginPath" | "isExecutable" | "run" | "timeoutMs">>): Promise<CommanderToolchain> {
   const { env, home, host, isExecutable, run, timeoutMs } = deps;
+  const startedAt = Date.now();
+  const overallBudgetMs = timeoutMs === PROBE_TIMEOUT_MS ? COMMANDER_PROBE_BUDGET_MS : LOGIN_PATH_TIMEOUT_MS + 2 * timeoutMs;
+  const stageTimeout = (): number => Math.max(1, Math.min(timeoutMs, overallBudgetMs - (Date.now() - startedAt)));
   const loginPath = await deps.loginPath();
   const baseDirs = searchDirs(loginPath, home, host);
   const loginEntries = new Set((loginPath ?? "").split(host.path.delimiter).filter((entry) => entry !== "" && host.path.isAbsolute(entry)));
@@ -298,40 +320,45 @@ async function probeOnce(deps: Required<Pick<CommanderProbeDeps, "env" | "home" 
   const piNode = findIn("node", [piNodeDir], isExecutable, exts);
 
   // Pick a usable Node.js, preferring pi-installer's copy when the system one is absent or too old (`commander-setup.sh`).
+  // Probe both candidate binaries in parallel so the node stage takes at most one `timeoutMs`.
   let nodePath: string | null = null;
   let nodeVersion: string | undefined;
   let needsPiNode = false;
   let nodeFailed = false;
   const versions: { dgrm?: string; node?: string; pi?: string } = {};
 
-  const checkNode = async (candidate: string): Promise<{ ok: boolean; version?: string }> => {
-    const done = await run([candidate, "--version"], env, timeoutMs);
+  const checkNode = async (candidate: string, capMs: number): Promise<{ ok: boolean; version?: string }> => {
+    const done = await run([candidate, "--version"], env, capMs);
     if (done === null || done.code !== 0) return { ok: false };
     const version = parseSemver(done.out);
     return { ok: version !== undefined, version };
   };
 
-  if (systemNode !== null) {
-    const res = await checkNode(systemNode);
-    if (res.version !== undefined) versions.node = res.version;
-    if (res.ok && versionAtLeast(res.version, OLDEST_NODE)) {
+  const nodeCap = stageTimeout();
+  const [sysRes, piNodeRes] = await Promise.all([
+    systemNode !== null ? checkNode(systemNode, nodeCap) : Promise.resolve(null),
+    piNode !== null ? checkNode(piNode, nodeCap) : Promise.resolve(null),
+  ]);
+
+  if (sysRes !== null) {
+    if (sysRes.version !== undefined) versions.node = sysRes.version;
+    if (sysRes.ok && versionAtLeast(sysRes.version, OLDEST_NODE)) {
       nodePath = systemNode;
-      nodeVersion = res.version;
-    } else if (!res.ok) {
+      nodeVersion = sysRes.version;
+    } else if (!sysRes.ok) {
       nodeFailed = true;
     }
   }
-  if (nodePath === null && piNode !== null) {
-    const res = await checkNode(piNode);
-    if (res.version !== undefined && (versions.node === undefined || versionAtLeast(res.version, OLDEST_NODE))) {
-      versions.node = res.version;
+  if (nodePath === null && piNodeRes !== null) {
+    if (piNodeRes.version !== undefined && (versions.node === undefined || versionAtLeast(piNodeRes.version, OLDEST_NODE))) {
+      versions.node = piNodeRes.version;
     }
-    if (res.ok && versionAtLeast(res.version, OLDEST_NODE)) {
+    if (piNodeRes.ok && versionAtLeast(piNodeRes.version, OLDEST_NODE)) {
       nodePath = piNode;
-      nodeVersion = res.version;
+      nodeVersion = piNodeRes.version;
       needsPiNode = !loginEntries.has(piNodeDir);
       nodeFailed = false;
-    } else if (systemNode === null && !res.ok) {
+    } else if (systemNode === null && !piNodeRes.ok) {
       nodeFailed = true;
     }
   }
@@ -350,14 +377,21 @@ async function probeOnce(deps: Required<Pick<CommanderProbeDeps, "env" | "home" 
     return { ok: false, reason: "node_too_old", missing: [], versions };
   }
 
-  // Probe `pi` and `dgrm` using the chosen Node.js and tool directories so `#!/usr/bin/env node` resolves properly.
+  // Probe `pi` and `dgrm` in parallel using the chosen Node.js and tool directories so `#!/usr/bin/env node` resolves properly.
+  // Results are still evaluated in strict priority order so reported versions match sequential probing.
   const dgrmDir = dirOf(dgrmPath!);
   const piDir = dirOf(piPath!);
   const runPrepend = needsPiNode ? [piNodeDir] : [];
   const runAppend = [dgrmDir, piDir].filter((dir) => isAbsolute(dir) && dir !== piNodeDir);
   const runEnv = envWithDirs(env, host, loginPath, runPrepend, runAppend);
 
-  const piDone = await run([piPath!, "--version"], runEnv, timeoutMs);
+  const toolCap = stageTimeout();
+  const [piDone, dgrmVerDone, dgrmCheckDone] = await Promise.all([
+    run([piPath!, "--version"], runEnv, toolCap),
+    run([dgrmPath!, "--version"], runEnv, toolCap),
+    run([dgrmPath!, "--check"], runEnv, toolCap),
+  ]);
+
   if (piDone === null || piDone.code !== 0) return { ok: false, reason: "check_failed", missing: [], versions };
   const piVersion = parsePiVersion(`${piDone.out}\n${piDone.err}`);
   if (piVersion !== undefined) versions.pi = piVersion;
@@ -365,7 +399,6 @@ async function probeOnce(deps: Required<Pick<CommanderProbeDeps, "env" | "home" 
     return { ok: false, reason: "pi_too_old", missing: [], versions };
   }
 
-  const dgrmVerDone = await run([dgrmPath!, "--version"], runEnv, timeoutMs);
   if (dgrmVerDone === null || dgrmVerDone.code !== 0) return { ok: false, reason: "check_failed", missing: [], versions };
   const dgrmVersion = parseDgrmVersion(dgrmVerDone.out);
   if (dgrmVersion !== undefined) versions.dgrm = dgrmVersion;
@@ -373,7 +406,6 @@ async function probeOnce(deps: Required<Pick<CommanderProbeDeps, "env" | "home" 
     return { ok: false, reason: "dgrm_too_old", missing: [], versions };
   }
 
-  const dgrmCheckDone = await run([dgrmPath!, "--check"], runEnv, timeoutMs);
   if (dgrmCheckDone === null || dgrmCheckDone.code !== 0) {
     return { ok: false, reason: "check_failed", missing: [], versions };
   }

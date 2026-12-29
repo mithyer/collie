@@ -17,6 +17,7 @@ import { readCommanders } from "./dogr-commander-route.ts";
 import {
   adapterSupportsCommanderStart,
   checkCommanderWorkspace,
+  COMMANDER_START_READ_DEADLINE_MS,
   defaultCommanderProbe,
   toolchainToWire,
   type CommanderProbe,
@@ -40,6 +41,8 @@ import { isRequestId } from "./worktree-receipts.ts";
 
 /** Audit action recorded on both the member and its crew lead when a commander start tab is launched. */
 export const COMMANDER_START_ACTION = "commander.start";
+/** How long a recently launched (or unconfirmed) pane blocks a second start before `dgrm` claims or reports itself. */
+export const STARTING_GRACE_MS = 30_000;
 
 /** Wire body of `POST /api/dogr/commander/start` (never contains `cwd`, paths, stderr or env values). */
 export interface CommanderStartPane {
@@ -80,6 +83,7 @@ export interface CommanderStartDeps {
   readonly wait?: PaneReadyOptions;
   readonly lookClock?: LookClock;
   readonly deadlineClock?: LookClock;
+  readonly now?: () => number;
   readonly typeIntoFreshShell: (
     herdr: Pick<MuxAdapter, "readGrid" | "typeText" | "writeKeys">,
     paneId: string,
@@ -113,17 +117,33 @@ function reply(body: CommanderStartReadinessWire | CommanderStartPostWire | { re
   return Response.json(body, { status, headers: { "cache-control": "no-store" } });
 }
 
-/** Reads workspace eligibility and live commanders from the core, mapping core faults to status codes without leaking details. */
+/** Reads workspace eligibility, live commanders and recent unconfirmed starts from the core, mapping faults without leaking details. */
 async function inspectWorkspace(
   adapter: CommanderStartAdapter,
   workspaceId: string,
+  now: () => number = Date.now,
 ): Promise<CommanderWorkspaceCheck | StartResult> {
   const rpc = dogrWorkspaceRPC(adapter);
   if (rpc === null) return { status: 501, body: { ok: false, code: "unsupported" } };
   try {
     const [snapshot, commanders] = await Promise.all([adapter.snapshot(), readCommanders(rpc)]);
     if (commanders === null) return { status: 422, body: { ok: false, code: "unsupported_schema" } };
-    return checkCommanderWorkspace(workspaceId, snapshot, commanders);
+    const checked = checkCommanderWorkspace(workspaceId, snapshot, commanders);
+    if (checked.ok && checked.status === "already_running") {
+      recentStarts.get(adapter)?.delete(workspaceId);
+      return checked;
+    }
+    if (checked.ok && checked.status === "eligible") {
+      const recent = recentStarts.get(adapter)?.get(workspaceId);
+      if (recent !== undefined) {
+        const stillAlive = snapshot.panes.some((pane) => pane.paneId === recent.paneId);
+        if (stillAlive && now() - recent.startedAt < STARTING_GRACE_MS) {
+          return { ok: true, status: "already_running", paneId: recent.paneId };
+        }
+        recentStarts.get(adapter)?.delete(workspaceId);
+      }
+    }
+    return checked;
   } catch {
     return { status: 502, body: { ok: false, code: "unavailable" } };
   }
@@ -139,8 +159,12 @@ function replayWire(receipt: LaunchReceipt): StartResult {
   return { status: 200, body: { ok: true, alreadyRunning: false, replayed: true, pane: { paneId, workspaceId, workspaceLabel, tabId } } };
 }
 
-/** In-flight start runs per receipt store, so concurrent duplicates receive the exact `StartResult`. */
+/** In-flight start runs per receipt store, so concurrent duplicate requestIds receive the exact `StartResult`. */
 const inflightStarts = new WeakMap<LaunchReceiptSurface, Map<string, Promise<StartResult>>>();
+/** In-flight start runs per adapter and workspace, so two phones or two requestIds never open two tabs for one workspace. */
+const inflightWorkspaces = new WeakMap<CommanderStartAdapter, Map<string, Promise<StartResult>>>();
+/** Recently created or kept commander panes waiting for `dgrm` to claim, keyed by adapter and workspace. */
+const recentStarts = new WeakMap<CommanderStartAdapter, Map<string, { readonly paneId: string; readonly startedAt: number }>>();
 
 /** Returns the per-store in-flight map for commander starts. */
 function inflightMap(receipts: LaunchReceiptSurface): Map<string, Promise<StartResult>> {
@@ -152,8 +176,39 @@ function inflightMap(receipts: LaunchReceiptSurface): Map<string, Promise<StartR
   return map;
 }
 
+/** Returns the per-adapter in-flight map keyed by workspace id. */
+function inflightWorkspaceMap(adapter: CommanderStartAdapter): Map<string, Promise<StartResult>> {
+  let map = inflightWorkspaces.get(adapter);
+  if (map === undefined) {
+    map = new Map();
+    inflightWorkspaces.set(adapter, map);
+  }
+  return map;
+}
+
+/** Remembers a created pane until `dgrm` claims it, the pane closes or {@link STARTING_GRACE_MS} passes. */
+function rememberStart(adapter: CommanderStartAdapter, workspaceId: string, paneId: string, now: () => number): void {
+  let map = recentStarts.get(adapter);
+  if (map === undefined) {
+    map = new Map();
+    recentStarts.set(adapter, map);
+  }
+  map.set(workspaceId, { paneId, startedAt: now() });
+}
+
+/** Converts a joined workspace start result so the second caller learns it is already running instead of creating a tab. */
+function asJoinedWorkspaceResult(result: StartResult): StartResult {
+  if (result.body.ok && !result.body.alreadyRunning && result.body.pane !== undefined) {
+    return { status: 200, body: { ok: true, alreadyRunning: true, paneId: result.body.pane.paneId } };
+  }
+  return result;
+}
+
 /** Checks an existing in-flight or persisted receipt synchronously before any await. */
-function earlierStart(receipts: LaunchReceiptSurface | undefined, requestId: string | undefined): Promise<StartResult> | null {
+function earlierStart(
+  receipts: LaunchReceiptSurface | undefined,
+  requestId: string | undefined,
+): Promise<StartResult> | "unknown" | null {
   if (receipts === undefined || requestId === undefined) return null;
   const own = inflightMap(receipts).get(requestId);
   if (own !== undefined) {
@@ -179,9 +234,7 @@ function earlierStart(receipts: LaunchReceiptSurface | undefined, requestId: str
   }
   const stored = receipts.get(requestId);
   if (stored === undefined) return null;
-  if (isUnsettled(stored)) {
-    return Promise.resolve({ status: 504, body: { ok: false, code: "write_outcome_unknown", error: stored.text ?? LAUNCH_UNKNOWN_TEXT } });
-  }
+  if (isUnsettled(stored)) return "unknown";
   return Promise.resolve(replayWire(stored));
 }
 
@@ -209,16 +262,24 @@ export async function dogrCommanderStartGet(
   adapter: CommanderStartAdapter,
   workspaceId: string | null,
   probe: CommanderProbe = defaultCommanderProbe,
+  options: { readonly now?: () => number; readonly deadlineClock?: LookClock; readonly deadlineMs?: number } = {},
 ): Promise<Response> {
   if (!adapterSupportsCommanderStart(adapter)) return reply({ ok: false, code: "unsupported" }, 501);
   const trimmed = workspaceId?.trim() ?? "";
   if (trimmed === "") return reply({ ok: false, code: "bad_request" }, 400);
-  const checked = await inspectWorkspace(adapter, trimmed);
-  if ("status" in checked && typeof checked.status === "number") return reply(checked.body, checked.status);
-  if (!checked.ok) return reply(checked, 200);
-  if (checked.status === "already_running") return reply({ ok: true, status: "already_running", paneId: checked.paneId }, 200);
-  const toolchain = await probe();
-  return reply(toolchainToWire(toolchain), 200);
+  const check = async (): Promise<Response> => {
+    const checked = await inspectWorkspace(adapter, trimmed, options.now ?? Date.now);
+    if ("status" in checked && typeof checked.status === "number") return reply(checked.body, checked.status);
+    if (!checked.ok) return reply(checked, 200);
+    if (checked.status === "already_running") return reply({ ok: true, status: "already_running", paneId: checked.paneId }, 200);
+    const toolchain = await probe();
+    return reply(toolchainToWire(toolchain), 200);
+  };
+  const timed = await withinTime(check(), options.deadlineMs ?? COMMANDER_START_READ_DEADLINE_MS, options.deadlineClock ?? {});
+  if (timed === "timeout") {
+    return reply({ ok: false, status: "check_failed", missing: [], versions: {} }, 200);
+  }
+  return timed;
 }
 
 /**
@@ -257,12 +318,29 @@ export async function dogrCommanderStartPost(
   const receipts = deps.receipts;
   const lookClock = deps.lookClock ?? {};
   const deadlineClock = deps.deadlineClock ?? {};
+  const now = deps.now ?? Date.now;
   const probe = deps.probe ?? defaultCommanderProbe;
 
-  // Synchronous check before any `await`, so two concurrent calls with the same id cannot start two tabs.
+  // Synchronous checks before any `await`, so concurrent calls with the same id or workspace never start two tabs.
   const earlier = earlierStart(receipts, requestId);
+  if (earlier === "unknown") {
+    // An unknown receipt must never start a second tab, yet once the commander is alive or starting we answer alreadyRunning.
+    const stored = requestId === undefined ? undefined : receipts?.get(requestId);
+    const checked = await withinTime(inspectWorkspace(adapter, workspaceId, now), MEMBER_DEADLINE_MS, deadlineClock);
+    if (checked !== "timeout" && !("status" in checked && typeof checked.status === "number") && checked.ok && checked.status === "already_running") {
+      return reply({ ok: true, alreadyRunning: true, paneId: checked.paneId }, 200);
+    }
+    const text = stored !== undefined && isUnsettled(stored) ? stored.text ?? LAUNCH_UNKNOWN_TEXT : LAUNCH_UNKNOWN_TEXT;
+    return reply({ ok: false, code: "write_outcome_unknown", error: text }, 504);
+  }
   if (earlier !== null) {
     const timed = await withinTime(earlier, MEMBER_DEADLINE_MS, deadlineClock);
+    if (timed === "timeout") return reply({ ok: false, code: "write_outcome_unknown", error: LAUNCH_UNKNOWN_TEXT }, 504);
+    return reply(timed.body, timed.status);
+  }
+  const activeWorkspace = inflightWorkspaceMap(adapter).get(workspaceId);
+  if (activeWorkspace !== undefined) {
+    const timed = await withinTime(activeWorkspace.then(asJoinedWorkspaceResult), MEMBER_DEADLINE_MS, deadlineClock);
     if (timed === "timeout") return reply({ ok: false, code: "write_outcome_unknown", error: LAUNCH_UNKNOWN_TEXT }, 504);
     return reply(timed.body, timed.status);
   }
@@ -277,7 +355,7 @@ export async function dogrCommanderStartPost(
   if (tracked !== undefined && requestId !== undefined) receipts!.track(requestId, tracked);
 
   const run = async (): Promise<StartResult> => {
-    const checked = await inspectWorkspace(adapter, workspaceId);
+    const checked = await inspectWorkspace(adapter, workspaceId, now);
     if ("status" in checked && typeof checked.status === "number") return checked;
     if (!checked.ok) {
       return { status: checked.reason === "workspace_gone" ? 404 : 409, body: checked };
@@ -318,6 +396,7 @@ export async function dogrCommanderStartPost(
           found.agent === "shell" &&
           (await deps.awaitPaneReady(adapter, created.paneId, { ...deps.wait, accepts: endsInShellPrompt })).ready;
         if (!shell) {
+          rememberStart(adapter, workspaceId, created.paneId, now);
           if (receipts !== undefined && requestId !== undefined) {
             await receipts.record({ requestId, at: Date.now(), state: "unknown", text: LAUNCH_NO_PROMPT_TEXT });
           }
@@ -339,6 +418,7 @@ export async function dogrCommanderStartPost(
         // When text or Enter may already have reached the shell, keep the pane and receipt as unknown instead of killing a booting commander.
         const mayHaveLanded = sent.textDelivered === true || sent.code === "keys.unconfirmed";
         if (mayHaveLanded) {
+          rememberStart(adapter, workspaceId, created.paneId, now);
           if (receipts !== undefined && requestId !== undefined) await receipts.record({ requestId, at: Date.now(), state: "unknown" });
           settled = true;
           return { status: 504, body: { ok: false, code: "write_outcome_unknown", error: LAUNCH_UNKNOWN_TEXT } };
@@ -349,6 +429,7 @@ export async function dogrCommanderStartPost(
         } catch {
           // Swallowed: return a plain failure or unknown based on whether rollback succeeded.
         }
+        if (!closed) rememberStart(adapter, workspaceId, created.paneId, now);
         if (receipts !== undefined && requestId !== undefined) {
           if (closed) await receipts.forget(requestId);
           else await receipts.record({ requestId, at: Date.now(), state: "unknown" });
@@ -358,6 +439,8 @@ export async function dogrCommanderStartPost(
           ? { status: 502, body: { ok: false, code: "start_failed" } }
           : { status: 504, body: { ok: false, code: "write_outcome_unknown", error: LAUNCH_UNKNOWN_TEXT } };
       }
+
+      rememberStart(adapter, workspaceId, created.paneId, now);
 
       const workspaceLabel =
         engine.current().workspaces.find((workspace) => workspace.workspaceId === created.spaceId)?.label ?? created.spaceLabel;
@@ -403,8 +486,10 @@ export async function dogrCommanderStartPost(
     return result;
   }).finally(() => {
     if (receipts !== undefined && requestId !== undefined) inflightMap(receipts).delete(requestId);
+    inflightWorkspaceMap(adapter).delete(workspaceId);
   });
   if (receipts !== undefined && requestId !== undefined) inflightMap(receipts).set(requestId, work);
+  inflightWorkspaceMap(adapter).set(workspaceId, work);
   const timed = await withinTime(work, MEMBER_DEADLINE_MS, deadlineClock);
   if (timed === "timeout") return reply({ ok: false, code: "write_outcome_unknown", error: LAUNCH_UNKNOWN_TEXT }, 504);
   return reply(timed.body, timed.status);

@@ -30,6 +30,7 @@ import { installRootOf } from "../bridge/install-lock-file.ts";
 import { createPrivateDir } from "../bridge/owner-only.ts";
 
 import type { Environment } from "./context.ts";
+import { coreRunning, type CoreTool } from "./dogr-running-cores.ts";
 import { envKey, findTool } from "./tools.ts";
 
 // The two seams every lifecycle verb reaches the outside world through: running a system tool, and
@@ -206,6 +207,8 @@ export interface Exec {
    */
   listProcesses(names: readonly string[], timeoutMs?: number): ProcessRow[] | null;
   kill(pid: number): void;
+  /** Dogr: whether the core `tool` talks to is running, found without starting it (dogr-running-cores.ts). */
+  coreRunning?(tool: CoreTool): Promise<boolean>;
 }
 
 /** {@link Exec.processLookup}'s answer. */
@@ -734,6 +737,7 @@ export function realExec(rawEnv: Environment, home: string, own: OwnCollieEnv | 
   const resolve = (tool: string): string | null => findTool(tool, env, home);
   return {
     which: resolve,
+    coreRunning: (tool) => coreRunning(env, tool), // Dogr
     capture(tool, args, timeoutMs, envAdd, envOverride) {
       const bin = resolve(tool);
       if (bin === null) return NOT_FOUND;

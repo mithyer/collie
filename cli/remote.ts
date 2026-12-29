@@ -35,6 +35,7 @@ import { EXIT, type Io } from "./io.ts";
 import { realLinkFs } from "./link.ts";
 import { ensureStore, parseCrewArgs, probeMembers, refuseCrewOnWindows, resolveSelfAddress, type CrewDeps } from "./crew.ts";
 import { candidateProbe, leadRoster, muxCandidateSources } from "./crew-delta.ts";
+import { onlyRunningCores } from "./dogr-running-cores.ts";
 import { explicitMux } from "./mux.ts";
 import { parseMuxProbe, type MuxProbeReport, type MuxProbeSighting } from "./mux-probe.ts";
 import { plainAdd, type AddEvent } from "./render.ts";
@@ -1274,7 +1275,7 @@ function candidateSources(deps: Wired, probe: HostProbe): readonly SourcedCandid
 
 /** List the candidates and take the operator's pick. */
 async function chooseCandidateHost(deps: Wired): Promise<Chosen> {
-  const probe = candidateProbe(deps, (line) => deps.io.err(line));
+  const probe = await onlyRunningCores(deps.exec, candidateProbe(deps, (line) => deps.io.err(line)));
   const rows = markCandidates(
     mergeCandidates(candidateSources(deps, probe), (target) => resolvedSshTarget(target, probe)),
     await leadRoster(deps, probe),

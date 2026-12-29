@@ -11,7 +11,7 @@ import { AuditLog } from "../bridge/audit.ts";
 import { ClientTokenStore, EMPTY_CLIENT_TOKENS, fileClientTokensIo, mintClientToken, writeClientTokensFile } from "../bridge/client-tokens.ts";
 import { loadConfig } from "../bridge/config.ts";
 import { member } from "../bridge/crew/fixtures.ts";
-import { WRITE_BUDGET_MS } from "../bridge/crew/peer-client.ts";
+import { CREATE_WRITE_BUDGET_MS, parseMuxReport, WRITE_BUDGET_MS } from "../bridge/crew/peer-client.ts";
 import { CrewLead as UpstreamLead } from "../bridge/crew/lead.ts";
 import { CrewRegistry } from "../bridge/crew/registry.ts";
 import { CLAIMS_SCHEMA } from "../bridge/dogr-commander.ts";
@@ -1475,4 +1475,219 @@ describe("a commander's conversation, after the stamp", () => {
     claimed = true;
     expect([gone.status, await gone.json()]).toEqual([502, { code: "unavailable" }]);
   }, 10_000);
+});
+
+describe("starting a commander, after the stamp", () => {
+  test("muxConfigBody publishes dogrCommander only when transport and capabilities are present, and crew hello keeps it", async () => {
+    // SAFETY: the stamped copy keeps the same exported types.
+    const { muxConfigBody, isTopologyWrite } = (await import(join(copy, "bridge/server.ts"))) as typeof import("../bridge/server.ts");
+    const supports = declareCapabilities({ supports: ["paneGrid", "typeText", "sendKeys", "createTab"], topologyLatency: { kind: "push" } });
+    const rpc = { dogrWorkspaceCall: (): Promise<JsonValue> => Promise.resolve({ version: 0, value: null }) };
+    const supported = muxConfigBody({ mux: "custom-a", capabilities: supports, ...rpc });
+    const noRpc = muxConfigBody({ mux: "custom-b", capabilities: supports });
+    const noTab = muxConfigBody({ mux: "custom-c", capabilities: declareCapabilities({ supports: ["paneGrid", "typeText", "sendKeys"], topologyLatency: { kind: "push" } }), ...rpc });
+    expect(supported.capabilities).toMatchObject({ dogrCommander: true });
+    expect(noRpc.capabilities).toMatchObject({ dogrCommander: false });
+    expect(noTab.capabilities).toMatchObject({ dogrCommander: false });
+    // `parseMuxReport` on the crew lead keeps extra boolean capability flags from the member's `/crew/v1/hello`.
+    const toJson = (value: object): JsonObject => JSON.parse(JSON.stringify(value)) as JsonObject;
+    expect(parseMuxReport({ protocol: 2, member: "mac", mux: toJson(supported) })?.capabilities).toMatchObject({ dogrCommander: true });
+    expect(parseMuxReport({ protocol: 2, member: "mac", mux: toJson(noRpc) })?.capabilities).toMatchObject({ dogrCommander: false });
+    // A forwarded start is treated as a topology write so the lead refreshes its sweep immediately.
+    expect(isTopologyWrite("/api/dogr/commander/start", "POST")).toBe(true);
+    expect(isTopologyWrite("/api/dogr/commander/start", "GET")).toBe(false);
+  });
+
+  test("crew forwarding classifies GET as read, POST as create-budget write with audit commander.start, and rejects other methods", async () => {
+    // SAFETY: as above.
+    const { apiPathFor, budgetOf, crewRouteFor, forwardAuditAction, forwardKind, forwardToPeer } =
+      (await import(join(copy, "bridge/crew/forward.ts"))) as typeof import("../bridge/crew/forward.ts");
+    expect(crewRouteFor("/api/dogr/commander/start", "GET")).toBe("dogr/commander/start");
+    expect(crewRouteFor("/api/dogr/commander/start", "POST")).toBe("dogr/commander/start");
+    expect(apiPathFor("dogr/commander/start", "GET")).toBe("/api/dogr/commander/start");
+    expect(apiPathFor("dogr/commander/start", "POST")).toBe("/api/dogr/commander/start");
+    for (const method of ["PUT", "DELETE", "HEAD", undefined]) {
+      expect(crewRouteFor("/api/dogr/commander/start", method)).toBeNull();
+      expect(apiPathFor("dogr/commander/start", method)).toBeNull();
+    }
+    expect(forwardKind("dogr/commander/start", "GET")).toBe("read");
+    expect(forwardKind("dogr/commander/start", "POST")).toBe("write");
+    expect(budgetOf("read", "dogr/commander/start")).toBeUndefined();
+    expect(budgetOf("write", "dogr/commander/start")).toBe(CREATE_WRITE_BUDGET_MS);
+    expect(forwardAuditAction("dogr/commander/start", "GET")).toBeNull();
+    expect(forwardAuditAction("dogr/commander/start", "POST")).toBe("commander.start");
+
+    // Timeout on the forwarded POST surfaces write_outcome_unknown and audits commander.start on the lead.
+    type Deps = Parameters<typeof forwardToPeer>[2];
+    const entries: Parameters<NonNullable<Deps["audit"]>>[0][] = [];
+    const seenBudgets: (number | undefined)[] = [];
+    const url = new URL("http://made.up/api/dogr/commander/start?host=laptop");
+    const deps = stub<Deps>({
+      link: stub<Deps["link"]>({ memberId: "laptop", address: "laptop.example:8787" }),
+      state: stub<Deps["state"]>({ memberId: "laptop", health: "reachable", lastSeenAt: 1 }),
+      maxUploadBytes: 1024,
+      audit: (entry) => void entries.push(entry),
+      transport: (_link, _route, _params, _init, budgetMs) => {
+        seenBudgets.push(budgetMs);
+        return Promise.resolve({ ok: false, state: "unreachable", timedOut: true, attempted: true, reason: "deadline", receivedAt: 1 });
+      },
+    });
+    const res = await forwardToPeer(new Request(url, { method: "POST", body: JSON.stringify({ workspaceId: "sp-1" }) }), url, deps);
+    expect(res.status).toBe(504);
+    expect(await res.json()).toMatchObject({ code: "write_outcome_unknown" });
+    expect(seenBudgets).toEqual([CREATE_WRITE_BUDGET_MS]);
+    expect(entries).toEqual([{ action: "commander.start", host: "laptop", outcome: "unknown", reason: "link_timeout", by: "lead" }]);
+  });
+
+  test("lead forwards GET and POST to member, enforces read-only 403 and blocks client tokens and door callers", async () => {
+    // SAFETY: as above.
+    const { startServer } = (await import(join(copy, "bridge/server.ts"))) as typeof import("../bridge/server.ts");
+    // SAFETY: as above.
+    const { CrewLead } = (await import(join(copy, "bridge/crew/lead.ts"))) as typeof import("../bridge/crew/lead.ts");
+    // SAFETY: as above.
+    const { markDoor, runAsDoor } = (await import(join(copy, "bridge/door/mark.ts"))) as typeof import("../bridge/door/mark.ts");
+    const scratch = mkdtempSync(join(tmpdir(), "dogr-start-crew-"));
+    const leadAudits: string[] = [];
+    const memberAudits: string[] = [];
+    const crossed: string[] = [];
+    let memberDispatch: (req: Request, url: URL) => Promise<Response> = () => Promise.reject(new Error("no crew surface"));
+    let throughDoor: (path: string, init?: RequestInit) => Promise<Response> = () => Promise.reject(new Error("no door"));
+    const pairing = new PairingStore(filePairingIo(scratch));
+    const phone = (await pairing.enrolApproved("phone")).token;
+    const programs: Record<string, string> = {};
+    let tokens = EMPTY_CLIENT_TOKENS;
+    const minted = mintClientToken(tokens, { name: "reader", level: "read", now: Date.now(), lifetimeMs: 86_400_000 });
+    if (!minted.ok) throw new Error(minted.reason);
+    tokens = minted.file;
+    programs.reader = minted.token;
+    writeClientTokensFile(scratch, tokens);
+
+    const cfg = { ...loadConfig({ HOME: scratch, COLLIE_STATE_DIR: scratch }), host: "127.0.0.1", port: 0 };
+    const memberCfg = { ...cfg, deviceHeader: "x-device", deviceAllowlist: ["phone"] };
+    const memberAdapter = {
+      mux: "herdr-core",
+      capabilities: declareCapabilities({ supports: ["paneGrid", "typeText", "sendKeys", "createTab"], topologyLatency: { kind: "push" } }),
+      listSessions: () => Promise.resolve(muxOk([])),
+      snapshot: () => Promise.resolve({ spaces: [], tabs: [], panes: [] }),
+      dogrWorkspaceCall: (method: "hello" | "doc.get" | "doc.set" | "terminal.list"): Promise<JsonValue> =>
+        Promise.resolve(method === "doc.get" ? { version: 0, value: null } : { terminals: [] }),
+    };
+    const parts = (): SessionParts => ({
+      herdr: stub<SessionParts["herdr"]>(memberAdapter),
+      engine: stub<SessionParts["engine"]>({
+        current: () => ({ agents: [], shellPanes: [], workspaces: [], tabs: [], bridge: "connected" }),
+        noteAttention: () => undefined,
+        pokeNow: () => undefined,
+        stop: () => undefined,
+      }),
+      poker: stub<SessionParts["poker"]>({ stop: () => undefined }),
+      notifications: stub<SessionParts["notifications"]>({ clearAll: () => undefined, applyPrefs: () => undefined }),
+    });
+    const registry = new SessionRegistry({ configRoot: scratch, primarySocketPath: join(scratch, "herdr.sock"), factory: parts, multiSession: false });
+    const memberServer = startServer({
+      cfg: memberCfg,
+      registry,
+      push: new Push(memberCfg),
+      snooze: new Snooze(memberCfg),
+      notifyPrefs: new NotifyPrefsStore(memberCfg),
+      updateMonitor: stub<UpdateMonitor>({}),
+      version: "1.0.0",
+      audit: new AuditLog((line) => void memberAudits.push(line)),
+      activity: new ActivityLedger(memberCfg),
+      crew: { mode: "peer", peerServesBrowser: false, conflict: null, trickReads: false },
+      pairing,
+      crewRouter: ({ dispatch }) => {
+        if (dispatch !== undefined) memberDispatch = (req, url) => dispatch(req, url, "desk");
+        return () => Promise.resolve(null);
+      },
+    });
+    const hop = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch: (req) => {
+        const url = new URL(req.url);
+        crossed.push(`${req.method} ${url.pathname}`);
+        return memberDispatch(req, url);
+      },
+    });
+    const crewLead = new CrewLead({
+      log: () => undefined,
+      registry: new CrewRegistry({ sessions: { get: () => undefined }, self: "desk", members: () => [member({ memberId: "laptop" })] }),
+      snapshot: () => Promise.resolve({ ok: true, value: { sessions: [], agents: [], shellPanes: [] }, status: 200, member: null, receivedAt: Date.now(), date: null }),
+      proxy: async (_link, route, params, init) => {
+        const url = new URL(`http://127.0.0.1:${String(hop.port)}/api/${route}`);
+        for (const [k, v] of Object.entries(params ?? {})) if (v !== undefined) url.searchParams.set(k, String(v));
+        const value = await fetch(url, { method: init.method ?? "GET", headers: new Headers(init.headers), body: init.body ?? null });
+        return { ok: true, value, status: value.status, member: "laptop", receivedAt: Date.now(), date: null };
+      },
+      self: { id: "desk", name: "desk" },
+      maxUploadBytes: 1024,
+    });
+    await crewLead.sweep();
+    const leadServer = startServer({
+      cfg: memberCfg,
+      registry,
+      push: new Push(memberCfg),
+      snooze: new Snooze(memberCfg),
+      notifyPrefs: new NotifyPrefsStore(memberCfg),
+      updateMonitor: stub<UpdateMonitor>({}),
+      version: "1.0.0",
+      audit: new AuditLog((line) => void leadAudits.push(line)),
+      activity: new ActivityLedger(memberCfg),
+      crew: { mode: "lead", peerServesBrowser: false, conflict: null, trickReads: false },
+      crewRouter: () => () => Promise.resolve(null),
+      crewLead,
+      pairing,
+      clients: new ClientTokenStore(fileClientTokensIo(scratch)),
+      door: {
+        instance: "made-up",
+        ready: (handler) => {
+          throughDoor = async (path, init) => {
+            const caller = { label: "made up", pid: 1, uid: 1, startTime: 1, exe: null, argv0: null };
+            const req = new Request(`http://door${path}`, init);
+            markDoor(req, caller);
+            return runAsDoor(caller, () => handler(req));
+          };
+        },
+      },
+    });
+    const base = `http://127.0.0.1:${String(leadServer.port)}/api/dogr/commander/start`;
+    try {
+      // Read-only device gets GET through to the member, and is stopped with 403 before the hop on POST.
+      const roGet = await fetch(`${base}?workspace=sp-missing&host=laptop`, { headers: { authorization: `Bearer ${phone}`, "x-device": "tablet" } });
+      expect([roGet.status, await roGet.json()]).toEqual([200, { ok: false, status: "ineligible", reason: "workspace_gone" }]);
+      expect(crossed).toEqual(["GET /api/dogr/commander/start"]);
+
+      const roPost = await fetch(`${base}?host=laptop`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${phone}`, "x-device": "tablet", "content-type": "application/json" },
+        body: JSON.stringify({ workspaceId: "sp-missing" }),
+      });
+      expect(roPost.status).toBe(403);
+      expect(crossed).toEqual(["GET /api/dogr/commander/start"]);
+
+      // Authorized phone POST crosses the link and reaches the member handler (404 workspace_gone) with lead audit recorded.
+      const rwPost = await fetch(`${base}?host=laptop`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${phone}`, "x-device": "phone", "content-type": "application/json" },
+        body: JSON.stringify({ workspaceId: "sp-missing" }),
+      });
+      expect([rwPost.status, await rwPost.json()]).toEqual([404, { ok: false, status: "ineligible", reason: "workspace_gone" }]);
+      expect(crossed).toEqual(["GET /api/dogr/commander/start", "POST /api/dogr/commander/start"]);
+      expect(leadAudits.some((line) => line.includes('"action":"commander.start"'))).toBe(true);
+
+      // Client token and door caller are rejected before reaching the member.
+      const clientRes = await fetch(`${base}?workspace=sp-missing&host=laptop`, { headers: { authorization: `Bearer ${programs.reader}` } });
+      expect(clientRes.status).toBe(403);
+      const doorRes = await throughDoor("/api/dogr/commander/start?workspace=sp-missing&host=laptop");
+      expect(doorRes.status).toBe(404);
+      expect(crossed).toHaveLength(2);
+      expect(memberAudits).toHaveLength(0);
+    } finally {
+      void memberServer.stop(true);
+      void leadServer.stop(true);
+      void hop.stop(true);
+      rmSync(scratch, { recursive: true, force: true });
+    }
+  });
 });

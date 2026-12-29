@@ -267,12 +267,45 @@ import { dogrCommanderChat } from "./dogr-commander-chat.ts";
 import { saysPerson } from "./dogr-commander-reader.ts";
 import { dogrCommanderReplyRoute } from "./dogr-commander-reply-route.ts";
 import { dogrCommanderAskRoute, dogrCommandersRoute } from "./dogr-commander-route.ts";
+import { withCommanderCapability } from "./dogr-commander-start.ts";
+import { dogrCommanderStartGet, dogrCommanderStartPost } from "./dogr-commander-start-route.ts";
+import type { DogrWorkspaceRPC } from "./dogr-workspaces-rpc.ts";
 ${importAnchor}`,
+    file,
+  );
+  const topology = replaceOnce(
+    imported,
+    'const TOPOLOGY_CREATES: ReadonlySet<string> = new Set(["/api/launch", "/api/workspace", "/api/tab", "/api/worktree"]);',
+    `// Dogr commander: starting one creates a tab on a member, so the lead sweeps right after.
+const TOPOLOGY_CREATES: ReadonlySet<string> = new Set(["/api/launch", "/api/workspace", "/api/tab", "/api/worktree", "/api/dogr/commander/start"]);`,
+    file,
+  );
+  const capability = replaceOnce(
+    topology,
+    "    capabilities: { ...decl.supports },",
+    `    // Dogr commander: declare start support from transport and capabilities, never from the multiplexer name.
+    capabilities: withCommanderCapability(decl.supports, mux),`,
+    file,
+  );
+  const publication = replaceOnce(
+    capability,
+    `interface MuxPublication {
+  readonly mux: string;
+  readonly capabilities: MuxCapabilityDeclaration;
+  readonly logo?: string;
+}`,
+    `interface MuxPublication {
+  readonly mux: string;
+  readonly capabilities: MuxCapabilityDeclaration;
+  readonly logo?: string;
+  // Dogr commander: optional transport carried by adapters for the capability flag.
+  readonly dogrWorkspaceCall?: DogrWorkspaceRPC["dogrWorkspaceCall"];
+}`,
     file,
   );
   const routeAnchor = "    // ── Structural creates: new tab / new space (each opens a fresh shell pane) ──";
   return replaceOnce(
-    stampCommanderChat(stampCommanderRules(stampCommanderReply(imported, file), file), file),
+    stampCommanderChat(stampCommanderRules(stampCommanderReply(publication, file), file), file),
     routeAnchor,
     `    // Dogr commander: which spaces have one and which panes it directs; read only, also across a crew link.
     if (pathname === "/api/dogr/commanders" && req.method === "GET") {
@@ -281,6 +314,28 @@ ${importAnchor}`,
       const resolved = await caller.resolve();
       if (resolved instanceof Response) return resolved;
       return dogrCommandersRoute(resolved.herdr, cfg.redact);
+    }
+    // Dogr commander: whether a workspace can start one and what prerequisites are missing; read only, also across a crew link.
+    if (pathname === "/api/dogr/commander/start" && req.method === "GET") {
+      const denied = caller.gate("read");
+      if (denied) return denied;
+      const resolved = await caller.resolve();
+      if (resolved instanceof Response) return resolved;
+      return dogrCommanderStartGet(resolved.herdr, url.searchParams.get("workspace"));
+    }
+    // Dogr commander: opens a shell tab in the workspace and runs dgrm; requires write access, also across a crew link.
+    if (pathname === "/api/dogr/commander/start" && req.method === "POST") {
+      const denied = caller.gate("write");
+      if (denied) return denied;
+      const resolved = await caller.resolve();
+      if (resolved instanceof Response) return resolved;
+      return dogrCommanderStartPost(
+        resolved.herdr,
+        resolved.engine,
+        req,
+        { audit: caller.audit, device: caller.device(), session: resolved.name },
+        { receipts: launchReceipts, typeIntoFreshShell, sendReplySteps, awaitPaneReady, settleTopology },
+      );
     }
     // Dogr commander: the question that is open in one of them, by its pane.
     if (pathname === "/api/dogr/commander/ask" && req.method === "GET") {
@@ -373,8 +428,8 @@ export function stampCommanderForward(source: string): string {
     source,
     "  /^accounts$/,\n];",
     `  /^accounts$/,
-  // Dogr commander: the member's own commanders, and what one of them asks. A member without the route answers 404, which the app reads as "not supported".
-  /^dogr\\/(?:commanders|commander\\/ask)$/,
+  // Dogr commander: the member's own commanders, what one asks, and whether/how to start one. A member without the route answers 404.
+  /^dogr\\/(?:commanders|commander\\/(?:ask|start))$/,
 ];`,
     file,
   );
@@ -382,24 +437,33 @@ export function stampCommanderForward(source: string): string {
     listed,
     "  if (FORWARDABLE.some((re) => re.test(route))) return true;",
     `  if (FORWARDABLE.some((re) => re.test(route))) return true;
-  // Dogr commander: an answer to what one of the member's commanders asks. No other method crosses on that route.
-  if (method === "POST" && route === "dogr/commander/ask") return true;`,
+  // Dogr commander: an answer to a commander's question, and starting one. No other method crosses on those routes.
+  if (method === "POST" && route === "dogr/commander/ask") return true;
+  if (method === "POST" && route === "dogr/commander/start") return true;`,
     file,
   );
   const judged = replaceOnce(
     crossing,
     '  if (route === "accounts") return "read";',
     `  if (route === "accounts") return "read";
-  // Dogr commander: neither read changes anything on the member; an answer does.
-  if (route === "dogr/commanders" || (route === "dogr/commander/ask" && method === "GET")) return "read";`,
+  // Dogr commander: reads change nothing on the member; answers and starts do.
+  if (route === "dogr/commanders" || ((route === "dogr/commander/ask" || route === "dogr/commander/start") && method === "GET")) return "read";`,
+    file,
+  );
+  const budgeted = replaceOnce(
+    judged,
+    'const CREATE_ROUTES: ReadonlySet<string> = new Set(["launch", "tab", "workspace"]);',
+    `// Dogr commander: starting one opens a tab and waits for a shell prompt, so it gets the create write budget.
+const CREATE_ROUTES: ReadonlySet<string> = new Set(["launch", "tab", "workspace", "dogr/commander/start"]);`,
     file,
   );
   const audited = replaceOnce(
-    judged,
+    budgeted,
     '  if (route === "accounts") return null;',
     `  if (route === "accounts") return null;
-  // Dogr commander: the member writes the same name for an answer (bridge/dogr-commander-reply-route.ts); a look at the question is a read.
-  if (route === "dogr/commander/ask") return method === "GET" ? null : "commander.answer";`,
+  // Dogr commander: the member writes the same names for an answer and a start; the GET reads are not audited.
+  if (route === "dogr/commander/ask") return method === "GET" ? null : "commander.answer";
+  if (route === "dogr/commander/start") return method === "GET" ? null : "commander.start";`,
     file,
   );
   const named = replaceOnce(

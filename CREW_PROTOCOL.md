@@ -1831,6 +1831,11 @@ prevents (`web/src/lib/api.ts:201-203`).
   A client that reads it scopes `workspaces` metadata and `tabs` ranking strictly to that session so
   another session's panes do not inherit its tab ranks or worktree folding. `CREW_PROTOCOL_VERSION`
   stays `2`.
+- **A `ServerSummary` may carry `bridge` and `muxFault`** (Dogr; additive-optional, §7.1, added
+  2026-12-29): whether that machine reaches its own multiplexer, in the words of the snapshot's own two
+  fields. The lead states its own; a member's come off its last `snapshot` answer, which has always held
+  them. Absent when the member is not reachable or sent none, and from every lead that predates them. The
+  top-level `bridge` stays the lead's alone. `CREW_PROTOCOL_VERSION` stays `2`.
 
 **The merged `agents` and `shellPanes` run in place order, never by status.** The lead's panes come
 first, then each peer's in member-id order. Inside one machine the order is session (when widened,

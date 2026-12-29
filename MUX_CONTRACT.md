@@ -422,6 +422,8 @@ fix is one additive-optional per-host field under CREW_PROTOCOL.md §7.1 — nev
 because the adapter already answers correctly and already says so on its own machine. The zellij leg
 repeated it by deleting the peer's zellij session: the peer's own bridge went unreachable in one
 sweep and the lead's host row still read healthy over five stale panes.
+**Dogr builds close it on the wire** (2026-12-29): the row carries `bridge` and `muxFault`
+(CREW_PROTOCOL.md §9.2). Collie's own web page does not draw them yet.
 
 **A forwarded WRITE used to get the lead's POLL budget, and a mux whose verbs are processes does not
 always fit in it. Closed on 2026-09-08.** Measured on the zellij peer: `POST /api/launch?host=<member>` answered

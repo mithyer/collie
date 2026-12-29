@@ -3778,7 +3778,7 @@ describe("the merged snapshot — an unreachable peer degrades its entry, never 
     const merged = lead.merge(snapshotSource(), NARROW_PLAN);
     expect(merged.bridge).toBe("connected");
     expect(merged.servers).toEqual([
-      { id: "desk", name: "the herd", isLead: true, reachable: true, protocol: "ok", lastSeenAt: expect.any(Number) },
+      { id: "desk", name: "the herd", isLead: true, reachable: true, protocol: "ok", lastSeenAt: expect.any(Number), bridge: "connected" },
       // One refused connection is well inside the retry budget, so the lead says it is reconnecting
       // rather than asking the operator for anything (§10.2's presentation split, M22/05).
       {

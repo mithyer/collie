@@ -9,6 +9,7 @@ import { STATUS_RANK } from "../types.ts";
 import { cleanSuggestions, isSuggestionSource, settleSuggestions } from "../suggestions.ts";
 import type { PaneWire, ServerSummary, SessionSummary, SnapshotResponse, Suggestion, TabView, WorkspaceView } from "../types.ts";
 import { INSTANCE_TOKEN } from "../walky/address.ts";
+import { backendStatusOf, stampBackend, type BackendStatus } from "./dogr-member-backend.ts";
 import type { PeerState } from "./registry.ts";
 
 // The ONE place the lead re-serialises (CREW_PROTOCOL.md §9.2). Everything else a crew link carries
@@ -59,6 +60,8 @@ export interface PeerSnapshotBody {
   readonly shellPanes: readonly PaneWire[];
   readonly workspaces: readonly WorkspaceView[];
   readonly tabs: readonly TabView[];
+  /** Dogr: the member's word on its own multiplexer (dogr-member-backend.ts). Absent when it sent none. */
+  readonly backend?: BackendStatus | undefined;
 }
 
 /**
@@ -84,6 +87,8 @@ export type PeerSnapshotWire = {
   shellPanes?: unknown;
   workspaces?: unknown;
   tabs?: unknown;
+  bridge?: unknown;
+  muxFault?: unknown;
 };
 
 /**
@@ -123,6 +128,7 @@ export function parsePeerSnapshot(
     shellPanes.filter(isPaneWire).slice(0, MAX_PEER_PANES).map((p) => untagPane(p, linkHost)),
   ]);
   return {
+    backend: backendStatusOf(value), // Dogr
     sessions: sessions.filter(isSessionSummary).slice(0, MAX_PEER_SESSIONS).map(untagSession),
     agents: peerAgents ?? [],
     shellPanes: peerShells ?? [],
@@ -337,6 +343,7 @@ export function serverSummaryFor(c: PeerContribution): ServerSummary {
   if (c.state.host !== undefined) summary.host = c.state.host;
   // Issue #785: which non-primary session's `workspaces` and `tabs` this snapshot carries for this member.
   if (c.tabsSession !== undefined) summary.topologySession = c.tabsSession;
+  stampBackend(summary, c.body?.backend); // Dogr
   return summary;
 }
 
@@ -378,6 +385,7 @@ export function mergeSnapshot(local: SnapshotResponse, ctx: MergeContext): Snaps
   if (ctx.selfTabsSession !== undefined && ctx.selfTabsSession !== localPrimary) {
     leadEntry.topologySession = ctx.selfTabsSession;
   }
+  stampBackend(leadEntry, backendStatusOf(local)); // Dogr
   const servers: ServerSummary[] = [leadEntry, ...peers.map(serverSummaryFor)];
 
   const sessions: SessionSummary[] = [

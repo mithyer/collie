@@ -1247,6 +1247,13 @@ export interface ServerSummary {
    */
   topologySession?: string;
   /**
+   * Dogr: whether THIS member reaches its own multiplexer, and why not, as {@link SnapshotResponse.bridge}
+   * and `muxFault` say it for the collie that answers. Absent when it is not reachable, when the member
+   * never said, or from a lead that predates the fields (bridge/crew/dogr-member-backend.ts).
+   */
+  bridge?: BridgeStatus;
+  muxFault?: MuxFault;
+  /**
    * Epoch ms, **stamped by the lead on receipt — never the peer's clock** (§10.2). The client
    * derives "stale since …" from it (stale once older than 3 × pollMs or 15 s, whichever is first);
    * `0` means this member has never answered.

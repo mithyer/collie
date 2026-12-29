@@ -1,7 +1,7 @@
 // Scripted route tests only: no real core, shell, dgrm or pi is started.
 import { describe, expect, test } from "bun:test";
 import { CLAIMS_SCHEMA } from "./dogr-commander.ts";
-import { dogrCommanderStartGet, dogrCommanderStartPost, type CommanderStartAdapter, type CommanderStartDeps } from "./dogr-commander-start-route.ts";
+import { dogrCommanderStartGet, dogrCommanderStartPost, STARTING_GRACE_MS, type CommanderStartAdapter, type CommanderStartDeps } from "./dogr-commander-start-route.ts";
 import type { CommanderToolchain } from "./dogr-commander-start.ts";
 import type { JsonObject, JsonValue } from "./json.ts";
 import { isUnsettled, type LaunchEntry, type LaunchAnswer, type LaunchReceiptSurface } from "./launch-receipts.ts";
@@ -321,5 +321,129 @@ describe("POST /api/dogr/commander/start", () => {
     const text = await res.text();
     expect([res.status, JSON.parse(text)]).toEqual([502, { ok: false, code: "create_failed" }]);
     expect(text).not.toContain(SECRET_PATH);
+  });
+
+  test("serializes concurrent starts from different requestIds for one workspace", async () => {
+    const reqB = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    let creates = 0;
+    const rig = makeAdapter({
+      createTab: async () => {
+        creates += 1;
+        await gate;
+        return muxOk({ paneId: "t2", spaceId: "sp-1", spaceLabel: "App", tabId: "tb-2", cwd: SECRET_PATH });
+      },
+    });
+    const h = makeDeps();
+    const p1 = dogrCommanderStartPost(rig.adapter, h.engine, post({ workspaceId: "sp-1", requestId: REQ_ID }), h.caller, h.deps);
+    const p2 = dogrCommanderStartPost(rig.adapter, h.engine, post({ workspaceId: "sp-1", requestId: reqB }), h.caller, h.deps);
+    await Promise.resolve();
+    release();
+    const [r1, r2] = await Promise.all([p1, p2]);
+    expect(creates).toBe(1);
+    expect([r1.status, await r1.json()]).toEqual([
+      200,
+      { ok: true, alreadyRunning: false, pane: { paneId: "t2", workspaceId: "sp-1", workspaceLabel: "App", tabId: "tb-2" } },
+    ]);
+    expect([r2.status, await r2.json()]).toEqual([200, { ok: true, alreadyRunning: true, paneId: "t2" }]);
+  });
+
+  test("blocks duplicate starts during the boot grace window and clears when pane disappears or grace expires", async () => {
+    let time = 1_000;
+    let paneAlive = false;
+    const reqB = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
+    const rig = makeAdapter({
+      snapshot: () =>
+        Promise.resolve({
+          spaces: [{ spaceId: "sp-1", number: 1, label: "App", focused: false, activeTabId: "tb-1", tabCount: 1, paneCount: paneAlive ? 2 : 1 }],
+          tabs: [],
+          panes: paneAlive
+            ? [{ paneId: "t2", spaceId: "sp-1", spaceLabel: "App", spaceNumber: 1, tabId: "tb-2", cwd: SECRET_PATH, focused: false, alive: true, agent: "shell", status: "unknown" as const }]
+            : [],
+        }),
+      createTab: () => {
+        paneAlive = true;
+        return Promise.resolve(muxOk({ paneId: "t2", spaceId: "sp-1", spaceLabel: "App", tabId: "tb-2", cwd: SECRET_PATH }));
+      },
+    });
+    const h = makeDeps({ now: () => time });
+    const first = await dogrCommanderStartPost(rig.adapter, h.engine, post({ workspaceId: "sp-1", requestId: REQ_ID }), h.caller, h.deps);
+    expect(first.status).toBe(200);
+
+    // Before dgrm writes its claim, both GET and a new POST see already_running for t2.
+    const statusDuringBoot = await dogrCommanderStartGet(rig.adapter, "sp-1", () => Promise.resolve(READY_TOOLCHAIN), { now: () => time });
+    expect([statusDuringBoot.status, await statusDuringBoot.json()]).toEqual([200, { ok: true, status: "already_running", paneId: "t2" }]);
+    const second = await dogrCommanderStartPost(rig.adapter, h.engine, post({ workspaceId: "sp-1", requestId: reqB }), h.caller, h.deps);
+    expect([second.status, await second.json()]).toEqual([200, { ok: true, alreadyRunning: true, paneId: "t2" }]);
+
+    // After the grace expires, starting is allowed again.
+    time += STARTING_GRACE_MS;
+    const afterGrace = await dogrCommanderStartGet(rig.adapter, "sp-1", () => Promise.resolve(READY_TOOLCHAIN), { now: () => time });
+    expect([afterGrace.status, await afterGrace.json()]).toMatchObject([200, { ok: true, status: "ready" }]);
+
+    // And if a kept pane disappears before the grace expires, it clears immediately.
+    const third = await dogrCommanderStartPost(rig.adapter, h.engine, post({ workspaceId: "sp-1", requestId: reqB }), h.caller, h.deps);
+    expect(third.status).toBe(200);
+    paneAlive = false;
+    const afterClose = await dogrCommanderStartGet(rig.adapter, "sp-1", () => Promise.resolve(READY_TOOLCHAIN), { now: () => time });
+    expect([afterClose.status, await afterClose.json()]).toMatchObject([200, { ok: true, status: "ready" }]);
+  });
+
+  test("recovers from an unknown receipt by answering alreadyRunning once the kept pane exists", async () => {
+    let time = 1_000;
+    let creates = 0;
+    let paneAlive = false;
+    const rig = makeAdapter({
+      snapshot: () =>
+        Promise.resolve({
+          spaces: [{ spaceId: "sp-1", number: 1, label: "App", focused: false, activeTabId: "tb-1", tabCount: 1, paneCount: paneAlive ? 2 : 1 }],
+          tabs: [],
+          panes: paneAlive
+            ? [{ paneId: "t2", spaceId: "sp-1", spaceLabel: "App", spaceNumber: 1, tabId: "tb-2", cwd: SECRET_PATH, focused: false, alive: true, agent: "shell", status: "unknown" as const }]
+            : [],
+        }),
+      createTab: () => {
+        creates += 1;
+        paneAlive = true;
+        return Promise.resolve(muxOk({ paneId: "t2", spaceId: "sp-1", spaceLabel: "App", tabId: "tb-2", cwd: SECRET_PATH }));
+      },
+    });
+    const h = makeDeps({
+      now: () => time,
+      typeIntoFreshShell: () => Promise.resolve({ ok: false, textDelivered: true, code: "keys.unconfirmed", error: SECRET_PATH } as ReplyOutcome),
+    });
+    const first = await dogrCommanderStartPost(rig.adapter, h.engine, post({ workspaceId: "sp-1", requestId: REQ_ID }), h.caller, h.deps);
+    expect(first.status).toBe(504);
+    expect(creates).toBe(1);
+
+    // Retrying the same requestId and calling GET both resolve to alreadyRunning t2 without opening a second tab.
+    const status = await dogrCommanderStartGet(rig.adapter, "sp-1", () => Promise.resolve(READY_TOOLCHAIN), { now: () => time });
+    expect([status.status, await status.json()]).toEqual([200, { ok: true, status: "already_running", paneId: "t2" }]);
+    const retry = await dogrCommanderStartPost(rig.adapter, h.engine, post({ workspaceId: "sp-1", requestId: REQ_ID }), h.caller, h.deps);
+    expect([retry.status, await retry.json()]).toEqual([200, { ok: true, alreadyRunning: true, paneId: "t2" }]);
+    expect(creates).toBe(1);
+
+    // Once the pane is gone and unknown receipt still remains, retry stays 504 instead of silently creating a second tab.
+    paneAlive = false;
+    const stillUnknown = await dogrCommanderStartPost(rig.adapter, h.engine, post({ workspaceId: "sp-1", requestId: REQ_ID }), h.caller, h.deps);
+    expect(stillUnknown.status).toBe(504);
+    expect(creates).toBe(1);
+  });
+
+  test("GET returns check_failed cleanly when probing exceeds its deadline", async () => {
+    const rig = makeAdapter();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const res = await dogrCommanderStartGet(
+      rig.adapter,
+      "sp-1",
+      () =>
+        new Promise<CommanderToolchain>((resolve) => {
+          timer = setTimeout(() => resolve(READY_TOOLCHAIN), 5_000);
+        }),
+      { deadlineMs: 25 },
+    );
+    if (timer !== undefined) clearTimeout(timer);
+    expect([res.status, await res.json()]).toEqual([200, { ok: false, status: "check_failed", missing: [], versions: {} }]);
   });
 });

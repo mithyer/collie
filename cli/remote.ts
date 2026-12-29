@@ -1275,7 +1275,7 @@ function candidateSources(deps: Wired, probe: HostProbe): readonly SourcedCandid
 
 /** List the candidates and take the operator's pick. */
 async function chooseCandidateHost(deps: Wired): Promise<Chosen> {
-  const probe = await onlyRunningCores(deps.exec, candidateProbe(deps, (line) => deps.io.err(line)));
+  const probe = await onlyRunningCores(deps.exec, candidateProbe(deps, (line) => deps.io.err(line))); // Dogr: onlyRunningCores
   const rows = markCandidates(
     mergeCandidates(candidateSources(deps, probe), (target) => resolvedSshTarget(target, probe)),
     await leadRoster(deps, probe),

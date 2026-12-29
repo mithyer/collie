@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:net";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 
 import { leadStore } from "../bridge/crew/fixtures.ts";
 import { serializeTrustStore, TrustStore } from "../bridge/crew/trust-store.ts";
@@ -71,9 +71,41 @@ describe.skipIf(process.platform === "win32")("socketAnswers", () => {
 describe.skipIf(process.platform === "win32")("coreRunning", () => {
   test("each tool is judged by its own socket", async () => {
     await listen("dgrn.sock");
-    expect(await coreRunning(env(), "hc")).toBe(false);
-    expect(await coreRunning(env(), "dgrn")).toBe(true);
+    expect(await coreRunning(env(), "hc", dir)).toBe(false);
+    expect(await coreRunning(env(), "dgrn", dir)).toBe(true);
   });
+
+  // Only on systems where the default socket falls back to `${home}/.local/state` (macOS, or Linux without `/run/user/<uid>`).
+  test.skipIf(existsSync(`/run/user/${String(process.getuid?.() ?? 0)}`))(
+    "uses the environment's HOME rather than the process's own home",
+    async () => {
+      const procHome = join(dir, "p");
+      const childHome = join(dir, "c");
+      const childHc = join(childHome, ".local/state/herdr-core/default/default.sock");
+      const procDgrn = join(procHome, ".local/state/dogr-backend/default/default.sock");
+      mkdirSync(dirname(childHc), { recursive: true });
+      mkdirSync(dirname(procDgrn), { recursive: true });
+      // `childHome` has a running `hc` and a stopped `dgrn`; `procHome` has the opposite.
+      const hcSrv = createServer((socket) => socket.destroy());
+      const dgrnSrv = createServer((socket) => socket.destroy());
+      servers.push(hcSrv, dgrnSrv);
+      await new Promise<void>((resolve) => hcSrv.listen(childHc, resolve));
+      await new Promise<void>((resolve) => dgrnSrv.listen(procDgrn, resolve));
+
+      // Run in a child with HOME=procHome so neither side can ever touch the real user's home.
+      // Pass procHome as realExec's `home`, as contextExec does when `.env` overrides `ctx.env.HOME` while `ctx.home` stays the process home.
+      const script = [
+        `import { realExec } from ${JSON.stringify(join(import.meta.dir, "sys.ts"))};`,
+        `const exec = realExec({ PATH: ${JSON.stringify(`${dir}:/usr/bin:/bin`)}, HOME: ${JSON.stringify(childHome)} }, ${JSON.stringify(procHome)});`,
+        `console.log(JSON.stringify({ hc: await exec.coreRunning!("hc"), dgrn: await exec.coreRunning!("dgrn") }));`,
+      ].join("\n");
+      const r = Bun.spawnSync([process.execPath, "-e", script], {
+        env: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: procHome },
+      });
+      expect(r.exitCode).toBe(0);
+      expect(JSON.parse(r.stdout.toString())).toEqual({ hc: true, dgrn: false });
+    },
+  );
 });
 
 describe.skipIf(process.platform === "win32")("onlyRunningCores", () => {

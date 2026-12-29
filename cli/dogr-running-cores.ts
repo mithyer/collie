@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import { connect } from "node:net";
 
 import { DOGR_BACKEND_BIN, defaultDgrnSocket } from "../bridge/mux/dogr-backend/socket.ts";
@@ -53,14 +54,19 @@ export function socketAnswers(path: string): Promise<boolean> {
 
 /**
  * Whether the core a command would talk to is running.
- * @param env The environment the command is run with: it names the session and the socket.
+ *
+ * The command looks for its socket under the `HOME` it is run with. That is not always this process's own
+ * home: a second instance may set `HOME` in its `.env`, so `env.HOME` wins and `home` is only the fallback.
+ * @param env The environment the command is run with: it names the session, the socket and the home.
  * @param tool The command.
+ * @param home The home to use when `env` has no `HOME`, or an empty one.
  * @returns True when its core accepts a connection.
  */
 // TEST:dogr-running-cores.test.ts[coreRunning]
-export function coreRunning(env: Readonly<Record<string, string | undefined>>, tool: CoreTool): Promise<boolean> {
+export function coreRunning(env: Readonly<Record<string, string | undefined>>, tool: CoreTool, home: string): Promise<boolean> {
   const uid = process.getuid?.() ?? 0;
-  return socketAnswers(tool === "hc" ? defaultHcSocket(env, uid) : defaultDgrnSocket(env, uid));
+  const childHome = env.HOME || home;
+  return socketAnswers(tool === "hc" ? defaultHcSocket(env, uid, existsSync, childHome) : defaultDgrnSocket(env, uid, existsSync, childHome));
 }
 
 /**

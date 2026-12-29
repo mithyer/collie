@@ -66,8 +66,10 @@ describe("mergeSnapshot: every row says its own backend status", () => {
 
   test("a member out of reach gets no field: its last answer is no longer known to be true", () => {
     for (const health of ["unreachable", "incompatible"] as const) {
-      const { row } = merged(snapshot({}), snapshot({}), health);
-      expect(row.reachable && "bridge" in row).toBe(false);
+      const { row } = merged(snapshot({}), snapshot({ bridge: "disconnected", muxFault: "token-refused" }), health);
+      expect(row.reachable).toBe(false);
+      expect("bridge" in row).toBe(false);
+      expect("muxFault" in row).toBe(false);
     }
   });
 });

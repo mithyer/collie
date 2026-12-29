@@ -737,7 +737,7 @@ export function realExec(rawEnv: Environment, home: string, own: OwnCollieEnv | 
   const resolve = (tool: string): string | null => findTool(tool, env, home);
   return {
     which: resolve,
-    coreRunning: (tool) => coreRunning(env, tool), // Dogr
+    coreRunning: (tool) => coreRunning(env, tool, home), // Dogr
     capture(tool, args, timeoutMs, envAdd, envOverride) {
       const bin = resolve(tool);
       if (bin === null) return NOT_FOUND;

@@ -87,8 +87,8 @@ export type PeerSnapshotWire = {
   shellPanes?: unknown;
   workspaces?: unknown;
   tabs?: unknown;
-  bridge?: unknown;
-  muxFault?: unknown;
+  bridge?: unknown; // Dogr
+  muxFault?: unknown; // Dogr
 };
 
 /**

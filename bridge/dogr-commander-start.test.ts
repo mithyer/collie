@@ -76,7 +76,6 @@ function harness(opts: {
     [`${PI_NODE} --version`]: ok("v22.20.0\n"),
     [`${PI} --version`]: ok(`${OLDEST_PI}\n`),
     [`${DGRM} --version`]: ok(`dgrm ${OLDEST_DGRM}\n`),
-    [`${DGRM} --check`]: ok(""),
     ...opts.runs,
   };
   const probe = createCommanderProbe({
@@ -134,7 +133,7 @@ describe("toolchain probe", () => {
     });
     expect(JSON.stringify(toolchainToWire(result))).not.toContain(FAKE_HOME);
     expect(JSON.stringify(toolchainToWire(result))).not.toContain("startCommand");
-    expect(calls.length).toBe(4);
+    expect(calls.length).toBe(3);
   });
 
   test("plain dgrm when everything is already on login PATH", async () => {
@@ -159,7 +158,7 @@ describe("toolchain probe", () => {
     expect(result.versions.node).toBe("22.21.0");
     expect(result.startCommand).toBe(`sh -c 'PATH="\${XDG_DATA_HOME:-$HOME/.local/share}/pi-node/current/bin:$PATH:$HOME/.local/bin" exec dgrm'`);
     expect(JSON.stringify(toolchainToWire(result))).not.toContain("/custom/data");
-    expect(calls.length).toBe(5);
+    expect(calls.length).toBe(4);
   });
 
   test("reports all missing prerequisites without leaking paths or env overrides", async () => {
@@ -200,33 +199,34 @@ describe("toolchain probe", () => {
     });
   });
 
-  test("maps dgrm --check failure or timeout to check_failed without stderr", async () => {
-    const fail = harness({ runs: { [`${DGRM} --check`]: { out: "", err: "SECRET=/Users/me/key", code: 1 } } });
+  test("maps a failed or timed out version check to check_failed without stderr", async () => {
+    const fail = harness({ runs: { [`${DGRM} --version`]: { out: "", err: "SECRET=/Users/me/key", code: 1 } } });
     const wire = toolchainToWire(await fail.probe());
-    expect(wire).toEqual({
-      ok: false,
-      status: "check_failed",
-      missing: [],
-      versions: { node: OLDEST_NODE, pi: OLDEST_PI, dgrm: OLDEST_DGRM },
-    });
+    expect(wire).toEqual({ ok: false, status: "check_failed", missing: [], versions: { node: OLDEST_NODE, pi: OLDEST_PI } });
     expect(JSON.stringify(wire)).not.toContain("SECRET");
     expect(JSON.stringify(wire)).not.toContain("/Users/me");
 
-    const timeout = harness({ runs: { [`${DGRM} --check`]: { out: "", err: "", code: null } } });
+    const timeout = harness({ runs: { [`${DGRM} --version`]: { out: "", err: "", code: null } } });
     expect(toolchainToWire(await timeout.probe()).status).toBe("check_failed");
+  });
+
+  test("never runs dgrm --check, so a slow or failing one does not matter", async () => {
+    const { probe, calls } = harness({ runs: { [`${DGRM} --check`]: { out: "", err: "", code: null } } });
+    expect((await probe()).ok).toBe(true);
+    expect(calls.map(({ argv }) => argv.slice(1))).toEqual([["--version"], ["--version"], ["--version"]]);
   });
 
   test("caches ready probes for 60s and failed probes for 10s", async () => {
     const ready = harness({});
     await ready.probe();
     await ready.probe();
-    expect(ready.calls.length).toBe(4);
+    expect(ready.calls.length).toBe(3);
     ready.advance(PROBE_CACHE_MS - 1);
     await ready.probe();
-    expect(ready.calls.length).toBe(4);
+    expect(ready.calls.length).toBe(3);
     ready.advance(1);
     await ready.probe();
-    expect(ready.calls.length).toBe(8);
+    expect(ready.calls.length).toBe(6);
 
     const failing = harness({ files: [] });
     await failing.probe();
@@ -262,17 +262,16 @@ describe("toolchain probe", () => {
           seenTool.add(cmd);
           toolBarrier.push(() => {
             if (cmd === `${PI} --version`) resolve(ok(`${OLDEST_PI}\n`));
-            else if (cmd === `${DGRM} --version`) resolve(ok(`dgrm ${OLDEST_DGRM}\n`));
-            else resolve(ok(""));
+            else resolve(ok(`dgrm ${OLDEST_DGRM}\n`));
           });
-          if (seenTool.size === 3) for (const release of toolBarrier) release();
+          if (seenTool.size === 2) for (const release of toolBarrier) release();
         }),
     });
     const result = await probe();
     expect(result.ok).toBe(true);
     expect(result.versions).toEqual({ node: "22.20.0", pi: OLDEST_PI, dgrm: OLDEST_DGRM });
     expect(seenNode.size).toBe(2);
-    expect(seenTool.size).toBe(3);
+    expect([...seenTool]).toEqual([`${PI} --version`, `${DGRM} --version`]);
   });
 });
 

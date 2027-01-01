@@ -25,6 +25,7 @@ import {
   metaText,
   nextUpdated,
   ordered,
+  originalName,
   parseMeta,
   pathText,
   rewrite,
@@ -89,7 +90,7 @@ export class ClipError extends Error {
 export interface ClipItem extends ClipRow {
   /** The whole text, or its start when `long` is true. */
   readonly text: string;
-  /** Whether the text is longer than {@link TEXT_LIMIT}, so that only its start was read. */
+  /** Whether title and text together are over {@link TEXT_LIMIT}, which is when {@link ClipboardStore.save} refuses a change of the item. */
   readonly long: boolean;
 }
 
@@ -254,9 +255,9 @@ export class ClipboardStore {
       rows.map(async ({ id, meta }): Promise<ClipItem | null> => {
         try {
           const read = await readStart(join(this.root, id, "text.txt"), TEXT_LIMIT);
-          const long = (read?.size ?? 0) > TEXT_LIMIT;
-          const bytes = long ? read?.bytes.subarray(0, LONG_TEXT_READ) : read?.bytes;
-          return { id, meta, text: bytes?.toString("utf8") ?? "", long };
+          const text = read?.bytes.toString("utf8") ?? "";
+          const long = (read?.size ?? 0) > TEXT_LIMIT || sizeOf(meta.title, text) > TEXT_LIMIT;
+          return { id, meta, text: long ? (read?.bytes.subarray(0, LONG_TEXT_READ).toString("utf8") ?? "") : text, long };
         } catch {
           return null;
         }
@@ -387,7 +388,7 @@ export class ClipboardStore {
       } finally {
         await file.close();
       }
-      return { name, original, size: bytes.byteLength };
+      return { name, original: originalName(original), size: bytes.byteLength };
     });
   }
 
@@ -479,7 +480,7 @@ export class ClipboardStore {
     for (const name of [...added.map((file) => file.name).filter((one) => there.includes(one)), ...there]) {
       if (known.has(name)) continue;
       const { size } = await lstat(join(this.root, id, "files", name));
-      known.set(name, { name, original: originals.get(name) ?? name, size });
+      known.set(name, { name, original: originalName(originals.get(name) ?? name), size });
     }
     return [...known.values()];
   }
@@ -509,9 +510,12 @@ export class ClipboardStore {
 
   /** Writes an item: the details last, because only they make the folder an item. */
   private async write(id: string, text: string, meta: ClipMeta): Promise<void> {
+    const details = metaText(meta);
+    // Such details would be read as damaged ones: a title may grow sixfold when it is escaped.
+    if (Buffer.byteLength(details) > META_LIMIT) throw new ClipError("too_long");
     const folder = await this.itemFolder(id);
     await replaceFile(join(folder, "text.txt"), text);
-    await replaceFile(join(folder, "item.json"), metaText(meta));
+    await replaceFile(join(folder, "item.json"), details);
   }
 
   /** Removes an item's folder. */

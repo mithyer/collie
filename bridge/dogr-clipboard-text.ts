@@ -16,10 +16,16 @@ export const MAX_FILES = 8;
 const NAME_LIMIT = 80;
 /** The longest extension that a cut name keeps, in characters, the dot included. */
 const EXTENSION_LIMIT = 10;
+/** The longest original name that is kept, in characters; no disk here has a longer one. */
+const ORIGINAL_LIMIT = 255;
 /** The version written into `item.json`. */
 const META_VERSION = 1;
 /** The shortest run of mask characters that counts as a masked secret; a person seldom types this many dots. */
 const MASK_RUN = new RegExp(`${MASK}{8,}`, "gu");
+/** The shortest masked secret that is looked for by its place: a short key keeps four characters and hides at least as many. */
+const PLACED_RUN = 4;
+/** How many characters before a run tell its place. */
+const PLACE_CHARS = 8;
 
 /** One attachment as `item.json` records it. */
 export interface ClipFile {
@@ -198,6 +204,12 @@ export function fileName(original: string): string {
   return `${Array.from(stem).slice(0, room).join("").replace(/[.-]+$/u, "")}${extension}`;
 }
 
+/** The name a file had where it came from, cut so that a few of them never make the details too big to be read again. */
+// TEST:bridge/dogr-clipboard-text.test.ts[file names are safe for a shell]
+export function originalName(original: string): string {
+  return Array.from(original).slice(0, ORIGINAL_LIMIT).join("");
+}
+
 /**
  * A name that no other attachment of the item has.
  * @param name The wished name (from {@link fileName}).
@@ -282,12 +294,35 @@ export function rewrite(text: string, found: readonly PathHit[], newPath: (name:
   return out + text.slice(from);
 }
 
+/** The name of a run of dots: its length and the characters before it. */
+function placed(length: number, before: string): string {
+  return `${String(length)} ${before}`;
+}
+
+/** Every run of dots in a text. */
+function dotRuns(text: string): { readonly start: number; readonly length: number; readonly before: string }[] {
+  return Array.from(text.matchAll(new RegExp(`${MASK}+`, "gu")), ({ 0: run, index }) => ({
+    start: index,
+    length: run.length,
+    before: text.slice(Math.max(0, index - PLACE_CHARS), index),
+  }));
+}
+
+/** How often each run of dots stands in a text, by {@link placed}. */
+function countRuns(text: string): Map<string, number> {
+  const counts = new Map<string, number>();
+  for (const { length, before } of dotRuns(text)) counts.set(placed(length, before), (counts.get(placed(length, before)) ?? 0) + 1);
+  return counts;
+}
+
 /**
  * Whether a text that comes back from a phone carries the dots of a masked secret: saved, they would replace the real one.
  * @param stored The text on the disk.
  * @param incoming The text to save.
- * @returns True when `incoming` is the masked form of `stored`, or holds a run of dots that the mask puts into `stored` and that is not
- *   in `stored` itself. This looks at the texts alone and not at this bridge's switch, because a crew lead may have masked the list.
+ * @returns True when `incoming` is the masked form of `stored`; when it holds a long run of dots that the mask puts into `stored` and that
+ *   is not in `stored` itself; or when dots stand where the mask puts them, after the same characters and as many of them, one more or one
+ *   less. Other dots are a person's own. This looks at the texts alone and not at this bridge's switch, because a crew lead may have
+ *   masked the list.
  */
 // TEST:bridge/dogr-clipboard-text.test.ts[dots are never taken for the secret they hide]
 export function carriesMask(stored: string, incoming: string): boolean {
@@ -296,5 +331,12 @@ export function carriesMask(stored: string, incoming: string): boolean {
   if (incoming === masked) return true;
   const own = new Set(stored.match(MASK_RUN));
   const runs = new Set(incoming.match(MASK_RUN));
-  return (masked.match(MASK_RUN) ?? []).some((run) => !own.has(run) && runs.has(run));
+  if ((masked.match(MASK_RUN) ?? []).some((run) => !own.has(run) && runs.has(run))) return true;
+
+  const [was, is] = [countRuns(stored), countRuns(incoming)];
+  return dotRuns(masked).some(({ start, length, before }) => {
+    // The mask keeps every place, so dots that are in both texts are the person's.
+    if (length < PLACED_RUN || stored.slice(start, start + length) === MASK.repeat(length)) return false;
+    return [length - 1, length, length + 1].some((near) => (is.get(placed(near, before)) ?? 0) > (was.get(placed(near, before)) ?? 0));
+  });
 }

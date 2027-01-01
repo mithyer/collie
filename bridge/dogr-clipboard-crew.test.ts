@@ -44,6 +44,13 @@ test("everything but a picture is masked", () => {
   const picture = new Headers({ "content-type": "image/png" });
   const json = new Headers({ "content-type": "application/json" });
   expect(masksClipboard(CLIPBOARD_CREW_ROUTE, "POST", picture)).toBe(false);
+  for (const type of ["image/jpeg", "image/gif", "image/webp", "image/tiff", "image/bmp", "IMAGE/PNG", "image/png; a=b"]) {
+    expect(masksClipboard(CLIPBOARD_CREW_ROUTE, "POST", new Headers({ "content-type": type }))).toBe(false);
+  }
+  // Text that calls itself a picture is masked.
+  for (const type of ["image/svg+xml", "Image/SVG+xml", "image/", "image/pngx", "text/plain; image/png"]) {
+    expect(masksClipboard(CLIPBOARD_CREW_ROUTE, "POST", new Headers({ "content-type": type }))).toBe(true);
+  }
   expect(masksClipboard(CLIPBOARD_CREW_ROUTE, "POST", json)).toBe(true);
   expect(masksClipboard(CLIPBOARD_CREW_ROUTE, "POST", new Headers())).toBe(true);
   // A list is a list, whatever a member calls it.

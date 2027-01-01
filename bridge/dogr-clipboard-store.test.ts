@@ -78,6 +78,16 @@ describe("listing", () => {
     expect([byId.get(ID)?.long, byId.get(ID)?.text.length]).toEqual([true, 65_536]);
     expect([byId.get(OTHER)?.long, byId.get(OTHER)?.text.length]).toEqual([false, TEXT_LIMIT]);
   });
+
+  test("an item is too long in the list exactly when a shorter text is refused", async () => {
+    for (const [size, long] of [[TEXT_LIMIT - 4, false], [TEXT_LIMIT - 3, true]] as const) {
+      desktopItem(ID, "four", "x".repeat(size), 10);
+      expect((await store.list())[0]?.long).toBe(long);
+      const save = store.save(wish({ base: 10, title: "four", text: "short" }));
+      if (long) expect(await refusal(save)).toBe("too_long");
+      else expect((await save).id).toBe(ID);
+    }
+  });
 });
 
 describe("saving", () => {
@@ -154,6 +164,18 @@ describe("saving", () => {
 });
 
 describe("files", () => {
+  test("no name or title makes details that cannot be read again", async () => {
+    const long = `${"n".repeat(300_000)}.png`;
+    const added = await store.add(ID, long, Buffer.from("a"));
+    expect(added.original).toBe("n".repeat(255));
+    const text = at(ID, "files", added.name);
+    await store.save(wish({ title: "T", text, files: [{ name: added.name, original: long }] }));
+    expect((await store.list())[0]?.meta).toMatchObject({ title: "T", files: [added] });
+    // Each of these characters takes six bytes in the details.
+    expect(await refusal(store.save(wish({ base: 1_000, title: `a${"\u0001".repeat(50_000)}a`, text })))).toBe("too_long");
+    expect((await store.list())[0]).toMatchObject({ text, meta: { title: "T", updated: 1_000 } });
+  });
+
   test("a file is added before the item is saved, named by its path, and left behind on request", async () => {
     const a = await store.add(ID, "Shot 1.png", Buffer.from("aaa"));
     const b = await store.add(ID, "Shot 1.png", Buffer.from("bb"));

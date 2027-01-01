@@ -119,3 +119,25 @@ test("dots are never taken for the secret they hide", () => {
   // Dots that a person wrote are no mask.
   expect(carriesMask("a •••••••••••• b", "c •••••••••••• d")).toBe(false);
 });
+
+test("dots in the place of a secret are found when they are few, changed by one, or there twice", () => {
+  const short = "list\ntoken=sk-abcde\nend";
+  expect(redactText(short)).toBe("list\ntoken=sk-a••••\nend");
+  for (const dots of [3, 4, 5]) expect(carriesMask(short, `new list\ntoken=sk-a${"•".repeat(dots)}\nend`)).toBe(true);
+
+  const stored = `token ${SECRET}\nsecond line`;
+  const masked = redactText(stored);
+  expect(carriesMask(stored, `${masked.replace("•", "")}!`)).toBe(true);
+  expect(carriesMask(stored, `${masked.replace("•", "••")}!`)).toBe(true);
+
+  // The item has a run of the same length of its own.
+  const own = "•".repeat(masked.split("•").length - 1);
+  expect(carriesMask(`${own}\n${stored}`, `${own}\n${masked}!`)).toBe(true);
+  expect(carriesMask(`${own}\n${stored}`, `${own}\n${stored}!`)).toBe(false);
+});
+
+test("ordinary dots beside a secret are saved", () => {
+  const stored = "• one\n•••• two\ntoken=sk-abcde";
+  expect(redactText(stored)).not.toBe(stored);
+  for (const text of [`${stored}\n• three\n•••• four`, "•••• one\n• two", "token=sk-abcde ••••", "token=•", "token: ••••", "sk-a•"]) expect(carriesMask(stored, text)).toBe(false);
+});

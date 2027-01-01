@@ -12,6 +12,11 @@ export const CLIPBOARD_WRITE_BUDGET_MS = 15_000;
 /** How long a file may take to the member; it passes through the lead at the speed of the phone's network. */
 export const CLIPBOARD_UPLOAD_BUDGET_MS = 120_000;
 
+/** The types of the pictures that a bridge sends from a clipboard. They hold pixels; an SVG is text, and text may hold a secret. */
+const PICTURE_TYPES = ["image/png", "image/jpeg", "image/gif", "image/webp", "image/tiff", "image/bmp"] as const;
+/** One of them. */
+export type PictureType = (typeof PICTURE_TYPES)[number];
+
 /** Whether a request brings a file. */
 export function isMultipart(headers: Headers): boolean {
   return (headers.get("content-type") ?? "").toLowerCase().startsWith("multipart/form-data");
@@ -56,5 +61,7 @@ export function clipboardTooLarge(route: string, headers: Headers, maxBytes: num
  */
 // TEST:bridge/dogr-clipboard-crew.test.ts[everything but a picture is masked]
 export function masksClipboard(route: string, method: string, headers: Headers): boolean {
-  return route === CLIPBOARD_CREW_ROUTE && (method === "GET" || !(headers.get("content-type") ?? "").startsWith("image/"));
+  if (route !== CLIPBOARD_CREW_ROUTE) return false;
+  const type = (headers.get("content-type") ?? "").split(";")[0]?.trim().toLowerCase();
+  return method === "GET" || !PICTURE_TYPES.some((picture) => picture === type);
 }

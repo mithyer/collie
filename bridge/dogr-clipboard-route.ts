@@ -11,7 +11,7 @@
 // TEST:bridge/dogr-clipboard-route.test.ts
 import { asJsonBoolean, asJsonNumber, asJsonObject, asJsonString, parseJsonObject } from "../web/src/lib/json.ts";
 import type { AuditDetail, AuditLog } from "./audit.ts";
-import { isMultipart } from "./dogr-clipboard-crew.ts";
+import { isMultipart, type PictureType } from "./dogr-clipboard-crew.ts";
 import { maskClipboard } from "./dogr-clipboard-mask.ts";
 import { ClipboardStore, clipboardRoot, ClipError, FILE_LIMIT, TEXT_LIMIT, type AddedFile, type ClipCode, type ClipItem, type SavedItem } from "./dogr-clipboard-store.ts";
 import { isId, MAX_FILES, MAX_ITEMS, pathText, type ClipFile } from "./dogr-clipboard-text.ts";
@@ -53,7 +53,7 @@ const STATUS = {
 } as const satisfies Record<ClipRouteCode, number>;
 
 /** The pictures the phone shows that `imageExtFromBytes` knows, by their extension. */
-const PICTURES: ReadonlyMap<string | null, string> = new Map([
+const PICTURES: ReadonlyMap<string | null, PictureType> = new Map<string | null, PictureType>([
   ["png", "image/png"],
   ["jpg", "image/jpeg"],
   ["gif", "image/gif"],
@@ -103,7 +103,7 @@ export function clipboardRefusal(code: ClipRouteCode): Response {
  * @returns The type; `undefined` for everything else, which may hold a secret that nobody masked.
  */
 // TEST:bridge/dogr-clipboard-route.test.ts[only pictures are sent]
-function pictureType(bytes: Uint8Array): string | undefined {
+function pictureType(bytes: Uint8Array): PictureType | undefined {
   const known = PICTURES.get(imageExtFromBytes(bytes));
   if (known !== undefined) return known;
   const head = Buffer.from(bytes.subarray(0, 10));

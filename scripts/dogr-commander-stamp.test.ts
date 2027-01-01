@@ -17,7 +17,7 @@ import { CrewRegistry } from "../bridge/crew/registry.ts";
 import { CLAIMS_SCHEMA } from "../bridge/dogr-commander.ts";
 import { CONVERSATION_SCHEMA } from "../bridge/dogr-commander-chat.ts";
 import { parseCommanderTranscript } from "../bridge/dogr-commander-journal.ts";
-import { COMMANDER_WORDS, commanderSendStatus } from "../bridge/dogr-commander-box.ts";
+import { COMMANDER_WORDS, commanderInput, commanderSendStatus } from "../bridge/dogr-commander-box.ts";
 import type { DirectedBy } from "../bridge/dogr-commander-quiet.ts";
 import SCREENS from "../bridge/fixtures/dogr-commander/screens.json";
 import { piJournal } from "../bridge/journal/pi.ts";
@@ -387,6 +387,105 @@ describe("text for a commander, after the stamp", () => {
         one.fixed = what.startsWith("type:") ? SCREENS[name] : SCREENS.resting;
       };
       expect([name, (await send(text, { mode })).receipt?.outcome, pane.calls, pane.keysSeen]).toEqual([name, "sent", [`type:${text}`], ["Enter"]]);
+    }
+  });
+
+  /** As many rows as the box below shows of a text. */
+  const BOX_ROWS = 6;
+
+  /** The resting screen with what the editor of dgrm makes of pasted lines; a text longer than the box scrolls in it. */
+  const pasted = (input: string): string => {
+    // eslint-disable-next-line no-control-regex -- the marks of a paste are what is looked for
+    const lines = input.replace(/\u001B\[20[01]~/gu, "").split("\n");
+    const shown = lines.slice(-BOX_ROWS);
+    const hidden = lines.length - shown.length;
+    const rows = SCREENS.resting.split("\n");
+    const at = rows.findIndex((row) => row.includes("/ for commands"));
+    const top = hidden === 0 ? rows[at - 1]! : rows[at - 1]!.replace("─".repeat(10 + String(hidden).length), `─ ↑ ${String(hidden)} more `);
+    const inside = shown.map((line, n) => `│ ${line}${n === shown.length - 1 ? "\u001B[7m \u001B[0m" : " "}${" ".repeat(76 - line.length)}│`);
+    return [...rows.slice(0, at - 1), top, ...inside, ...rows.slice(at + 1)].join("\n");
+  };
+
+  /** A rig whose box takes pastes. */
+  async function pasteRig(said: Said = { status: "idle" }, script: Script = {}) {
+    const made = await rigOf(said, SCREENS.resting, script);
+    made.pane.afterInput = (pane, what) => {
+      pane.fixed = what.startsWith("type:") ? pasted(what.slice("type:".length)) : SCREENS.resting;
+    };
+    return made;
+  }
+
+  test("several lines go into the box in one write, and Enter is the only key", async () => {
+    const many = Array.from({ length: 25 }, (_, at) => `line ${String(at + 1)}`).join("\n");
+    const cases = [
+      ["two lines", "one\ntwo", "send"],
+      ["a blank line between", "one\n\ntwo", "send"],
+      ["a backslash in the middle", "one\\\ntwo", "send"],
+      ["a backslash at the end", "one\ntwo\\", "send"],
+      ["more than the box shows", many, "send"],
+      ["a path first", "/tmp is full\nplease look", "command"],
+    ] as const;
+    for (const said of OPEN) {
+      for (const [name, text, mode] of cases) {
+        const { pane, send } = await pasteRig(said);
+        const answer = await send(text, { mode });
+        expect([name, answer.receipt?.outcome, pane.calls, pane.keysSeen]).toEqual([name, "sent", [`type:${commanderInput(text.split("\n"))}`], ["Enter"]]);
+      }
+    }
+  });
+
+  test("several lines are refused where one is, with nothing typed", async () => {
+    const text = "one\ntwo";
+    const cases: readonly (readonly [string, Said, string, string])[] = [
+      ["a question", ASKS, SCREENS.resting, "agent_blocked"],
+      ["an unknown state", SILENT, SCREENS.resting, "not_free"],
+      ["a form", { status: "idle" }, SCREENS.form, "not_free"],
+      ["the settings", { status: "idle" }, SCREENS.settings, "not_free"],
+      ["a draft", { status: "idle" }, SCREENS.draft, "draft_present"],
+    ];
+    for (const [name, said, screen, reason] of cases) {
+      const { pane, send } = await rigOf(said, screen);
+      for (const over of [{}, { override: true as const, rowsHash: "offered" }]) {
+        const answer = await send(text, over);
+        expect([name, answer.receipt?.outcome, answer.receipt?.reason, pane.calls, pane.keysSeen]).toEqual([name, "refused", reason, [], []]);
+      }
+    }
+    // The rules for a text itself: a command has its own mode, and a text of blanks is none.
+    for (const [lines, reason] of [["/new\ntwo", "reserved_lead"], ["!ls\ntwo", "reserved_lead"], [" \n ", "not_free"]] as const) {
+      const { pane, send } = await pasteRig();
+      const answer = await send(lines);
+      expect([lines, answer.receipt?.outcome, answer.receipt?.reason, pane.calls]).toEqual([lines, "refused", reason, []]);
+    }
+    // No other mode takes several lines.
+    for (const mode of ["append", "replace"] as const) {
+      const { pane, send } = await pasteRig();
+      const answer = await send(text, { mode });
+      expect([mode, answer.receipt?.outcome, answer.receipt?.reason, pane.calls]).toEqual([mode, "refused", "multiline", []]);
+    }
+  });
+
+  test("no Enter when a line break was lost, or a question opened while several lines went in", async () => {
+    const lost = await rigOf({ status: "idle" });
+    lost.pane.afterInput = (pane) => void (pane.fixed = holding("onetwo"));
+    expect([(await lost.send("one\ntwo")).receipt?.outcome, lost.pane.keysSeen]).toEqual(["typed_not_submitted", []]);
+    let now: Said = { status: "idle" };
+    const asked = await pasteRig(now, {
+      now: () => now,
+      reads: ({ pane }) => {
+        if (pane.calls.length > 0) now = ASKS;
+        return undefined;
+      },
+    });
+    expect([(await asked.send("one\ntwo")).receipt?.outcome, asked.pane.keysSeen]).toEqual(["typed_not_submitted", []]);
+  });
+
+  test("every other pane without a profile still refuses several lines", async () => {
+    for (const agent of ["some-tool", "shell"]) {
+      for (const mode of ["send", "command"] as const) {
+        const { pane, send } = await rigOf({ agent, status: "idle" });
+        const answer = await send("one\ntwo", { mode });
+        expect([agent, answer.receipt?.outcome, answer.receipt?.reason, pane.calls, pane.keysSeen]).toEqual([agent, "refused", "multiline", [], []]);
+      }
     }
   });
 

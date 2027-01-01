@@ -7,7 +7,7 @@
 // are shown. "selected" has text marked with the mouse while the agents have the keys.
 import { describe, expect, test } from "bun:test";
 import { readRows } from "../web/src/lib/surface/split.ts";
-import { commanderBox, commanderBoxHolds, commanderHasText, commanderKeysTaken, commanderLines, commanderReady, commanderSendStatus, COMMANDER_WORDS, commanderTextRefusal, type CommanderBox } from "./dogr-commander-box.ts";
+import { commanderBox, commanderBoxHolds, commanderHasText, commanderInput, commanderKeysTaken, commanderLines, commanderReady, commanderSendStatus, COMMANDER_WORDS, commanderTextRefusal, type CommanderBox } from "./dogr-commander-box.ts";
 import { muxOk } from "./mux/types.ts";
 import SCREENS from "./fixtures/dogr-commander/screens.json";
 
@@ -165,6 +165,55 @@ describe("the commander's box", () => {
     const refused = await commanderTextRefusal(() => (read ? undefined : { agent: "dgrm", status: "idle" }), mux, "made-up");
     expect(refused).toEqual({ reason: "not_free", detail: COMMANDER_WORDS.unknown });
     expect(await commanderTextRefusal(() => ({ agent: "dgrm", status: "idle" }), mux, "made-up")).toBeNull();
+  });
+
+  test("a line break that is missing in the box is seen", () => {
+    /** A box of ten columns inside with these rows, and how many lines are hidden above them. */
+    const holds = (rows: readonly string[], typed: readonly string[], above = 0): boolean => {
+      const edge = above === 0 ? "─".repeat(18) : `${"─".repeat(7)} ↑ ${String(above)} more ${"─".repeat(2)}`;
+      const inside = rows.map((row) => `│ ${row.padEnd(edge.length - 1)}│`);
+      return commanderBoxHolds(readRows([`╭${edge}╮`, ...inside, `╰${"─".repeat(edge.length)}╯`].join("\n")), typed.join("\n"));
+    };
+    expect(holds(["one", "two"], ["one", "two"])).toBe(true);
+    expect(holds(["onetwo"], ["one", "two"])).toBe(false);
+    expect(holds(["one two"], ["one", "two"])).toBe(false);
+    // The box broke the first line by itself; that row does not stand for the line break.
+    expect(holds(["a long line", "that goes on", "two"], ["a long line that goes on", "two"])).toBe(true);
+    expect(holds(["a long line", "that goes ontwo"], ["a long line that goes on", "two"])).toBe(false);
+    // A blank line between two others.
+    expect(holds(["one", "", "two"], ["one", "", "two"])).toBe(true);
+    expect(holds(["one", "two"], ["one", "", "two"])).toBe(false);
+    // Of a text that scrolled, the lines that show are judged.
+    expect(holds(["three", "four"], ["one", "two", "three", "four"], 2)).toBe(true);
+    expect(holds(["threefour"], ["one", "two", "three", "four"], 2)).toBe(false);
+    expect(holds(["three", "fou"], ["one", "two", "three", "four"], 2)).toBe(false);
+  });
+
+  test("several lines are pasted in pieces that stay readable", () => {
+    /** What the editor of dgrm (pi-tui) makes of pastes: it folds a large one, and puts a blank between a letter and a path. */
+    const edited = (input: string): string => {
+      // eslint-disable-next-line no-control-regex -- the marks of a paste are what is looked for
+      const pieces = [...input.matchAll(/\u001B\[200~([^\u001B]*)\u001B\[201~/gu)];
+      expect(pieces.map(([whole]) => whole).join("")).toBe(input);
+      let text = "";
+      for (const [, piece] of pieces) {
+        if (piece!.split("\n").length > 10 || piece!.length > 1000) text += "[paste]";
+        else text += /^[/~.]/u.test(piece!) && /\w$/u.test(text) ? ` ${piece!}` : piece!;
+      }
+      return text;
+    };
+    const many = (count: number): string[] => Array.from({ length: count }, (_, at) => `line ${String(at + 1)}`);
+    const texts: readonly (readonly string[])[] = [
+      ["one", "two"], ["one", "", "two"], ["first\\", "second"], ["/tmp is full", "/etc too"], ["请看 🇩🇪", "👨‍👩‍👧‍👦 é"],
+      many(10), many(11), many(64), ["", ...many(30).flatMap((line) => [line, ""]), "end"],
+      ["x".repeat(3000), "y"], [`${"x".repeat(1000)}/path`, "y"], [`${"x".repeat(999)}🙂🙂`, "y"], ["/".repeat(2500), "y"], ["请".repeat(2500), "y"],
+    ];
+    for (const lines of texts) expect(edited(commanderInput(lines))).toBe(lines.join("\n"));
+    // Only the last line needs the blank behind its backslash: no Enter follows the others.
+    expect(edited(commanderInput(["one\\", "two\\"]))).toBe("one\\\ntwo\\ ");
+    // A single line is typed, as before.
+    for (const line of ["yes", "/new", "x".repeat(3000)]) expect(commanderInput([line])).toBe(line);
+    expect(commanderInput(["ends in \\"])).toBe("ends in \\ ");
   });
 
   test("what is typed for a text", () => {

@@ -142,6 +142,8 @@ import { OLDER_MEMBER, type BorderAnswer } from "./border.ts";`,
  * types it blind there and presses Enter, which would answer the question. The data road is closed for it altogether, so that
  * every send is judged on the blind road.
  *
+ * A text of several lines goes to a commander. Upstream refuses it for every pane without a profile, and still does for all others.
+ *
  * A state that nobody knows is refused as well. In every other one its own box decides in place of upstream's signs, which take the box
  * for that of an agent without a profile and refuse. The screen is read again before Enter: once with its cursor, which shows that the box
  * took the text, and once plain, which is quick. A new question of the commander ignores keys for 500 ms, so one that opens after the quick
@@ -157,12 +159,22 @@ export function stampCommanderSend(source: string): string {
     'import { MUX_SHELL_AGENT } from "../mux/agents.ts";',
     `// Dogr commander: no text into its open question, and its own box decides otherwise.
 import { DOGR_COMMANDER_AGENT } from "../dogr-commander-agent.ts";
-import { COMMANDER_LOOK_MS, COMMANDER_WORDS, commanderBox, commanderBoxHolds, commanderHasText, commanderKeysTaken, commanderLines, commanderReady } from "../dogr-commander-box.ts";
+import { COMMANDER_LOOK_MS, COMMANDER_WORDS, commanderBox, commanderBoxHolds, commanderHasText, commanderInput, commanderKeysTaken, commanderReady } from "../dogr-commander-box.ts";
 import { MUX_SHELL_AGENT } from "../mux/agents.ts";`,
     file,
   );
-  const data = replaceOnce(
+  const several = replaceOnce(
     imported,
+    `      const refusal = textRefusal(request, match);
+      if (refusal !== null) throw refusal;`,
+    `      const refusal = textRefusal(request, match);
+      // Dogr commander: its box takes several lines. This refusal is the last of the rules, so a text that breaks another one never gets here.
+      const taken = refusal?.reason === "multiline" && state.target.harness === DOGR_COMMANDER_AGENT && (request.mode === "send" || request.mode === "command");
+      if (refusal !== null && !taken) throw refusal;`,
+    file,
+  );
+  const data = replaceOnce(
+    several,
     '    if (data === undefined) return over ? this.overDraftMiss(state, "not-linked") : null;',
     `    // Dogr commander: it has no data road; the blind road below looks at its state and its box.
     if (data === undefined || target.harness === DOGR_COMMANDER_AGENT) return over ? this.overDraftMiss(state, "not-linked") : null;`,
@@ -191,8 +203,8 @@ ${anchor}`,
   const typed = replaceOnce(
     judged,
     "    const wrote = await this.write(state, lines, snap);",
-    `    // Dogr commander: a backslash at the end needs a blank behind it.
-    const wrote = await this.write(state, commander ? commanderLines(lines) : lines, snap);`,
+    `    // Dogr commander: several lines go in as one write, and a backslash at the end needs a blank behind it.
+    const wrote = await this.write(state, commander ? [commanderInput(lines)] : lines, snap);`,
     file,
   );
   const looked = replaceOnce(

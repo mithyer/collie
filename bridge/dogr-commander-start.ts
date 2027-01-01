@@ -26,10 +26,14 @@ export const OLDEST_PI = "1.11.0";
 export const PROBE_CACHE_MS = 60_000;
 /** How long a failed probe result is cached, so a freshly installed tool shows up promptly without hammering checks. */
 export const PROBE_FAIL_CACHE_MS = 10_000;
-/** Hard timeout for each prerequisite subprocess (`--version`, `--check`). */
+/**
+ * Hard timeout for each prerequisite subprocess. Only `--version` is ever run: since dgrm 0.9.51 `dgrm --check` loads its extensions in
+ * two real pi and may take 20 s, so a healthy computer could look broken. What it alone would notice (missing packages of dgrm) dgrm
+ * says in its own pane once it is started.
+ */
 export const PROBE_TIMEOUT_MS = 4_000;
 /**
- * Worst-case budget for one uncached probe: login shell PATH plus parallel node checks plus parallel pi/dgrm checks.
+ * Worst-case budget for one uncached probe: login shell PATH plus parallel node versions plus parallel pi/dgrm versions.
  * Total: 3 s + 4 s + 4 s = 11 s (8 s once the login shell PATH is cached).
  */
 export const COMMANDER_PROBE_BUDGET_MS = LOGIN_PATH_TIMEOUT_MS + 2 * PROBE_TIMEOUT_MS;
@@ -386,10 +390,9 @@ async function probeOnce(deps: Required<Pick<CommanderProbeDeps, "env" | "home" 
   const runEnv = envWithDirs(env, host, loginPath, runPrepend, runAppend);
 
   const toolCap = stageTimeout();
-  const [piDone, dgrmVerDone, dgrmCheckDone] = await Promise.all([
+  const [piDone, dgrmVerDone] = await Promise.all([
     run([piPath!, "--version"], runEnv, toolCap),
     run([dgrmPath!, "--version"], runEnv, toolCap),
-    run([dgrmPath!, "--check"], runEnv, toolCap),
   ]);
 
   if (piDone === null || piDone.code !== 0) return { ok: false, reason: "check_failed", missing: [], versions };
@@ -404,10 +407,6 @@ async function probeOnce(deps: Required<Pick<CommanderProbeDeps, "env" | "home" 
   if (dgrmVersion !== undefined) versions.dgrm = dgrmVersion;
   if (!versionAtLeast(dgrmVersion, OLDEST_DGRM)) {
     return { ok: false, reason: "dgrm_too_old", missing: [], versions };
-  }
-
-  if (dgrmCheckDone === null || dgrmCheckDone.code !== 0) {
-    return { ok: false, reason: "check_failed", missing: [], versions };
   }
 
   const extraDirs = [dgrmDir, piDir].filter((dir) => dir !== "" && dir !== piNodeDir && !loginEntries.has(dir));

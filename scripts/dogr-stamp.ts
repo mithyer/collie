@@ -43,6 +43,7 @@ import { join } from "node:path";
 
 import { stampPackageJson, stampToml, tomlVersion } from "./release-tag.ts";
 import { DOGR_BACKEND_STAMPS } from "./dogr-backend-stamp.ts";
+import { DOGR_CLIPBOARD_STAMPS } from "./dogr-clipboard-stamp.ts";
 import { DOGR_COMMANDER_STAMPS } from "./dogr-commander-stamp.ts";
 import { stampDogrWorktreeRoute } from "./dogr-worktree-stamp.ts";
 import { stampDogrSeenSync } from "./dogr-seen-stamp.ts";
@@ -297,9 +298,9 @@ async function main(argv: readonly string[]): Promise<number> {
 				// The desktop's seen sync reads through the transport stamped above; its hook sits in the session setup.
 				["bridge/index.ts", stampDogrSeenSync],
 			] as const) changed.set(file, workspaceStamp(readFileSync(join(root, file), "utf8")));
-			// Dogr backend (`dgrn`) adapter and CLI hooks, and the commander (`dgrm`) support, stamped from new files without editing
-			// upstream in Git.
-			for (const [file, addStamp] of [...DOGR_BACKEND_STAMPS, ...DOGR_COMMANDER_STAMPS]) {
+			// Dogr backend (`dgrn`) adapter and CLI hooks, the commander (`dgrm`) support and the computer's clipboard, stamped from
+			// new files without editing upstream in Git. The clipboard comes last: it changes none of the commander's blocks.
+			for (const [file, addStamp] of [...DOGR_BACKEND_STAMPS, ...DOGR_COMMANDER_STAMPS, ...DOGR_CLIPBOARD_STAMPS]) {
 				changed.set(file, addStamp(changed.get(file) ?? readFileSync(join(root, file), "utf8")));
 			}
 		} catch (error) {

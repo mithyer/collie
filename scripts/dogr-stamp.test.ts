@@ -11,6 +11,7 @@ import { spawnSync } from "node:child_process";
 
 import { describe, expect, test } from "bun:test";
 
+import { CLIPBOARD_SERVER_CHANGES, DOGR_CLIPBOARD_STAMPS } from "./dogr-clipboard-stamp.ts";
 import { DOGR_COMMANDER_STAMPS } from "./dogr-commander-stamp.ts";
 import {
 	REPO_SPOTS,
@@ -286,7 +287,9 @@ function scratch(version: string): string {
 		// The server is also the worktree-route stamp's target, so its stand-in needs both anchors.
 		const worktreeAnchors = spot.file === "bridge/server.ts"
 			? 'import { parseWorktreeFolderBody, saveWorktreeFolder, worktreeFolderAnswer } from "./worktree-folder-route.ts";\n    // ── Structural creates: new tab / new space (each opens a fresh shell pane) ──\n' +
-				REPLY_ANCHORS.join("\n")
+				REPLY_ANCHORS.join("\n") +
+				// The first of the clipboard's anchors is the import line that stands above already.
+				`\n${CLIPBOARD_SERVER_CHANGES.slice(1).map(([anchor]) => anchor).join("\n")}\n`
 			: "";
 		// The bridge index is also the seen sync stamp's target: its stand-in needs the import anchor and the ask guard anchor.
 		const seenAnchors = spot.file === "bridge/index.ts"
@@ -388,6 +391,7 @@ describe("the command", () => {
 			expect(readFileSync(join(root, "bridge/index.ts"), "utf8")).toContain("watchDogrSeen({ engine, activity, session: name, host: herdr, notifications });");
 			// And so did every hook of the commander support.
 			for (const [file] of DOGR_COMMANDER_STAMPS) expect(readFileSync(join(root, file), "utf8")).toContain("// Dogr commander:");
+			for (const [file] of DOGR_CLIPBOARD_STAMPS) expect(readFileSync(join(root, file), "utf8")).toContain("// Dogr clipboard:");
 			// A second run on the stamped copy is a no-op, not a failure.
 			expect(run(root, "--tag", "v1.28.1-dogr.3", "--stamp").status).toBe(0);
 		} finally {

@@ -87,6 +87,12 @@ test("news of agents are notes with a plain sentence", () => {
     [{ text: "c2 resting." }, "plain"],
     [{ text: "coder c2 handed in a report: failed." }, "bad"],
   ]);
+  // Closed after its work was over is no failure. Only the sense tells it; the words stay.
+  const gone = { task: "c2", role: "coder", state: "gone" };
+  const text = "coder c2 is gone: its pi was closed.";
+  expect(read(custom(gone), custom({ ...gone, finished: false }), custom({ ...gone, finished: true })).map(({ part, dogr }) => [part, dogr?.kind === "news" && dogr.sense])).toMatchObject([
+    [{ text }, "bad"], [{ text }, "bad"], [{ text }, "plain"],
+  ]);
 });
 
 test("what the program writes is never the user's", () => {

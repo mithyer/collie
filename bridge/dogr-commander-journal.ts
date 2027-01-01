@@ -247,7 +247,9 @@ function answersText(answers: readonly DogrAnswer[]): string {
 }
 
 /** What news means for the user (`senseOf` in dgrm's src/ui/talk.ts). */
-function senseOf({ question, late, state, outcome }: JsonObject): NewsSense {
+function senseOf({ question, late, state, outcome, finished }: JsonObject): NewsSense {
+  // Closed after its work was over: nothing is lost, although its state is "gone" as well.
+  if (finished === true) return "plain";
   // A debugger that found something did its work well; what it found has to be mended.
   if (typeof question === "number" || typeof late === "number") return "attention";
   if (outcome === "question" || outcome === "rejected" || state === "silent" || state === "unreported") return "attention";

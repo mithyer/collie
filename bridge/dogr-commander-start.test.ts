@@ -161,6 +161,27 @@ describe("toolchain probe", () => {
     expect(calls.length).toBe(4);
   });
 
+  test("a node outside the login PATH is found by the programs and by the new tab", async () => {
+    const bunNode = `${FAKE_HOME}/.bun/bin/node`;
+    for (const loginPath of ["/usr/bin:/bin", ""]) {
+      const { probe, calls } = harness({ files: [DGRM, PI, bunNode, DGRS], loginPath, runs: { [`${bunNode} --version`]: ok("v24.0.0\n") } });
+      expect((await probe()).startCommand).toBe('env PATH="$PATH:$HOME/.bun/bin:$HOME/.local/bin" dgrm');
+      const path = calls.find(({ argv }) => argv[0] === DGRM)?.path?.split(":") ?? [];
+      for (const dir of [`${FAKE_HOME}/.bun/bin`, "/usr/bin", "/bin"]) expect(path).toContain(dir);
+    }
+  });
+
+  test("pi-node comes before an older node also when the login PATH has both", async () => {
+    const piNodeDir = PI_NODE.slice(0, -"/node".length);
+    const { probe, calls } = harness({
+      files: [DGRM, PI, NODE, PI_NODE, DGRS],
+      loginPath: `/usr/local/bin:${piNodeDir}:${FAKE_HOME}/.local/bin`,
+      runs: { [`${NODE} --version`]: ok("v20.18.0\n") },
+    });
+    expect((await probe()).startCommand).toBe('env PATH="$HOME/.local/share/pi-node/current/bin:$PATH" dgrm');
+    expect(calls.find(({ argv }) => argv[0] === DGRM)?.path?.startsWith(`${piNodeDir}:/usr/local/bin:`)).toBe(true);
+  });
+
   test("reports all missing prerequisites without leaking paths or env overrides", async () => {
     const { probe } = harness({
       files: [],

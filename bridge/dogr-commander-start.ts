@@ -160,7 +160,7 @@ export interface CommanderNode {
   readonly path: string | null;
   /** Its version, or the one that was found instead. */
   readonly version?: string;
-  /** Whether the one of pi's installer was chosen and the login shell does not find it. */
+  /** Whether the one of pi's installer was chosen. It has to come first then, because any other that is found is not usable. */
   readonly needsPiNode: boolean;
   /** Whether one that is there did not tell its version. */
   readonly failed: boolean;
@@ -273,16 +273,15 @@ function safeDirExpr(dir: string, home: string): string | null {
   return null;
 }
 
-/** Builds a copy of `env` with `dirs` placed at the front of `PATH` (case-preserving key on Windows). */
+/** Builds a copy of `env` whose `PATH` is these folders in this order (case-preserving key on Windows). */
 function envWithDirs(
   env: Record<string, string | undefined>,
   host: Host,
-  basePath: string | undefined,
   prepend: readonly string[],
+  base: readonly string[],
   append: readonly string[],
 ): Record<string, string | undefined> {
-  const existing = (basePath ?? "").split(host.path.delimiter).filter((entry) => entry !== "");
-  const merged = unique([...prepend, ...existing, ...append]).join(host.path.delimiter);
+  const merged = unique([...prepend, ...base, ...append]).join(host.path.delimiter);
   const key = envKey(env, "PATH", host);
   return { ...env, [key]: merged };
 }
@@ -368,7 +367,7 @@ export async function commanderDirs({ env, home, host, loginPath: ask, isExecuta
  * @returns What was found.
  */
 export async function commanderNode({ env, isExecutable, run }: CommanderToolDeps, dirs: CommanderDirs, capMs: number): Promise<CommanderNode> {
-  const { baseDirs, piNodeDir, exts, loginEntries } = dirs;
+  const { baseDirs, piNodeDir, exts } = dirs;
   const systemNode = findIn("node", baseDirs, isExecutable, exts);
   const piNode = findIn("node", [piNodeDir], isExecutable, exts);
   let path: string | null = null;
@@ -397,7 +396,7 @@ export async function commanderNode({ env, isExecutable, run }: CommanderToolDep
     if (piNodeRes.version !== undefined && (version === undefined || versionAtLeast(piNodeRes.version, OLDEST_NODE))) version = piNodeRes.version;
     if (piNodeRes.ok && versionAtLeast(piNodeRes.version, OLDEST_NODE)) {
       path = piNode;
-      needsPiNode = !loginEntries.has(piNodeDir);
+      needsPiNode = true;
       failed = false;
     } else if (systemNode === null && !piNodeRes.ok) {
       failed = true;
@@ -407,7 +406,8 @@ export async function commanderNode({ env, isExecutable, run }: CommanderToolDep
 }
 
 /**
- * The environment the programs run in: the chosen Node.js and the folders of the programs, so that `#!/usr/bin/env node` resolves.
+ * The environment the programs run in. Its `PATH` has every folder that was searched, in the same order, so that `#!/usr/bin/env node`
+ * finds the chosen Node.js and `dgrm update` finds npm, curl, tar and sh, also when a service has no `PATH` and no login shell answers.
  * @param deps The environment of this process.
  * @param dirs The folders of {@link commanderDirs}.
  * @param node The choice of {@link commanderNode}.
@@ -416,12 +416,12 @@ export async function commanderNode({ env, isExecutable, run }: CommanderToolDep
  */
 export function commanderEnv(
   { env, host }: CommanderToolDeps,
-  { loginPath, piNodeDir }: CommanderDirs,
+  { baseDirs, piNodeDir }: CommanderDirs,
   { needsPiNode }: CommanderNode,
   programs: readonly string[],
 ): Record<string, string | undefined> {
   const append = programs.map(dirOf).filter((dir) => isAbsolute(dir) && dir !== piNodeDir);
-  return envWithDirs(env, host, loginPath, needsPiNode ? [piNodeDir] : [], append);
+  return envWithDirs(env, host, needsPiNode ? [piNodeDir] : [], baseDirs, append);
 }
 
 /** Runs one toolchain probe with no caching, parallelizing independent subprocess stages to stay within {@link COMMANDER_PROBE_BUDGET_MS}. */
@@ -475,7 +475,8 @@ async function probeOnce(deps: CommanderToolDeps & Required<Pick<CommanderProbeD
     return { ok: false, reason: "dgrm_too_old", missing: [], versions };
   }
 
-  const extraDirs = [dgrmDir, piDir].filter((dir) => dir !== "" && dir !== piNodeDir && !loginEntries.has(dir));
+  // The new tab has the PATH of the login shell, so it also needs the folder of a Node.js that was found elsewhere.
+  const extraDirs = [dirOf(node.path), dgrmDir, piDir].filter((dir) => dir !== "" && dir !== piNodeDir && !loginEntries.has(dir));
   const startCommand = buildStartCommand({
     needsPiNode: node.needsPiNode,
     customXdgDataHome,

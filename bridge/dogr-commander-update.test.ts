@@ -177,3 +177,64 @@ test("when it takes too long, all that the installation started ends", async () 
   expect(existsSync(late)).toBe(false);
   expect(await runInstaller([join(root, "not there")], {}, root, 500, 50)).toBe("ended");
 }, 10_000);
+
+test("dgrm finds a node from fallback folders absent from the login PATH", async () => {
+  const { updater } = envCase({ loginPath: "/usr/bin:/bin", nodeDir: ".bun/bin" });
+  expect(await updater.status()).toMatchObject({ installed: "0.9.62", updatable: true, state: "idle" });
+  expect((await updater.start("0.9.63"))?.began).toBe(true);
+  await updater.settled();
+  expect(await updater.status()).toMatchObject({ installed: "0.9.63", state: "idle" });
+});
+
+test("dgrm update keeps fallback node and system folders when login PATH is absent", async () => {
+  const { updater } = envCase({ loginPath: undefined, nodeDir: ".bun/bin" });
+  expect(await updater.status()).toMatchObject({ installed: "0.9.62", updatable: true, state: "idle" });
+  expect((await updater.start("0.9.63"))?.began).toBe(true);
+  await updater.settled();
+  expect(await updater.status()).toMatchObject({ installed: "0.9.63", state: "idle" });
+});
+
+test("pi-node precedes an older system node even when pi-node is already later on login PATH", async () => {
+  const { updater } = envCase({
+    loginPath: "$HOME/old-bin:/usr/bin:/bin:$HOME/.local/share/pi-node/current/bin",
+    oldNodeDir: "old-bin",
+    nodeDir: ".local/share/pi-node/current/bin",
+  });
+  expect(await updater.status()).toMatchObject({ installed: "0.9.62", updatable: true, state: "idle" });
+  expect((await updater.start("0.9.63"))?.began).toBe(true);
+  await updater.settled();
+  expect(await updater.status()).toMatchObject({ installed: "0.9.63", state: "idle" });
+});
+
+/** A temporary home whose `dgrm.js` uses `#!/usr/bin/env node` and runs `sh` on PATH during `update`. */
+function envCase(opts: { readonly loginPath: string | undefined; readonly oldNodeDir?: string; readonly nodeDir: string }) {
+  const home = join(root, String(made++));
+  const localBin = join(home, ".local/bin");
+  const current = join(home, "share/current/bin");
+  const nodeDir = join(home, opts.nodeDir);
+  const oldNodeDir = opts.oldNodeDir === undefined ? undefined : join(home, opts.oldNodeDir);
+  for (const dir of [localBin, current, nodeDir, ...(oldNodeDir === undefined ? [] : [oldNodeDir])]) mkdirSync(dir, { recursive: true });
+  const versionFile = join(home, "version");
+  writeFileSync(versionFile, "0.9.62");
+  // Real `bin/dgrm.js` starts with `#!/usr/bin/env node`, and `dgrm update` runs `sh`/`curl`/`tar` from PATH.
+  writeFileSync(
+    join(current, "dgrm.js"),
+    `#!/usr/bin/env node\nif [ "$1" = --version ]; then echo "dgrm $(/bin/cat "${versionFile}")"; exit 0; fi\nsh -c 'printf 0.9.63 > "$1"' _ "${versionFile}"\n`,
+  );
+  chmodSync(join(current, "dgrm.js"), 0o755);
+  symlinkSync(join(current, "dgrm.js"), join(localBin, "dgrm"));
+  program(join(nodeDir, "node"), 'if [ "$1" = --version ]; then echo v24.0.0; exit 0; fi\nexec /bin/sh "$@"');
+  if (oldNodeDir !== undefined) {
+    // Matches `bin/dgrm.js`: `--version` runs on older Node.js, while `dgrm update` refuses it.
+    program(join(oldNodeDir, "node"), 'if [ "$1" = --version ]; then echo v20.0.0; exit 0; fi\nif [ "$2" = --version ]; then exec /bin/sh "$@"; fi\nexit 1');
+  }
+  const loginPath = opts.loginPath?.replaceAll("$HOME", home);
+  const updater = createCommanderUpdater({
+    env: loginPath === undefined ? { HOME: home } : { HOME: home, PATH: loginPath },
+    home,
+    loginPath: () => Promise.resolve(loginPath),
+    isExecutable: (path) => path.startsWith(`${home}/`) && isExecutableFile(path),
+    log: () => undefined,
+  });
+  return { updater };
+}

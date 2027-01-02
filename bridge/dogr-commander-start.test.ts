@@ -238,6 +238,20 @@ describe("toolchain probe", () => {
     expect(failing.calls.length).toBe(0);
   });
 
+  test("looks again after an update, also when a probe was still running", async () => {
+    const { probe, calls } = harness({});
+    await probe();
+    probe.forget?.();
+    const running = probe();
+    probe.forget?.();
+    await running;
+    // What the running one found is not kept.
+    await probe();
+    expect(calls.length).toBe(9);
+    await probe();
+    expect(calls.length).toBe(9);
+  });
+
   test("runs independent node and tool probe stages in parallel within COMMANDER_PROBE_BUDGET_MS", async () => {
     expect(COMMANDER_PROBE_BUDGET_MS).toBe(LOGIN_PATH_TIMEOUT_MS + 2 * PROBE_TIMEOUT_MS);
     const seenNode = new Set<string>();

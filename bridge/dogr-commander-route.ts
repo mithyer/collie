@@ -5,7 +5,7 @@
 // TEST:bridge/dogr-commander-route.test.ts
 /* oxlint-disable anti-slop/no-runtime-typeof -- This module parses untrusted core JSON. */
 import { commandersIn, CLAIMS_DOCUMENT, parseCommanderClaims, type CommanderPane, type DirectedPane } from "./dogr-commander.ts";
-import { askSummary, askWire, readAsk, type AskSummary, type AskWire, type ClosedAsk } from "./dogr-commander-ask.ts";
+import { askSummary, askWire, readAsk, type AskSummary, type AskWire, type ClosedAsk, type Renewal } from "./dogr-commander-ask.ts";
 import { dogrWorkspaceRPC, type DogrWorkspaceRPC, type WorkspaceHost } from "./dogr-workspaces-rpc.ts";
 import type { JsonValue } from "./json.ts";
 import { parseTerminal, type WireTerminal } from "./mux/herdr-core/client.ts";
@@ -14,11 +14,13 @@ import { redactText } from "./redact.ts";
 /**
  * What a client can do with a commander of this build, as words, so that no client ever compares versions. A client ignores a word it
  * does not know and hides what has no word. `agents`: the list of the panes it directs is complete. A single commander can have
- * more of them ({@link ASK_FEATURE}).
+ * more of them ({@link ASK_FEATURE}, {@link RENEW_FEATURE}).
  */
 export const COMMANDER_FEATURES: readonly string[] = ["agents"];
 /** The word of a commander whose questions can be read here now, also while it asks nothing. */
 export const ASK_FEATURE = "ask";
+/** The word of a commander that says its version and takes the request to restart as the installed one. `renewal` says whether it can now. */
+export const RENEW_FEATURE = "renew";
 
 /** One commander on the wire. Fields are only ever added. */
 export interface CommanderWire extends Omit<CommanderPane, "place"> {
@@ -26,6 +28,10 @@ export interface CommanderWire extends Omit<CommanderPane, "place"> {
   readonly features: readonly string[];
   /** What waits for the user; absent when nothing does. */
   readonly ask?: AskSummary;
+  /** The version of `dgrm` that runs; absent for one that does not say it. */
+  readonly version?: string;
+  /** A newer version that is installed, or the change to one that is under way; absent when there is none. */
+  readonly renewal?: Renewal;
 }
 
 /** The answer about one commander's question. */
@@ -68,14 +74,17 @@ function masked(pane: DirectedPane): DirectedPane {
 /** One commander as it is sent, with whether it asks. Every field is named here, so that nothing new gets out by itself. */
 async function wire(commander: CommanderPane, redact: boolean): Promise<CommanderWire> {
   const asks = commander.place === undefined ? null : await readAsk(commander.place);
-  const shown = {
+  const { version, renewal, open } = asks ?? {};
+  return {
     paneId: commander.paneId,
     workspaceId: commander.workspaceId,
     reportsState: commander.reportsState,
-    features: asks === null ? COMMANDER_FEATURES : [...COMMANDER_FEATURES, ASK_FEATURE],
+    features: [...COMMANDER_FEATURES, ...(asks === null ? [] : [ASK_FEATURE]), ...(version === undefined ? [] : [RENEW_FEATURE])],
     agents: redact ? commander.agents.map(masked) : commander.agents,
+    ...(version === undefined ? null : { version }),
+    ...(renewal === undefined ? null : { renewal }),
+    ...(open === undefined ? null : { ask: askSummary(open) }),
   };
-  return asks?.open === undefined ? shown : { ...shown, ask: askSummary(asks.open) };
 }
 
 /**

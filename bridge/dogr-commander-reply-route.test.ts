@@ -47,6 +47,10 @@ test("the audit names the pane, the device, the kind and the outcome, and nothin
     [form, { ask: form.open.id, touch: true }, { outcome: "notTaken" }, { intent: "touch", outcome: "notTaken" }],
     [permission, { ask: permission.open.id, button: 2 }, { outcome: "refused", why: "computer" }, { intent: "card", outcome: "refused", reason: "computer" }],
     [permission, { ask: form.open.id, button: 0 }, { outcome: "notTaken" }, { intent: "card", outcome: "notTaken" }],
+    // A restart: nothing is offered, a question is in the way, and nobody takes the request.
+    [ASKS.files.nothing, { renew: "0.9.64" }, { outcome: "refused", why: "none" }, { intent: "renew", outcome: "refused", reason: "none" }],
+    [form, { renew: "0.9.64" }, { outcome: "refused", why: "open" }, { intent: "renew", outcome: "refused", reason: "open" }],
+    [{ ...ASKS.files.nothing, version: "0.9.63", renewal: { version: "0.9.64", step: "offered" } }, { renew: "0.9.64" }, { outcome: "notTaken" }, { intent: "renew", outcome: "notTaken" }],
     // Sent before: it is only looked for.
     [form, { ask: form.open.id, answers, again: true }, { outcome: "unknown" }, { intent: "form", outcome: "unknown" }],
   ] as const;
@@ -56,7 +60,7 @@ test("the audit names the pane, the device, the kind and the outcome, and nothin
     expect(lines).toHaveLength(1);
     const { ts: _ts, ...line } = JSON.parse(lines[0] ?? "");
     expect(line).toEqual({ action: "commander.answer", paneId: "t1", session: "main", device: "phone", detail });
-    for (const kept of ["private", ASKS.token, root, request, body.ask, "Always"]) expect(lines[0]).not.toContain(kept);
+    for (const kept of ["private", ASKS.token, root, request, "ask" in body ? body.ask : request, "Always"]) expect(lines[0]).not.toContain(kept);
   }
 });
 

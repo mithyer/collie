@@ -102,8 +102,24 @@ export interface ClosedAsk {
 /** What became of a request from a phone. */
 export type AskResult = { readonly request: string; readonly outcome: "taken" } | { readonly request: string; readonly outcome: "refused"; readonly why: string };
 
+/** How far the change to a newer `dgrm` is: it can be asked for, or it is installed, tried out, or waits until the commander may stop. */
+const STEPS = ["offered", "installing", "trying", "waiting"] as const;
+/** What went wrong with it the last time: the new version does not start, or the change to it failed. */
+const FAILURES = ["check", "restart"] as const;
+
+/** A newer version that is installed, or the change to one that is under way. */
+export interface Renewal {
+  readonly version: string;
+  readonly step: (typeof STEPS)[number];
+  readonly failed?: (typeof FAILURES)[number];
+}
+
 /** The file, without its token. */
 export interface AskDocument {
+  /** The version that runs. One that does not say it takes no request for a restart. */
+  readonly version?: string;
+  /** Absent when no newer version is installed and no change to one is under way. */
+  readonly renewal?: Renewal;
   /** Absent when nothing waits. */
   readonly open?: OpenAsk;
   /** The last ones that were open, the newest last. */
@@ -219,6 +235,36 @@ function resultOf(value: JsonValue | undefined): AskResult {
   return { request, outcome: "refused", why };
 }
 
+/** A version as `dgrm` names it. Nothing else goes on to a client. */
+const VERSION = /^\d{1,6}\.\d{1,6}\.\d{1,6}$/u;
+
+/**
+ * Whether a value is a version, `X.Y.Z` and nothing else.
+ * @param value The value.
+ */
+export function isVersion(value: JsonValue | undefined): value is string {
+  return typeof value === "string" && VERSION.test(value);
+}
+
+/** Reads how it stands with a newer version. What this build does not know counts as none: the question beside it has to stay readable. */
+// TEST:bridge/dogr-commander-ask.test.ts[a renewal this build does not know]
+function renewalOf(value: JsonValue | undefined): Renewal | undefined {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
+  const { version } = value;
+  const step = STEPS.find((known) => known === value.step);
+  if (step === undefined || !isVersion(version)) return undefined;
+  const failed = FAILURES.find((known) => known === value.failed);
+  return failed === undefined ? { version, step } : { version, step, failed };
+}
+
+/** Reads which version runs and whether a newer one waits; only what is there and known. */
+function versionsOf({ version, renewal }: JsonObject): Pick<AskDocument, "version" | "renewal"> {
+  // One that does not say its own version is older than this request, whatever else it writes.
+  if (!isVersion(version)) return {};
+  const next = renewalOf(renewal);
+  return next === undefined ? { version } : { version, renewal: next };
+}
+
 /**
  * Reads the content of the file.
  * @param text The content.
@@ -232,7 +278,7 @@ export function parseAsk(text: string, token: string): AskDocument | null {
     const file = objectOf(value);
     if (file.schema !== ASK_SCHEMA || file.token !== token) return null;
     const closed = listOf(file.closed, closedOf).filter((one) => one !== undefined);
-    const over = { closed, replies: maybe(file.replies, (replies) => listOf(replies, resultOf)) ?? [] };
+    const over = { ...versionsOf(file), closed, replies: maybe(file.replies, (replies) => listOf(replies, resultOf)) ?? [] };
     const waiting = maybe(file.open, openOf);
     return waiting === undefined ? over : { ...over, open: waiting };
   } catch {

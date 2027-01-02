@@ -127,7 +127,44 @@ export interface CommanderProbeDeps {
 }
 
 /** Cached toolchain probe function. */
-export type CommanderProbe = () => Promise<CommanderToolchain>;
+export interface CommanderProbe {
+  (): Promise<CommanderToolchain>;
+  /** Drops what is cached, also the result of a probe that is still running, because `dgrm` was replaced meanwhile. */
+  readonly forget?: () => void;
+}
+
+/** What the search for the programs needs, all of it replaceable in tests. */
+export type CommanderToolDeps = Required<Pick<CommanderProbeDeps, "env" | "home" | "host" | "loginPath" | "isExecutable" | "run">>;
+
+/** Where the programs are looked for. Strictly server-side: these are local paths. */
+export interface CommanderDirs {
+  /** The PATH of the login shell. */
+  readonly loginPath: string | undefined;
+  readonly loginEntries: ReadonlySet<string>;
+  readonly customXdgDataHome: boolean;
+  /** The folder of the Node.js that pi's installer brings. */
+  readonly piNodeDir: string;
+  /** Without {@link piNodeDir}. */
+  readonly baseDirs: string[];
+  readonly allDirs: string[];
+  readonly exts: string[];
+  /** `dgrm` as it is found there, with no link resolved; `null` when there is none. */
+  readonly dgrmPath: string | null;
+}
+
+/** Which Node.js runs the programs. */
+export interface CommanderNode {
+  /** Whether there is none at all. */
+  readonly missing: boolean;
+  /** One that is new enough; `null` when there is none. */
+  readonly path: string | null;
+  /** Its version, or the one that was found instead. */
+  readonly version?: string;
+  /** Whether the one of pi's installer was chosen and the login shell does not find it. */
+  readonly needsPiNode: boolean;
+  /** Whether one that is there did not tell its version. */
+  readonly failed: boolean;
+}
 
 /**
  * Tells whether an adapter can host and start a commander from the phone, strictly from capabilities and the Dogr workspace transport.
@@ -146,16 +183,17 @@ export function supportsCommanderStart(host: WorkspaceHost, supports: MuxConfig[
 }
 
 /**
- * Adds the Dogr-only `dogrCommander` capability flag without branching on a multiplexer name.
+ * Adds the Dogr-only `dogrCommander` and `dogrCommanderUpdate` capability flags without branching on a multiplexer name.
  * @param capabilities The adapter's declared capability flags.
  * @param host The adapter or publication object (carrying `dogrWorkspaceCall` when supported).
- * @returns A copy of `capabilities` with `dogrCommander` set.
+ * @returns A copy of `capabilities` with `dogrCommander` set, and with `dogrCommanderUpdate`, which needs only the Dogr transport: looking
+ *   for a newer `dgrm` and installing it opens no tab and types nothing.
  */
 // TEST:bridge/dogr-commander-start.test.ts[capability flag depends only on transport and capabilities]
 export function withCommanderCapability(capabilities: MuxConfig["capabilities"], host: WorkspaceHost): MuxConfig["capabilities"] {
   const supported = supportsCommanderStart(host, capabilities);
   // SAFETY: upstream's MuxCapability union omits Dogr-only keys; crew `parseMuxReport` and clients keep extra booleans.
-  return { ...capabilities, dogrCommander: supported } as MuxConfig["capabilities"];
+  return { ...capabilities, dogrCommander: supported, dogrCommanderUpdate: dogrWorkspaceRPC(host) !== null } as MuxConfig["capabilities"];
 }
 
 /**
@@ -205,7 +243,7 @@ function parsePiVersion(out: string): string | undefined {
 }
 
 /** Parses `dgrm --version` (`dgrm X.Y.Z`). */
-function parseDgrmVersion(out: string): string | undefined {
+export function parseDgrmVersion(out: string): string | undefined {
   return DGRM_VERSION_LINE.exec(out)?.[1];
 }
 
@@ -301,13 +339,14 @@ function hasDgrs(
   return isExecutable(join(home, "Library", "Application Support", "dev.dogr.desktop", "bin", "dgrs"));
 }
 
-/** Runs one toolchain probe with no caching, parallelizing independent subprocess stages to stay within {@link COMMANDER_PROBE_BUDGET_MS}. */
-async function probeOnce(deps: Required<Pick<CommanderProbeDeps, "env" | "home" | "host" | "loginPath" | "isExecutable" | "run" | "timeoutMs">>): Promise<CommanderToolchain> {
-  const { env, home, host, isExecutable, run, timeoutMs } = deps;
-  const startedAt = Date.now();
-  const overallBudgetMs = timeoutMs === PROBE_TIMEOUT_MS ? COMMANDER_PROBE_BUDGET_MS : LOGIN_PATH_TIMEOUT_MS + 2 * timeoutMs;
-  const stageTimeout = (): number => Math.max(1, Math.min(timeoutMs, overallBudgetMs - (Date.now() - startedAt)));
-  const loginPath = await deps.loginPath();
+/**
+ * Finds the folders with the programs, and `dgrm` in them. Shared with the update (bridge/dogr-commander-update.ts), so that both mean
+ * the same `dgrm`.
+ * @param deps Environment, login shell and file check.
+ * @returns The folders, in the order they are searched.
+ */
+export async function commanderDirs({ env, home, host, loginPath: ask, isExecutable }: CommanderToolDeps): Promise<CommanderDirs> {
+  const loginPath = await ask();
   const baseDirs = searchDirs(loginPath, home, host);
   const loginEntries = new Set((loginPath ?? "").split(host.path.delimiter).filter((entry) => entry !== "" && host.path.isAbsolute(entry)));
   const xdgDataHome = envGet(env, "XDG_DATA_HOME", host)?.trim();
@@ -317,77 +356,104 @@ async function probeOnce(deps: Required<Pick<CommanderProbeDeps, "env" | "home" 
   const allDirs = unique([...baseDirs, piNodeDir]);
   const exts = toolExts(env, host);
 
-  const dgrmPath = findIn(DOGR_COMMANDER_AGENT, allDirs, isExecutable, exts);
-  const piPath = findPi(env, host, allDirs, exts, isExecutable);
-  const dgrsFound = hasDgrs(env, home, host, allDirs, exts, isExecutable);
+  return { loginPath, loginEntries, customXdgDataHome, piNodeDir, baseDirs, allDirs, exts, dgrmPath: findIn(DOGR_COMMANDER_AGENT, allDirs, isExecutable, exts) };
+}
+
+/**
+ * Picks a usable Node.js, preferring pi-installer's copy when the system one is absent or too old (`commander-setup.sh`).
+ * Both candidates are asked in parallel, so this takes at most one `capMs`.
+ * @param deps Environment, file check and runner.
+ * @param dirs The folders of {@link commanderDirs}.
+ * @param capMs How long one may take, in milliseconds.
+ * @returns What was found.
+ */
+export async function commanderNode({ env, isExecutable, run }: CommanderToolDeps, dirs: CommanderDirs, capMs: number): Promise<CommanderNode> {
+  const { baseDirs, piNodeDir, exts, loginEntries } = dirs;
   const systemNode = findIn("node", baseDirs, isExecutable, exts);
   const piNode = findIn("node", [piNodeDir], isExecutable, exts);
-
-  // Pick a usable Node.js, preferring pi-installer's copy when the system one is absent or too old (`commander-setup.sh`).
-  // Probe both candidate binaries in parallel so the node stage takes at most one `timeoutMs`.
-  let nodePath: string | null = null;
-  let nodeVersion: string | undefined;
+  let path: string | null = null;
+  let version: string | undefined;
   let needsPiNode = false;
-  let nodeFailed = false;
-  const versions: { dgrm?: string; node?: string; pi?: string } = {};
+  let failed = false;
 
-  const checkNode = async (candidate: string, capMs: number): Promise<{ ok: boolean; version?: string }> => {
+  const checkNode = async (candidate: string): Promise<{ ok: boolean; version?: string }> => {
     const done = await run([candidate, "--version"], env, capMs);
     if (done === null || done.code !== 0) return { ok: false };
-    const version = parseSemver(done.out);
-    return { ok: version !== undefined, version };
+    const found = parseSemver(done.out);
+    return { ok: found !== undefined, version: found };
   };
 
-  const nodeCap = stageTimeout();
   const [sysRes, piNodeRes] = await Promise.all([
-    systemNode !== null ? checkNode(systemNode, nodeCap) : Promise.resolve(null),
-    piNode !== null ? checkNode(piNode, nodeCap) : Promise.resolve(null),
+    systemNode !== null ? checkNode(systemNode) : Promise.resolve(null),
+    piNode !== null ? checkNode(piNode) : Promise.resolve(null),
   ]);
 
   if (sysRes !== null) {
-    if (sysRes.version !== undefined) versions.node = sysRes.version;
-    if (sysRes.ok && versionAtLeast(sysRes.version, OLDEST_NODE)) {
-      nodePath = systemNode;
-      nodeVersion = sysRes.version;
-    } else if (!sysRes.ok) {
-      nodeFailed = true;
-    }
+    version = sysRes.version;
+    if (sysRes.ok && versionAtLeast(sysRes.version, OLDEST_NODE)) path = systemNode;
+    else if (!sysRes.ok) failed = true;
   }
-  if (nodePath === null && piNodeRes !== null) {
-    if (piNodeRes.version !== undefined && (versions.node === undefined || versionAtLeast(piNodeRes.version, OLDEST_NODE))) {
-      versions.node = piNodeRes.version;
-    }
+  if (path === null && piNodeRes !== null) {
+    if (piNodeRes.version !== undefined && (version === undefined || versionAtLeast(piNodeRes.version, OLDEST_NODE))) version = piNodeRes.version;
     if (piNodeRes.ok && versionAtLeast(piNodeRes.version, OLDEST_NODE)) {
-      nodePath = piNode;
-      nodeVersion = piNodeRes.version;
+      path = piNode;
       needsPiNode = !loginEntries.has(piNodeDir);
-      nodeFailed = false;
+      failed = false;
     } else if (systemNode === null && !piNodeRes.ok) {
-      nodeFailed = true;
+      failed = true;
     }
   }
+  return { missing: systemNode === null && piNode === null, path, version, needsPiNode, failed };
+}
+
+/**
+ * The environment the programs run in: the chosen Node.js and the folders of the programs, so that `#!/usr/bin/env node` resolves.
+ * @param deps The environment of this process.
+ * @param dirs The folders of {@link commanderDirs}.
+ * @param node The choice of {@link commanderNode}.
+ * @param programs The paths of the programs.
+ * @returns A copy of the environment with another `PATH`.
+ */
+export function commanderEnv(
+  { env, host }: CommanderToolDeps,
+  { loginPath, piNodeDir }: CommanderDirs,
+  { needsPiNode }: CommanderNode,
+  programs: readonly string[],
+): Record<string, string | undefined> {
+  const append = programs.map(dirOf).filter((dir) => isAbsolute(dir) && dir !== piNodeDir);
+  return envWithDirs(env, host, loginPath, needsPiNode ? [piNodeDir] : [], append);
+}
+
+/** Runs one toolchain probe with no caching, parallelizing independent subprocess stages to stay within {@link COMMANDER_PROBE_BUDGET_MS}. */
+async function probeOnce(deps: CommanderToolDeps & Required<Pick<CommanderProbeDeps, "timeoutMs">>): Promise<CommanderToolchain> {
+  const { env, home, host, isExecutable, run, timeoutMs } = deps;
+  const startedAt = Date.now();
+  const overallBudgetMs = timeoutMs === PROBE_TIMEOUT_MS ? COMMANDER_PROBE_BUDGET_MS : LOGIN_PATH_TIMEOUT_MS + 2 * timeoutMs;
+  const stageTimeout = (): number => Math.max(1, Math.min(timeoutMs, overallBudgetMs - (Date.now() - startedAt)));
+  const dirs = await commanderDirs(deps);
+  const { allDirs, exts, piNodeDir, loginEntries, customXdgDataHome, dgrmPath } = dirs;
+  const piPath = findPi(env, host, allDirs, exts, isExecutable);
+  const dgrsFound = hasDgrs(env, home, host, allDirs, exts, isExecutable);
+  const node = await commanderNode(deps, dirs, stageTimeout());
+  const versions: { dgrm?: string; node?: string; pi?: string } = {};
+  if (node.version !== undefined) versions.node = node.version;
 
   const missing: CommanderPrerequisite[] = [];
   if (dgrmPath === null) missing.push("dgrm");
-  if (systemNode === null && piNode === null) missing.push("node");
+  if (node.missing) missing.push("node");
   if (piPath === null) missing.push("pi");
   if (!dgrsFound) missing.push("dgrs");
   if (missing.length > 0) return { ok: false, reason: "missing", missing, versions };
 
-  if (nodePath === null) {
-    return { ok: false, reason: nodeFailed ? "check_failed" : "node_too_old", missing: [], versions };
-  }
-  if (!versionAtLeast(nodeVersion, OLDEST_NODE)) {
-    return { ok: false, reason: "node_too_old", missing: [], versions };
+  if (node.path === null) {
+    return { ok: false, reason: node.failed ? "check_failed" : "node_too_old", missing: [], versions };
   }
 
   // Probe `pi` and `dgrm` in parallel using the chosen Node.js and tool directories so `#!/usr/bin/env node` resolves properly.
   // Results are still evaluated in strict priority order so reported versions match sequential probing.
   const dgrmDir = dirOf(dgrmPath!);
   const piDir = dirOf(piPath!);
-  const runPrepend = needsPiNode ? [piNodeDir] : [];
-  const runAppend = [dgrmDir, piDir].filter((dir) => isAbsolute(dir) && dir !== piNodeDir);
-  const runEnv = envWithDirs(env, host, loginPath, runPrepend, runAppend);
+  const runEnv = commanderEnv(deps, dirs, node, [dgrmPath!, piPath!]);
 
   const toolCap = stageTimeout();
   const [piDone, dgrmVerDone] = await Promise.all([
@@ -411,7 +477,7 @@ async function probeOnce(deps: Required<Pick<CommanderProbeDeps, "env" | "home" 
 
   const extraDirs = [dgrmDir, piDir].filter((dir) => dir !== "" && dir !== piNodeDir && !loginEntries.has(dir));
   const startCommand = buildStartCommand({
-    needsPiNode,
+    needsPiNode: node.needsPiNode,
     customXdgDataHome,
     extraDirs,
     home,
@@ -441,20 +507,27 @@ export function createCommanderProbe(deps: CommanderProbeDeps = {}): CommanderPr
   let cached: { readonly result: CommanderToolchain; readonly expiresAt: number } | null = null;
   let inflight: Promise<CommanderToolchain> | null = null;
 
-  return () => {
+  const probe = (): Promise<CommanderToolchain> => {
     const at = now();
     if (cached !== null && at < cached.expiresAt) return Promise.resolve(cached.result);
     if (inflight !== null) return inflight;
-    inflight = probeOnce({ env, home, host, loginPath, isExecutable, run, timeoutMs })
+    const mine: Promise<CommanderToolchain> = probeOnce({ env, home, host, loginPath, isExecutable, run, timeoutMs })
       .then((result) => {
-        cached = { result, expiresAt: now() + (result.ok ? cacheMs : failCacheMs) };
+        // One that was forgotten while it ran may have seen the programs as they were before.
+        if (inflight === mine) cached = { result, expiresAt: now() + (result.ok ? cacheMs : failCacheMs) };
         return result;
       })
       .finally(() => {
-        inflight = null;
+        if (inflight === mine) inflight = null;
       });
-    return inflight;
+    inflight = mine;
+    return mine;
   };
+  const forget = (): void => {
+    cached = null;
+    inflight = null;
+  };
+  return Object.assign(probe, { forget });
 }
 
 /** Default process-wide cached probe used by the stamped route. */

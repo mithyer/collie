@@ -88,6 +88,19 @@ test("the list says that there is a question and no word of it", async () => {
   });
 });
 
+test("the list says which version runs and whether it can restart as a newer one", async () => {
+  const renewal = { version: "0.9.64", step: "offered", failed: "check" };
+  const first = async (more: JsonObject) => {
+    const { commanders } = await (await dogrCommandersRoute(asking({ ...ASKS.files.nothing, ...more }), true)).json();
+    const { features, version, renewal: offered } = commanders[0];
+    return { features, version, renewal: offered };
+  };
+  expect(await first({ version: "0.9.63", renewal })).toEqual({ features: ["agents", "ask", "renew"], version: "0.9.63", renewal });
+  expect(await first({ version: "0.9.63" })).toEqual({ features: ["agents", "ask", "renew"], version: "0.9.63", renewal: undefined });
+  // An older dgrm does not say its version.
+  expect(await first({})).toEqual({ features: ["agents", "ask"], version: undefined, renewal: undefined });
+});
+
 test("the whole question, with the time that is left", async () => {
   const read = async (file: JsonObject, now = 0) => {
     const response = await dogrCommanderAskRoute(asking(file), "t1", true, () => now);

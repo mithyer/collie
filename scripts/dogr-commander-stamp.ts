@@ -288,6 +288,7 @@ import { dogrCommanderReplyRoute } from "./dogr-commander-reply-route.ts";
 import { dogrCommanderAskRoute, dogrCommandersRoute } from "./dogr-commander-route.ts";
 import { COMMANDER_START_POST_ROUTE_BUDGET_S, COMMANDER_START_READ_ROUTE_BUDGET_S, withCommanderCapability } from "./dogr-commander-start.ts";
 import { dogrCommanderStartGet, dogrCommanderStartPost } from "./dogr-commander-start-route.ts";
+import { dogrCommanderUpdateGet, dogrCommanderUpdatePost } from "./dogr-commander-update-route.ts";
 import type { DogrWorkspaceRPC } from "./dogr-workspaces-rpc.ts";
 ${importAnchor}`,
     file,
@@ -357,6 +358,23 @@ const TOPOLOGY_CREATES: ReadonlySet<string> = new Set(["/api/launch", "/api/work
         { audit: caller.audit, device: caller.device(), session: resolved.name },
         { receipts: launchReceipts, typeIntoFreshShell, sendReplySteps, awaitPaneReady, settleTopology },
       );
+    }
+    // Dogr commander: which dgrm is installed on this computer and which is the newest; read only, also across a crew link.
+    if (pathname === "/api/dogr/commander/update" && req.method === "GET") {
+      const unseen = caller.gate("read");
+      if (unseen) return unseen;
+      server.timeout(req, COMMANDER_START_READ_ROUTE_BUDGET_S);
+      const looking = await caller.resolve();
+      if (looking instanceof Response) return looking;
+      return dogrCommanderUpdateGet(looking.herdr);
+    }
+    // Dogr commander: downloads and installs the newest dgrm, which needs a device that may write.
+    if (pathname === "/api/dogr/commander/update" && req.method === "POST") {
+      const barred = caller.gate("write");
+      if (barred) return barred;
+      const updating = await caller.resolve();
+      if (updating instanceof Response) return updating;
+      return dogrCommanderUpdatePost(updating.herdr, req, { audit: caller.audit, device: caller.device(), session: updating.name });
     }
     // Dogr commander: the question that is open in one of them, by its pane.
     if (pathname === "/api/dogr/commander/ask" && req.method === "GET") {
@@ -449,8 +467,8 @@ export function stampCommanderForward(source: string): string {
     source,
     "  /^accounts$/,\n];",
     `  /^accounts$/,
-  // Dogr commander: the member's own commanders, what one asks, and whether/how to start one. A member without the route answers 404.
-  /^dogr\\/(?:commanders|commander\\/(?:ask|start))$/,
+  // Dogr commander: the member's own commanders, what one asks, whether/how to start one, and its dgrm. A member without the route answers 404.
+  /^dogr\\/(?:commanders|commander\\/(?:ask|start|update))$/,
 ];`,
     file,
   );
@@ -458,17 +476,18 @@ export function stampCommanderForward(source: string): string {
     listed,
     "  if (FORWARDABLE.some((re) => re.test(route))) return true;",
     `  if (FORWARDABLE.some((re) => re.test(route))) return true;
-  // Dogr commander: an answer to a commander's question, and starting one. No other method crosses on those routes.
+  // Dogr commander: an answer to a commander's question, starting one, and updating dgrm. No other method crosses on those routes.
   if (method === "POST" && route === "dogr/commander/ask") return true;
-  if (method === "POST" && route === "dogr/commander/start") return true;`,
+  if (method === "POST" && route === "dogr/commander/start") return true;
+  if (method === "POST" && route === "dogr/commander/update") return true;`,
     file,
   );
   const judged = replaceOnce(
     crossing,
     '  if (route === "accounts") return "read";',
     `  if (route === "accounts") return "read";
-  // Dogr commander: reads change nothing on the member; answers and starts do.
-  if (route === "dogr/commanders" || ((route === "dogr/commander/ask" || route === "dogr/commander/start") && method === "GET")) return "read";`,
+  // Dogr commander: reads change nothing on the member; answers, starts and updates do.
+  if (route === "dogr/commanders" || (/^dogr\\/commander\\/(?:ask|start|update)$/.test(route) && method === "GET")) return "read";`,
     file,
   );
   const budgeted = replaceOnce(
@@ -481,8 +500,8 @@ const CREATE_ROUTES: ReadonlySet<string> = new Set(["launch", "tab", "workspace"
   const readBudgeted = replaceOnce(
     budgeted,
     "  return PANE_SCREEN_ROUTE.test(route) ? PANE_READ_BUDGET_MS : undefined;",
-    `  // Dogr commander: readiness probes login shell, node, pi and dgrm, so give the GET its own budget above the member deadline.
-  if (route === "dogr/commander/start") return COMMANDER_START_READ_BUDGET_MS;
+    `  // Dogr commander: both ask the login shell, node and dgrm, so give the GET its own budget above the member deadline.
+  if (route === "dogr/commander/start" || route === "dogr/commander/update") return COMMANDER_START_READ_BUDGET_MS;
   return PANE_SCREEN_ROUTE.test(route) ? PANE_READ_BUDGET_MS : undefined;`,
     file,
   );
@@ -490,9 +509,10 @@ const CREATE_ROUTES: ReadonlySet<string> = new Set(["launch", "tab", "workspace"
     readBudgeted,
     '  if (route === "accounts") return null;',
     `  if (route === "accounts") return null;
-  // Dogr commander: the member writes the same names for an answer and a start; the GET reads are not audited.
+  // Dogr commander: the member writes the same names for an answer, a start and an update; the GET reads are not audited.
   if (route === "dogr/commander/ask") return method === "GET" ? null : "commander.answer";
-  if (route === "dogr/commander/start") return method === "GET" ? null : "commander.start";`,
+  if (route === "dogr/commander/start") return method === "GET" ? null : "commander.start";
+  if (route === "dogr/commander/update") return method === "GET" ? null : "commander.update";`,
     file,
   );
   const named = replaceOnce(

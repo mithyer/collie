@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ASK_LARGEST, askWire, isAskFolder, isPrivate, parseAsk, readAsk, readAtMost } from "./dogr-commander-ask.ts";
 import ASKS from "./fixtures/dogr-commander/asks.json";
-import type { JsonObject } from "./json.ts";
+import type { JsonObject, JsonValue } from "./json.ts";
 
 const { token } = ASKS;
 const root = realpathSync(mkdtempSync(join(tmpdir(), "dogr-ask-")));
@@ -34,6 +34,27 @@ test("reads what dgrm writes", async () => {
     kinds[name] = read?.open?.kind;
   }
   expect(kinds).toEqual({ nothing: undefined, form: "form", card: "card", local: "local", permission: "card", plugin: "card", aside: "form", closed: undefined });
+});
+
+test("a renewal this build does not know is none, and the question beside it stays readable", async () => {
+  const read = async (more: JsonObject) => {
+    const { version, renewal, open } = (await readAsk({ folder: folderWith({ ...ASKS.files.form, ...more }), token })) ?? {};
+    expect(open?.kind).toBe("form");
+    return JSON.parse(JSON.stringify({ version, renewal }));
+  };
+  const version = "0.9.63";
+  for (const step of ["offered", "installing", "trying", "waiting"]) {
+    expect(await read({ version, renewal: { version: "0.9.64", step } })).toEqual({ version, renewal: { version: "0.9.64", step } });
+  }
+  for (const failed of ["check", "restart"]) {
+    const renewal = { version: "0.9.64", step: "offered", failed };
+    expect(await read({ version, renewal })).toEqual({ version, renewal });
+  }
+  // Words of a later dgrm, and whatever else it adds.
+  expect(await read({ version, renewal: { version: "0.9.64", step: "offered", failed: "later", log: "/private" } })).toEqual({ version, renewal: { version: "0.9.64", step: "offered" } });
+  const unknown: JsonValue[] = [{ version: "0.9.64", step: "later" }, { version: "/private", step: "offered" }, { step: "offered" }, {}, [], null, "offered"];
+  for (const renewal of unknown) expect([renewal, await read({ version, renewal })]).toEqual([renewal, { version }]);
+  for (const wrong of ["0.9", "private words", "0.9.63\n", 1, null]) expect([wrong, await read({ version: wrong, renewal: { version: "0.9.64", step: "offered" } })]).toEqual([wrong, {}]);
 });
 
 test("a folder that is not the commander's own is not read", async () => {

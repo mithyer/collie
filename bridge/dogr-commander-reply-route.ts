@@ -1,10 +1,11 @@
-// `POST /api/dogr/commander/ask?pane=<id>`: an answer from the phone to what a commander asks, or a touch that starts its time anew.
+// `POST /api/dogr/commander/ask?pane=<id>`: an answer from the phone to what a commander asks, a touch that starts its time anew, or the
+// request to restart as the installed version of `dgrm`.
 // The dispatcher (stamped into server.ts by scripts/dogr-commander-stamp.ts) runs the write gate and resolves the session, and with it a
 // crew member, before it calls this.
 // TEST:bridge/dogr-commander-reply-route.test.ts
 import type { AuditDetail, AuditLog } from "./audit.ts";
 import type { CommanderPane } from "./dogr-commander.ts";
-import { parseReplyBody, REPLY_LARGEST, REPLY_TIMING, sendReply, type ReplyOutcome, type ReplyTiming, type Wish } from "./dogr-commander-reply.ts";
+import { parseReplyBody, REPLY_LARGEST, REPLY_TIMING, sendReply, type AskReply, type ReplyOutcome, type ReplyTiming } from "./dogr-commander-reply.ts";
 import { commanderAt } from "./dogr-commander-route.ts";
 import type { WorkspaceHost } from "./dogr-workspaces-rpc.ts";
 import type { JsonValue } from "./json.ts";
@@ -30,14 +31,19 @@ function answer(body: ReplyOutcome | { readonly code: string }, status = 200): R
   return Response.json(body, { status, headers: { "cache-control": "no-store" } });
 }
 
-/** Reads a body up to the size of a request, or refuses one that is larger or breaks off. */
-async function readWhole(req: Request): Promise<string | Response> {
+/**
+ * Reads a body up to a size, or refuses one that is larger or breaks off.
+ * @param req The request.
+ * @param most The most bytes.
+ * @returns The text, or the refusal: 413 `large` or 400 `invalid`.
+ */
+export async function readWhole(req: Request, most: number): Promise<string | Response> {
   const parts: Uint8Array[] = [];
   let size = 0;
   try {
     for await (const part of req.body ?? []) {
       size += part.byteLength;
-      if (size > REPLY_LARGEST) return answer({ code: "large" }, 413);
+      if (size > most) return answer({ code: "large" }, 413);
       parts.push(part);
     }
     return Buffer.concat(parts).toString("utf8");
@@ -46,8 +52,12 @@ async function readWhole(req: Request): Promise<string | Response> {
   }
 }
 
-/** Parses a text; `undefined` when it is no JSON. */
-function parsed(text: string): JsonValue | undefined {
+/**
+ * Parses a text.
+ * @param text The text.
+ * @returns The value; `undefined` when it is no JSON.
+ */
+export function parsed(text: string): JsonValue | undefined {
   try {
     return JSON.parse(text);
   } catch {
@@ -56,14 +66,15 @@ function parsed(text: string): JsonValue | undefined {
 }
 
 /** What kind of request it is. The audit says no more about it: not the question, and not what was chosen. */
-function kindOf(wish: Wish): "card" | "form" | "touch" {
+function kindOf(wish: AskReply["wish"]): "card" | "form" | "touch" | "renew" {
   if ("touch" in wish) return "touch";
+  if ("renew" in wish) return "renew";
   return "button" in wish ? "card" : "form";
 }
 
 /** Reads the request and finds the commander, or says why not. */
 async function find(adapter: WorkspaceHost, req: Request, paneId: string | null) {
-  const text = await readWhole(req);
+  const text = await readWhole(req, REPLY_LARGEST);
   if (text instanceof Response) return text;
   const reply = parseReplyBody(parsed(text));
   if (reply === null) return answer({ code: "invalid" }, 400);
@@ -72,7 +83,7 @@ async function find(adapter: WorkspaceHost, req: Request, paneId: string | null)
 }
 
 /** Notes what became of a request. */
-function note(caller: ReplyCaller, { paneId }: CommanderPane, wish: Wish, result: ReplyOutcome): void {
+function note(caller: ReplyCaller, { paneId }: CommanderPane, wish: AskReply["wish"], result: ReplyOutcome): void {
   // These two names stay readable when the audit keeps no contents (`METADATA_KEYS`).
   const detail: AuditDetail = { intent: kindOf(wish), outcome: result.outcome };
   if (result.outcome === "refused") detail.reason = result.why;
@@ -80,7 +91,7 @@ function note(caller: ReplyCaller, { paneId }: CommanderPane, wish: Wish, result
 }
 
 /**
- * Brings an answer to a commander.
+ * Brings an answer, or the request to restart, to a commander.
  * @param adapter The resolved session's adapter.
  * @param req The request; its body is read here, see `parseReplyBody`.
  * @param paneId The commander's pane; `null` when the request names none.

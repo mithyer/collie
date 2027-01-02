@@ -7,7 +7,7 @@ import { randomUUID } from "node:crypto";
 import { link, lstat, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { AskPlace } from "./dogr-commander.ts";
-import { isAskFolder, isPrivate, readAsk, type AskDocument, type AskHow, type ClosedAsk, type OpenAsk } from "./dogr-commander-ask.ts";
+import { isAskFolder, isPrivate, isVersion, readAsk, type AskDocument, type AskHow, type ClosedAsk, type OpenAsk } from "./dogr-commander-ask.ts";
 import type { JsonObject, JsonValue } from "./json.ts";
 
 /** The one form of a request `dgrm` understands. */
@@ -29,16 +29,22 @@ export interface FilledQuestion {
   readonly own?: string;
 }
 
-/** What a request does: presses a button, answers a form, or only starts the time anew. */
+/** What a request does to a question: presses a button, answers a form, or only starts the time anew. */
 export type Wish = { readonly button: number } | { readonly answers: readonly FilledQuestion[] } | { readonly touch: true };
 
+/** The wish that the commander restarts as the installed version. It is about no question. */
+export interface RenewWish {
+  /** The version that was offered. `dgrm` starts whichever is installed by then. */
+  readonly renew: string;
+}
+
 /** A request of a client. */
-export interface AskReply {
+export type AskReply = ReplyBase & ({ /** The id of the question it was made for. */ readonly ask: string; readonly wish: Wish } | { readonly ask?: undefined; readonly wish: RenewWish });
+
+/** What every request has. */
+interface ReplyBase {
   /** Its id. The same id is never carried out twice. */
   readonly request: string;
-  /** The id of the question it was made for. */
-  readonly ask: string;
-  readonly wish: Wish;
   /**
    * The client sent this request before and did not hear what became of it, so it is only looked for. Only the client can know that:
    * the first try may have come to an earlier process, or never have arrived. One that hides it deceives nobody but itself: it may hear
@@ -111,17 +117,20 @@ function wishOf({ button, answers, touch }: JsonObject): Wish | null {
 
 /**
  * Reads the body of a request.
- * @param body The parsed body: `{ request, ask }` and one of `button`, `answers` and `touch: true`; for a repeat also `again: true`.
+ * @param body The parsed body: `{ request, ask }` and one of `button`, `answers` and `touch: true`, or `{ request, renew }` with the version
+ *   that was offered; for a repeat also `again: true`.
  * @returns The request; `null` when it is not exactly that.
  */
 // TEST:bridge/dogr-commander-reply.test.ts[a body that is not exactly right is no request]
 export function parseReplyBody(body: JsonValue | undefined): AskReply | null {
-  if (!has(body, ["request", "ask", "button", "answers", "touch", "again"])) return null;
-  const { request, ask, again } = body;
+  const isRenewal = has(body, ["request", "renew", "again"]);
+  if (!isRenewal && !has(body, ["request", "ask", "button", "answers", "touch", "again"])) return null;
+  const { request, ask, renew, again } = body;
+  if (typeof request !== "string" || !REQUEST.test(request) || (again !== undefined && again !== true)) return null;
+  const base = again === undefined ? { request } : { request, again };
+  if (isRenewal) return isVersion(renew) ? { ...base, wish: { renew } } : null;
   const wish = wishOf(body);
-  if (wish === null || typeof request !== "string" || !REQUEST.test(request) || typeof ask !== "string" || ask === "") return null;
-  if (again === undefined) return { request, ask, wish };
-  return again === true ? { request, ask, wish, again } : null;
+  return wish === null || typeof ask !== "string" || ask === "" ? null : { ...base, ask, wish };
 }
 
 /** The refusal of an answer to a question that is over. */
@@ -153,7 +162,9 @@ function misfit(open: OpenAsk, wish: Wish): string | undefined {
 }
 
 /** Refuses what cannot be right by what the file says already, so that it is not even written. */
-function refusedHere({ open, closed }: AskDocument, { ask, wish }: AskReply): ReplyOutcome | undefined {
+function refusedHere({ open, closed, renewal }: AskDocument, { ask, wish }: AskReply): ReplyOutcome | undefined {
+  // Without an offer `dgrm` may look for requests only every few seconds, and an older one does not know this request. Else it decides.
+  if (ask === undefined) return renewal === undefined ? { outcome: "refused", why: open === undefined ? "none" : "open" } : undefined;
   // An id never comes back, so this is certain also when the file is a moment behind.
   const over = closed.find((one) => one.id === ask);
   if (over !== undefined) return refusedClosed(over);
@@ -254,8 +265,8 @@ async function lookAgain(place: AskPlace, reply: AskReply, timing: ReplyTiming):
   if (document === null) return null;
   const end = performance.now() + timing.wait + timing.back;
   for (;;) {
-    // A touch closes no question, so the end of the question says nothing about it.
-    const over = "touch" in reply.wish ? undefined : document?.closed.find((one) => one.id === reply.ask);
+    // A touch closes no question, so the end of the question says nothing about it. A restart is about none.
+    const over = reply.ask === undefined || "touch" in reply.wish ? undefined : document?.closed.find((one) => one.id === reply.ask);
     const word = document === null ? undefined : (resultOf(document, reply) ?? (over && refusedClosed(over)));
     if (word !== undefined) return word;
     const left = end - performance.now();

@@ -410,6 +410,40 @@ test("a folder that takes no answers gets none", async () => {
   expect(await sendReply({ ...open.place, token: "another" }, { request: id(8), ask: card.open.id, wish, again: true }, SHORT)).toBeNull();
 });
 
+test("a request to restart is dgrm's to decide, and not written when nothing is offered", async () => {
+  const renew = "0.9.64";
+  const offered: JsonObject = { ...nothing, version: "0.9.63", renewal: { version: renew, step: "offered" } };
+  const { place, look, found, replies } = commander(offered);
+  look((request) => taken(offered, request));
+  expect(await sendReply(place, { request: id(1), wish: { renew } }, SHORT)).toEqual({ outcome: "taken" });
+  expect(found).toHaveLength(1);
+  const { at: _at, ...written } = found[0] ?? {};
+  expect(written).toEqual({ schema: "dogr-pi-commander.reply/1", token, renew });
+  expect(readdirSync(replies)).toEqual([]);
+  // A question came up in between: dgrm says so.
+  const covered = commander(offered);
+  covered.look((request) => refused({ ...offered, open: card.open }, request, "open"));
+  expect(await sendReply(covered.place, { request: id(2), wish: { renew } }, SHORT)).toEqual({ outcome: "refused", why: "open" });
+  // Nothing is offered: it is not even written.
+  for (const [file, why] of [[{ ...nothing, version: "0.9.63" }, "none"], [{ ...card, version: "0.9.63" }, "open"], [nothing, "none"]] as const) {
+    const quiet = commander(file);
+    quiet.look((request) => taken(file, request));
+    expect(await sendReply(quiet.place, { request: id(3), wish: { renew } }, SHORT)).toEqual({ outcome: "refused", why });
+    expect(quiet.found).toEqual([]);
+  }
+});
+
+test("a body that asks for a restart is exactly that", () => {
+  const good = { request: id(1), renew: "0.9.64" };
+  expect(parseReplyBody(good)).toEqual({ request: id(1), wish: { renew: "0.9.64" } });
+  expect(parseReplyBody({ ...good, again: true })).toEqual({ request: id(1), wish: { renew: "0.9.64" }, again: true });
+  const wrong: JsonValue[] = [
+    { renew: "0.9.64" }, { ...good, renew: true }, { ...good, renew: "v0.9.64" }, { ...good, renew: "0.9.64\n" }, { ...good, renew: "0.9.64-x" }, { ...good, renew: "../x" },
+    { ...good, ask: "a" }, { ...good, ask: "a", button: 0 }, { ...good, touch: true }, { ...good, path: "/x" }, { ...good, again: false },
+  ];
+  for (const body of wrong) expect([body, parseReplyBody(body)]).toEqual([body, null]);
+});
+
 test("a body that is not exactly right is no request", () => {
   const good = { request: id(1), ask: "a", button: 0 };
   expect(parseReplyBody(good)).toEqual({ request: id(1), ask: "a", wish: { button: 0 } });

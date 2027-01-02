@@ -165,7 +165,7 @@ describe("toolchain probe", () => {
     const bunNode = `${FAKE_HOME}/.bun/bin/node`;
     for (const loginPath of ["/usr/bin:/bin", ""]) {
       const { probe, calls } = harness({ files: [DGRM, PI, bunNode, DGRS], loginPath, runs: { [`${bunNode} --version`]: ok("v24.0.0\n") } });
-      expect((await probe()).startCommand).toBe('env PATH="$PATH:$HOME/.bun/bin:$HOME/.local/bin" dgrm');
+      expect((await probe()).startCommand).toBe('env PATH="$PATH:$HOME/.local/bin:$HOME/.bun/bin" dgrm');
       const path = calls.find(({ argv }) => argv[0] === DGRM)?.path?.split(":") ?? [];
       for (const dir of [`${FAKE_HOME}/.bun/bin`, "/usr/bin", "/bin"]) expect(path).toContain(dir);
     }
@@ -180,6 +180,21 @@ describe("toolchain probe", () => {
     });
     expect((await probe()).startCommand).toBe('env PATH="$HOME/.local/share/pi-node/current/bin:$PATH" dgrm');
     expect(calls.find(({ argv }) => argv[0] === DGRM)?.path?.startsWith(`${piNodeDir}:/usr/local/bin:`)).toBe(true);
+  });
+
+  test("extra fallback dirs in startCommand keep search order so node's folder does not shadow dgrm", async () => {
+    const localPi = "/usr/local/bin/pi";
+    const oldDgrm = "/usr/local/bin/dgrm";
+    const { probe } = harness({
+      files: [DGRM, NODE, localPi, oldDgrm, DGRS],
+      loginPath: "/usr/bin:/bin",
+      runs: {
+        [`${NODE} --version`]: ok("v24.0.0\n"),
+        [`${localPi} --version`]: ok(`${OLDEST_PI}\n`),
+        [`${oldDgrm} --version`]: ok("dgrm 0.5.0\n"),
+      },
+    });
+    expect((await probe()).startCommand).toBe('env PATH="$PATH:$HOME/.local/bin:/usr/local/bin" dgrm');
   });
 
   test("reports all missing prerequisites without leaking paths or env overrides", async () => {

@@ -475,8 +475,10 @@ async function probeOnce(deps: CommanderToolDeps & Required<Pick<CommanderProbeD
     return { ok: false, reason: "dgrm_too_old", missing: [], versions };
   }
 
-  // The new tab has the PATH of the login shell, so it also needs the folder of a Node.js that was found elsewhere.
-  const extraDirs = [dirOf(node.path), dgrmDir, piDir].filter((dir) => dir !== "" && dir !== piNodeDir && !loginEntries.has(dir));
+  // The new tab has the PATH of the login shell, so it also needs the folder of a Node.js that was found elsewhere. In the order of the
+  // search, so that the tab runs the programs that were checked and not others of the same name.
+  const needed = new Set([dirOf(node.path), dgrmDir, piDir]);
+  const extraDirs = allDirs.filter((dir) => needed.has(dir) && dir !== piNodeDir && !loginEntries.has(dir));
   const startCommand = buildStartCommand({
     needsPiNode: node.needsPiNode,
     customXdgDataHome,

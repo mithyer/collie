@@ -172,7 +172,7 @@ export type CommanderBox = "free" | "draft" | "taken";
 export function commanderBox(rows: readonly FrameRow[]): CommanderBox {
   const box = findBox(rows);
   if (box === null || !box.hasKeys) return "taken";
-  return box.inside.length === 1 && EMPTY.test(box.inside[0]!) ? "free" : "draft";
+  return box.inside.length === 1 && !box.above && !box.below && EMPTY.test(box.inside[0]!) ? "free" : "draft";
 }
 
 /**
@@ -181,52 +181,60 @@ export function commanderBox(rows: readonly FrameRow[]): CommanderBox {
  */
 const bare = (text: string): string => text.normalize("NFKC").replace(/[\s\uFE0E\uFE0F\u200D]/gu, "");
 
-/**
- * How much of a text stands from each of its parts to its end, without blanks.
- * @param parts The rows of the box, or the lines of a text.
- * @returns One length for each part.
- */
-function lengthsToEnd(parts: readonly string[]): readonly number[] {
-  let length = 0;
-  return parts
-    .toReversed()
-    .map((part) => (length += bare(part).length))
-    .toReversed();
-}
+/** How the editor of dgrm shows a large paste, as the only thing in a row of the box. */
+const FOLDED = /^ *\[paste #\d+ \+(\d+) lines\] *$/u;
+
+/** The editor folds a paste of more than 10 lines. */
+const FOLDS_FROM = 11;
+
+/** What begins such a label. */
+const LABEL = "[paste #";
 
 /**
- * Whether the line breaks of a text are in the box as well: the comparison without blanks does not see them. Every line that shows has to
- * begin a row. The box breaks long lines by itself, so it may have more rows than the text has lines.
- * @param box The box, which holds the signs of the text.
+ * A text without signs that could be read as a key or end a paste. `sendLines` of the Send Protocol took them out already; nothing here
+ * relies on that.
  * @param lines The lines of the text.
- * @param held How many signs show.
- * @returns False when a line break is missing.
+ * @returns The lines without control signs.
  */
-// TEST:bridge/dogr-commander-box.test.ts[a line break that is missing in the box is seen]
-function breaksShow(box: Box, lines: readonly string[], held: number): boolean {
-  if (lines.length === 1) return true;
-  if (!box.above && box.inside.length < lines.length) return false;
-  const rows = new Set(lengthsToEnd(box.inside));
-  const starts = lengthsToEnd(lines);
-  return lines.every((line, at) => bare(line) === "" || starts[at]! > held || rows.has(starts[at]!));
-}
+const cleaned = (lines: readonly string[]): readonly string[] =>
+  lines
+    .join("\n")
+    .replaceAll("\t", " ")
+    .replace(/[^\P{Cc}\n]/gu, "")
+    .split("\n");
+
+/**
+ * Whether a text is pasted and not typed: one of several lines, and one that holds something like the label of a paste. The editor puts
+ * an older paste in the place of such a label when it still knows one, but it looks for none inside a paste.
+ * @param lines The lines of the text.
+ * @returns True for a paste, which always folds.
+ */
+const isPasted = (lines: readonly string[]): boolean => lines.length > 1 || lines.some((line) => line.includes(LABEL));
 
 /**
  * Whether the box holds the typed text and nothing else, so that Enter sends exactly that. It must still have the keys. Enter takes the
  * marked entry of an open list of commands, so the text has to be one of the entries then, in
  * small letters or capitals: `/s` would run `/setting`.
+ *
+ * Of a pasted text the box shows only a label with the number of lines. The label has to be all that stands in the box, with exactly the
+ * number that was sent. Pasted text that stands there in full was not pasted by {@link commanderInput}, so Enter does not follow.
  * @param rows The rows of the screen, read after the text was typed into an empty box.
  * @param typed The text.
  * @returns True when Enter may follow.
  */
-// TEST:bridge/dogr-commander-box.test.ts[Enter follows only when the box holds exactly the text]
+// TEST:bridge/dogr-commander-box.test.ts[Enter follows only when the box holds exactly the text], [of a pasted text only the label with its number of lines counts]
 export function commanderBoxHolds(rows: readonly FrameRow[], typed: string): boolean {
   const box = findBox(rows);
   if (box === null || !box.hasKeys || box.below) return false;
   const listed = box.under.flatMap((row) => LISTED.exec(row)?.[1] ?? []);
   if (listed.length > 0 && !listed.includes(typed.trim().toLowerCase())) return false;
-  const [held, whole] = [bare(box.inside.join("")), bare(typed)];
-  return held !== "" && (box.above ? whole.endsWith(held) : whole === held) && breaksShow(box, typed.split("\n"), held.length);
+  const lines = cleaned(typed.split("\n"));
+  if (isPasted(lines)) {
+    const count = box.above || box.inside.length !== 1 ? undefined : FOLDED.exec(box.inside[0]!)?.[1];
+    return count !== undefined && Number(count) === Math.max(lines.length, FOLDS_FROM);
+  }
+  const [held, whole] = [bare(box.inside.join("")), bare(lines.join(""))];
+  return held !== "" && (box.above ? whole.endsWith(held) : whole === held);
 }
 
 /**
@@ -250,49 +258,34 @@ export const commanderLines = (lines: readonly string[]): readonly string[] => (
 const PASTE_FROM = "\u001B[200~";
 const PASTE_TO = "\u001B[201~";
 
-/** The editor of dgrm shows a paste as it is up to 10 lines and 1000 UTF-16 units. A larger one becomes "[paste #1 +12 lines]". */
-const PASTE_BREAKS = 9;
-const PASTE_UNITS = 1000;
-
 /**
- * Cuts a text into pieces that the editor of dgrm shows as they are. It puts a blank before a pasted piece that begins like a path when a
- * letter stands in front of it, so no piece begins there.
- * @param text The text.
- * @returns The pieces; together they are the text.
+ * What to write into the box for a text. One line is typed. Several are one single bracketed paste in one write.
+ *
+ * Never two pastes, and no keys between lines: a terminal hands a long write over in parts. When a part ends behind the escape sign that
+ * begins a paste, dgrm waits 10 ms for the rest and then takes the sign as Escape, which stops a working commander, and what follows as
+ * typed text. Inside a paste nothing is waited for and nothing is read as a key, so only the sign at the very start of the write counts,
+ * and a key for a new line, which can count as Enter in a window that opens meanwhile, is not needed.
+ *
+ * Empty lines at the end fill a short text up, so that every paste folds into a label in one row. In full it could scroll in the box, and
+ * nobody could see whether it is all there. The editor drops blanks at the end when it sends, after it put the text in place of the label.
+ * Commanders are only known on herdr-core and dogr-backend, whose text call writes the bytes as they are.
+ * @param lines The lines of the text.
+ * @returns The one text to write; empty when there is nothing to write.
  */
-function pastePieces(text: string): readonly string[] {
-  const pieces: string[] = [];
-  let piece = "";
-  let breaks = 0;
-  for (const sign of text) {
-    if (piece.length + sign.length > PASTE_UNITS || (sign === "\n" && breaks === PASTE_BREAKS)) {
-      // The letter goes along into the next piece.
-      const kept = /^[/~.]$/u.test(sign) && /\w$/u.test(piece) ? piece.slice(-1) : "";
-      pieces.push(piece.slice(0, piece.length - kept.length));
-      piece = kept;
-      breaks = 0;
-    }
-    piece += sign;
-    if (sign === "\n") breaks += 1;
-  }
-  return [...pieces, piece];
-}
-
-/**
- * What to write into the box for a text. One line is typed. Several are pasted, in one write and in pieces that stay readable: a key for a
- * new line can count as Enter in a question or a window that opens meanwhile, and the core makes each such key wait 150 ms. A paste presses
- * nothing anywhere. Commanders are only known on herdr-core and dogr-backend, whose text call writes the bytes as they are.
- * @param lines The lines of the text, as `sendLines` gives them: without control signs, so no end of a paste stands in them.
- * @returns The one text to write.
- */
-// TEST:bridge/dogr-commander-box.test.ts[several lines are pasted in pieces that stay readable]
+// TEST:bridge/dogr-commander-box.test.ts[several lines are one paste that always folds]
 export function commanderInput(lines: readonly string[]): string {
-  const text = commanderLines(lines).join("\n");
-  if (lines.length === 1) return text;
-  return pastePieces(text)
-    .map((piece) => `${PASTE_FROM}${piece}${PASTE_TO}`)
-    .join("");
+  const clean = cleaned(lines);
+  if (!isPasted(clean)) return commanderLines(clean).join("");
+  return `${PASTE_FROM}${clean.join("\n")}${"\n".repeat(Math.max(0, FOLDS_FROM - clean.length))}${PASTE_TO}`;
 }
+
+/**
+ * What the screen shows first of something that {@link commanderInput} gave, to find a write that the core did not confirm.
+ * @param input What was written. Nothing for another program begins with the mark of a paste, so it comes back as it is.
+ * @returns The beginning of the label for a paste.
+ */
+// TEST:bridge/dogr-commander-box.test.ts[several lines are one paste that always folds]
+export const commanderShown = (input: string): string => (input.startsWith(PASTE_FROM) ? LABEL : input);
 
 /**
  * The status of a pane for the Send Protocol. Upstream has none for an agent that stopped on an error, and none for a pane that is gone.

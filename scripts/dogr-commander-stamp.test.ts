@@ -36,6 +36,7 @@ import { Snooze } from "../bridge/snooze.ts";
 import type { AgentView, PaneWire } from "../bridge/types.ts";
 import type { UpdateMonitor } from "../bridge/update.ts";
 import { DOGR_COMMANDER_STAMPS } from "./dogr-commander-stamp.ts";
+import { displayWidth } from "../web/src/lib/text-width.ts";
 
 const ROOT = join(import.meta.dir, "..");
 /** The upstream text of a file of this checkout. */
@@ -393,17 +394,11 @@ describe("text for a commander, after the stamp", () => {
   /** As many rows as the box below shows of a text. */
   const BOX_ROWS = 6;
 
-  /** The resting screen with what the editor of dgrm makes of pasted lines; a text longer than the box scrolls in it. */
+  /** The resting screen with the label that the editor of dgrm shows for one paste of more than 10 lines; anything else stays as it is. */
   const pasted = (input: string): string => {
     // eslint-disable-next-line no-control-regex -- the marks of a paste are what is looked for
-    const lines = input.replace(/\u001B\[20[01]~/gu, "").split("\n");
-    const shown = lines.slice(-BOX_ROWS);
-    const hidden = lines.length - shown.length;
-    const rows = SCREENS.resting.split("\n");
-    const at = rows.findIndex((row) => row.includes("/ for commands"));
-    const top = hidden === 0 ? rows[at - 1]! : rows[at - 1]!.replace("─".repeat(10 + String(hidden).length), `─ ↑ ${String(hidden)} more `);
-    const inside = shown.map((line, n) => `│ ${line}${n === shown.length - 1 ? "\u001B[7m \u001B[0m" : " "}${" ".repeat(76 - line.length)}│`);
-    return [...rows.slice(0, at - 1), top, ...inside, ...rows.slice(at + 1)].join("\n");
+    const text = /^\u001B\[200~([^\u001B]*)\u001B\[201~$/u.exec(input)?.[1];
+    return holding(text === undefined || text.split("\n").length <= 10 ? "not one paste that folds" : `[paste #1 +${String(text.split("\n").length)} lines]`);
   };
 
   /** A rig whose box takes pastes. */
@@ -423,6 +418,7 @@ describe("text for a commander, after the stamp", () => {
       ["a backslash in the middle", "one\\\ntwo", "send"],
       ["a backslash at the end", "one\ntwo\\", "send"],
       ["more than the box shows", many, "send"],
+      ["200 lines", Array.from({ length: 200 }, (_, at) => `line ${String(at + 1)}`).join("\n"), "send"],
       ["a path first", "/tmp is full\nplease look", "command"],
     ] as const;
     for (const said of OPEN) {
@@ -479,6 +475,41 @@ describe("text for a commander, after the stamp", () => {
     expect([(await asked.send("one\ntwo")).receipt?.outcome, asked.pane.keysSeen]).toEqual(["typed_not_submitted", []]);
   });
 
+  test("control signs never reach the pane", async () => {
+    const { pane, send } = await pasteRig();
+    const answer = await send("one\u001B[201~\u0003\u001B\ntwo\u007F\u009B");
+    expect([answer.receipt?.outcome, pane.keysSeen]).toEqual(["sent", ["Enter"]]);
+    expect(pane.calls).toHaveLength(1);
+    const wrote = pane.calls[0]!.slice("type:".length);
+    expect([wrote.startsWith("\u001B[200~one"), wrote.endsWith("\u001B[201~")]).toEqual([true, true]);
+    expect(wrote.slice(6, -6)).not.toMatch(/[^\P{Cc}\n]/u);
+  });
+
+  test("after several lines that were typed and not sent, the next text is refused", async () => {
+    const { pane, send } = await pasteRig();
+    pane.afterInput = (at) => void (at.fixed = holding("[paste #1 +12 lines]"));
+    expect((await send("one\ntwo")).receipt?.outcome).toBe("typed_not_submitted");
+    const calls = [...pane.calls];
+    for (const text of ["three\nfour", "three"]) {
+      const answer = await send(text);
+      expect([answer.receipt?.outcome, answer.receipt?.reason, pane.calls, pane.keysSeen]).toEqual(["refused", "draft_present", calls, []]);
+    }
+  });
+
+  test("several lines whose write was not confirmed are found in the box, and wait there", async () => {
+    for (const [lands, outcome] of [[true, "typed_not_submitted"], [false, "unknown"]] as const) {
+      const { pane, deps, send } = await pasteRig();
+      const { mux } = deps;
+      const { typeText } = mux;
+      mux.typeText = async (paneId, text) => {
+        if (lands) await typeText(paneId, text);
+        return { ok: false, reason: "unconfirmed", detail: "made up" };
+      };
+      const answer = await send("one\ntwo");
+      expect([lands, answer.receipt?.outcome, pane.keysSeen]).toEqual([lands, outcome, []]);
+    }
+  });
+
   test("every other pane without a profile still refuses several lines", async () => {
     for (const agent of ["some-tool", "shell"]) {
       for (const mode of ["send", "command"] as const) {
@@ -486,6 +517,217 @@ describe("text for a commander, after the stamp", () => {
         const answer = await send("one\ntwo", { mode });
         expect([agent, answer.receipt?.outcome, answer.receipt?.reason, pane.calls, pane.keysSeen]).toEqual([agent, "refused", "multiline", [], []]);
       }
+    }
+  });
+
+  test("several lines to a working commander survive PTY chunk boundaries without aborting or leaking paste markers", async () => {
+    // Models a PTY stream into pi-tui's StdinBuffer + dgrm's Editor: writes with no screen read between them coalesce
+    // into one PTY stream, and any ESC[200~ not at byte 0 of a drained stream can be split right behind its ESC across
+    // OS PTY reads, tripping StdinBuffer's 10 ms escape timeout (aborting a working commander and leaking `[200~` +
+    // raw input outside bracketed paste). Inside bracketed paste mode there is no timeout.
+    const PASTE_START = "\u001B[200~";
+    const PASTE_END = "\u001B[201~";
+    const cases: readonly (readonly [string, string])[] = [
+      [
+        "17-line Chinese text",
+        [...Array.from({ length: 9 }, () => "中"), `${"中".repeat(324)}a`, ...Array.from({ length: 7 }, (_, at) => `tail ${String(at + 1)}`)].join("\n"),
+      ],
+      [
+        "36-line ASCII text",
+        [
+          ...Array.from({ length: 9 }, () => "x"),
+          "a".repeat(482),
+          ...Array.from({ length: 8 }, () => "y"),
+          "b".repeat(480),
+          ...Array.from({ length: 12 }, (_, at) => `tail ${String(at)}`),
+        ].join("\n"),
+      ],
+      [
+        "2-line long ASCII text",
+        `${"a".repeat(1500)}\ntail`,
+      ],
+    ];
+    for (const [name, text] of cases) {
+      let shown = "";
+      let pasteId = 0;
+      const pastes = new Map<number, string>();
+      const submitted: string[] = [];
+      let aborted = false;
+      let pendingStream = "";
+      const wrapLine = (line: string): string[] => {
+        if (line.length === 0) return [""];
+        const rows: string[] = [];
+        let row = "";
+        let width = 0;
+        for (const sign of line) {
+          const w = displayWidth(sign);
+          if (width + w > 75) {
+            rows.push(row);
+            row = "";
+            width = 0;
+          }
+          row += sign;
+          width += w;
+        }
+        rows.push(row);
+        return rows;
+      };
+      const renderBox = (): string => {
+        const lines = shown.split("\n").flatMap(wrapLine);
+        const visible = lines.slice(-BOX_ROWS);
+        const hidden = lines.length - visible.length;
+        const rows = SCREENS.resting.split("\n");
+        const at = rows.findIndex((row) => row.includes("/ for commands"));
+        const top = hidden === 0 ? rows[at - 1]! : rows[at - 1]!.replace("─".repeat(10 + String(hidden).length), `─ ↑ ${String(hidden)} more `);
+        const inside = visible.map((line, n) => {
+          const pad = Math.max(0, 76 - displayWidth(line));
+          return `│ ${line}${n === visible.length - 1 ? "\u001B[7m \u001B[0m" : " "}${" ".repeat(pad)}│`;
+        });
+        return [...rows.slice(0, at - 1), top, ...inside, ...rows.slice(at + 1)].join("\n");
+      };
+      const applyPaste = (body: string) => {
+        const cleaned = body.replace(/\r\n?/gu, "\n").replace(/\t/gu, "    ");
+        const inserted = /^[/~.]/u.test(cleaned) && /\w$/u.test(shown) ? ` ${cleaned}` : cleaned;
+        const pastedLines = inserted.split("\n");
+        if (pastedLines.length > 10 || inserted.length > 1000) {
+          pasteId += 1;
+          pastes.set(pasteId, inserted);
+          shown += pastedLines.length > 10 ? `[paste #${String(pasteId)} +${String(pastedLines.length)} lines]` : `[paste #${String(pasteId)} ${String(inserted.length)} chars]`;
+        } else {
+          shown += inserted;
+        }
+      };
+      const applyRaw = (raw: string) => {
+        let at = 0;
+        while (at < raw.length) {
+          if (raw[at] === "\u001B") {
+            if (raw[at + 1] === "\r") {
+              shown += "\n";
+              at += 2;
+            } else if (raw[at + 1] === "[") {
+              let end = at + 2;
+              while (end < raw.length && (raw.charCodeAt(end) < 0x40 || raw.charCodeAt(end) > 0x7e)) end += 1;
+              const seq = raw.slice(at, end < raw.length ? end + 1 : raw.length);
+              if (seq === "\u001B[13;2u") shown += "\n";
+              at = end < raw.length ? end + 1 : raw.length;
+            } else {
+              aborted = true;
+              at += 1;
+            }
+            continue;
+          }
+          shown += raw[at]!;
+          at += 1;
+        }
+      };
+      const feedStream = (stream: string) => {
+        // Cut right behind the ESC of every ESC[200~ that is not at offset 0 of this drained stream.
+        const chunks: string[] = [];
+        let from = 0;
+        for (let at = stream.indexOf(PASTE_START, 1); at !== -1; at = stream.indexOf(PASTE_START, at + PASTE_START.length)) {
+          chunks.push(stream.slice(from, at + 1));
+          from = at + 1;
+        }
+        chunks.push(stream.slice(from));
+        let inPaste = false;
+        let pasteBuf = "";
+        let pending = "";
+        const drain = (input: string) => {
+          let rest = input;
+          while (rest.length > 0) {
+            if (inPaste) {
+              pasteBuf += rest;
+              rest = "";
+              const end = pasteBuf.indexOf(PASTE_END);
+              if (end !== -1) {
+                applyPaste(pasteBuf.slice(0, end));
+                rest = pasteBuf.slice(end + PASTE_END.length);
+                inPaste = false;
+                pasteBuf = "";
+              }
+              continue;
+            }
+            const start = rest.indexOf(PASTE_START);
+            if (start !== -1) {
+              applyRaw(rest.slice(0, start));
+              inPaste = true;
+              pasteBuf = "";
+              rest = rest.slice(start + PASTE_START.length);
+              continue;
+            }
+            // Keep an incomplete ESC / CSI prefix at the end of this chunk.
+            const esc = rest.lastIndexOf("\u001B");
+            if (esc !== -1 && (esc === rest.length - 1 || (rest[esc + 1] === "[" && !/[\x40-\x7e]/u.test(rest.slice(esc + 2))))) {
+              applyRaw(rest.slice(0, esc));
+              pending = rest.slice(esc);
+              return;
+            }
+            applyRaw(rest);
+            return;
+          }
+        };
+        for (let i = 0; i < chunks.length; i += 1) {
+          const last = i === chunks.length - 1;
+          const next = pending + chunks[i]!;
+          pending = "";
+          drain(next);
+          // Between PTY chunks, pi-tui's escape/sequence timeout flushes an incomplete sequence outside paste mode.
+          if (!last && !inPaste && pending.length > 0) {
+            if (pending === "\u001B") aborted = true;
+            pending = "";
+          }
+        }
+        if (!inPaste && pending.length > 0) {
+          if (pending === "\u001B") aborted = true;
+          pending = "";
+        }
+      };
+      const flushStream = (target: { fixed: string | null }) => {
+        if (pendingStream.length === 0) return;
+        const stream = pendingStream;
+        pendingStream = "";
+        feedStream(stream);
+        target.fixed = renderBox();
+      };
+      const { pane, send } = await rigOf({ status: "working" }, SCREENS.resting, {
+        reads: ({ pane: target }) => {
+          flushStream(target);
+          return undefined;
+        },
+      });
+      pane.afterInput = (target, what) => {
+        if (what.startsWith("type:")) {
+          pendingStream += what.slice("type:".length);
+        } else if (what.startsWith("paste:")) {
+          pendingStream += `${PASTE_START}${what.slice("paste:".length)}${PASTE_END}`;
+        } else if (what.startsWith("block:")) {
+          pendingStream += `${PASTE_START}${what.slice("block:".length)}${PASTE_END}`;
+        } else if (what.startsWith("keys:")) {
+          for (const rawKey of what.slice("keys:".length).split(",")) {
+            const key = rawKey.toLowerCase();
+            if (key === "ctrl+j") {
+              pendingStream += "\n";
+            } else if (key === "shift+enter" || key === "alt+enter") {
+              pendingStream += "\u001B\r";
+            } else if (key === "escape" || key === "esc") {
+              pendingStream += "\u001B";
+            } else if (key === "enter") {
+              flushStream(target);
+              let expanded = shown;
+              for (const [id, content] of pastes) {
+                expanded = expanded.replace(new RegExp(`\\[paste #${String(id)}(?: (?:\\+\\d+ lines|\\d+ chars))?\\]`, "gu"), () => content);
+              }
+              submitted.push(expanded.trim());
+              shown = "";
+              pastes.clear();
+              pasteId = 0;
+              target.fixed = SCREENS.resting;
+            }
+          }
+        }
+      };
+      const answer = await send(text);
+      expect([name, answer.receipt?.outcome, aborted, submitted]).toEqual([name, "sent", false, [text]]);
     }
   });
 

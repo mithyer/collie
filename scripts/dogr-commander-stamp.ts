@@ -159,7 +159,7 @@ export function stampCommanderSend(source: string): string {
     'import { MUX_SHELL_AGENT } from "../mux/agents.ts";',
     `// Dogr commander: no text into its open question, and its own box decides otherwise.
 import { DOGR_COMMANDER_AGENT } from "../dogr-commander-agent.ts";
-import { COMMANDER_LOOK_MS, COMMANDER_WORDS, commanderBox, commanderBoxHolds, commanderHasText, commanderInput, commanderKeysTaken, commanderReady } from "../dogr-commander-box.ts";
+import { COMMANDER_LOOK_MS, COMMANDER_WORDS, commanderBox, commanderBoxHolds, commanderHasText, commanderInput, commanderKeysTaken, commanderReady, commanderShown } from "../dogr-commander-box.ts";
 import { MUX_SHELL_AGENT } from "../mux/agents.ts";`,
     file,
   );
@@ -203,12 +203,19 @@ ${anchor}`,
   const typed = replaceOnce(
     judged,
     "    const wrote = await this.write(state, lines, snap);",
-    `    // Dogr commander: several lines go in as one write, and a backslash at the end needs a blank behind it.
+    `    // Dogr commander: several lines go in as one paste, and a backslash at the end needs a blank behind it.
     const wrote = await this.write(state, commander ? [commanderInput(lines)] : lines, snap);`,
     file,
   );
-  const looked = replaceOnce(
+  const unconfirmed = replaceOnce(
     typed,
+    "      if (i === 0) await this.unconfirmedWrite(state, base, line, unconfirmed);",
+    `      // Dogr commander: of a paste its box shows a label.
+      if (i === 0) await this.unconfirmedWrite(state, base, commanderShown(line), unconfirmed);`,
+    file,
+  );
+  const looked = replaceOnce(
+    unconfirmed,
     "    await this.sleep(BLIND_SETTLE_MS);",
     `    await this.sleep(BLIND_SETTLE_MS);
     // Dogr commander: Enter only while its box holds exactly this text.
